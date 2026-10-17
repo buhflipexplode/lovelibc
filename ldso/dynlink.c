@@ -2379,9 +2379,10 @@ static void *addr2dso(size_t a)
 	return 0;
 }
 
-static void *do_dlsym(struct dso *p, const char *s, void *ra)
+static void *do_dlsym(struct dso *p, const char *s, void *ra, int *is_ifunc)
 {
 	int use_deps = 0;
+	*is_ifunc = 0;
 	if (p == head || p == RTLD_DEFAULT) {
 		p = head;
 	} else if (p == RTLD_NEXT) {
@@ -2401,6 +2402,9 @@ static void *do_dlsym(struct dso *p, const char *s, void *ra)
 		return __tls_get_addr((tls_mod_off_t []){def.dso->tls_id, def.sym->st_value-DTP_OFFSET});
 	if (DL_FDPIC && (def.sym->st_info&0xf) == STT_FUNC)
 		return def.dso->funcdescs + (def.sym - def.dso->syms);
+	if (def.sym->st_shndx != SHN_UNDEF
+	    && (def.sym->st_info&0xf) == STT_GNU_IFUNC && !ldd_mode)
+		*is_ifunc = 1;
 	return laddr(def.dso, def.sym->st_value);
 }
 
@@ -2474,9 +2478,21 @@ int dladdr(const void *addr_arg, Dl_info *info)
 hidden void *__dlsym(void *restrict p, const char *restrict s, void *restrict ra)
 {
 	void *res;
+	int is_ifunc;
 	pthread_rwlock_rdlock(&lock);
-	res = do_dlsym(p, s, ra);
+	res = do_dlsym(p, s, ra, &is_ifunc);
 	pthread_rwlock_unlock(&lock);
+	if (is_ifunc) {
+		if (!res) {
+			error("Error resolving IFUNC symbol %s: null resolver address", s);
+			return 0;
+		}
+		res = __call_ifunc_resolver((uintptr_t)res);
+		if (!res) {
+			error("Error resolving IFUNC symbol %s: resolver returned NULL", s);
+			return 0;
+		}
+	}
 	return res;
 }
 
