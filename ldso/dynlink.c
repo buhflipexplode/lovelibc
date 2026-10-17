@@ -23,6 +23,7 @@
 #include "fork_impl.h"
 #include "libc.h"
 #include "dynlink.h"
+#include "ifunc.h"
 
 static size_t ldso_page_size;
 /* libc.h may have defined a macro for dynamic PAGE_SIZE already, but
@@ -305,7 +306,7 @@ static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso,
 	return gnu_lookup(h1, hashtab, dso, s);
 }
 
-#define OK_TYPES (1<<STT_NOTYPE | 1<<STT_OBJECT | 1<<STT_FUNC | 1<<STT_COMMON | 1<<STT_TLS)
+#define OK_TYPES (1<<STT_NOTYPE | 1<<STT_OBJECT | 1<<STT_FUNC | 1<<STT_COMMON | 1<<STT_TLS | 1<<STT_GNU_IFUNC)
 #define OK_BINDS (1<<STB_GLOBAL | 1<<STB_WEAK | 1<<STB_GNU_UNIQUE)
 
 #ifndef ARCH_SYM_REJECT_UND
@@ -380,7 +381,7 @@ nomatch:
 	return (struct symdef){ 0 };
 }
 
-static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stride)
+static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stride, int pass, int *has_ifunc)
 {
 	unsigned char *base = dso->base;
 	Sym *syms = dso->syms;
@@ -425,6 +426,30 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 			addend = *reloc_addr;
 		}
 
+		if (type == REL_IRELATIVE || type == REL_JMP_IREL) {
+			if (pass == 1) {
+				if (has_ifunc) *has_ifunc = 1;
+				continue;
+			}
+			if (ldd_mode) continue;
+			void *impl = __call_ifunc_resolver((uintptr_t)laddr(dso, addend));
+			if (!impl) {
+				error("Error relocating %s: IRELATIVE resolver returned NULL",
+					dso->name);
+				if (runtime) longjmp(*rtld_fail, 1);
+				continue;
+			}
+#if defined(__powerpc64__) && (!defined(_CALL_ELF) || _CALL_ELF < 2)
+			if (type == REL_JMP_IREL) {
+				reloc_addr[0] = ((size_t *)impl)[0];
+				reloc_addr[1] = ((size_t *)impl)[1];
+				continue;
+			}
+#endif
+			*reloc_addr = (size_t)impl;
+			continue;
+		}
+
 		sym_index = R_SYM(rel[1]);
 		if (sym_index) {
 			sym = syms + sym_index;
@@ -436,6 +461,7 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 			if (!def.sym) def = get_lfs64(name);
 			if (!def.sym && (sym->st_shndx != SHN_UNDEF
 			    || sym->st_info>>4 != STB_WEAK)) {
+				if (pass == 2) continue;
 				if (dso->lazy && (type==REL_PLT || type==REL_GOT)) {
 					dso->lazy[3*dso->lazy_cnt+0] = rel[0];
 					dso->lazy[3*dso->lazy_cnt+1] = rel[1];
@@ -449,9 +475,39 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 				continue;
 			}
 		} else {
+			if (pass == 2) continue;
 			sym = 0;
 			def.sym = 0;
 			def.dso = dso;
+		}
+
+		int is_ifunc = def.sym && def.sym->st_shndx != SHN_UNDEF
+			&& (def.sym->st_info & 0xf) == STT_GNU_IFUNC;
+		if (pass == 1) {
+			if (is_ifunc) {
+				if (has_ifunc) *has_ifunc = 1;
+				continue;
+			}
+		} else {
+			if (!is_ifunc) continue;
+			if (def.dso != dso && !def.dso->relocated) {
+				error("Error relocating %s: %s: IFUNC defined in unrelocated object %s",
+					dso->name, name, def.dso->name);
+				if (runtime) longjmp(*rtld_fail, 1);
+				continue;
+			}
+			if (ldd_mode) continue;
+			void *impl = __call_ifunc_resolver(
+				(uintptr_t)laddr(def.dso, def.sym->st_value));
+			if (!impl) {
+				error("Error relocating %s: %s: IFUNC resolver returned NULL",
+					dso->name, name);
+				if (runtime) longjmp(*rtld_fail, 1);
+				continue;
+			}
+			sym_val = (size_t)impl;
+			tls_val = 0;
+			goto apply_reloc;
 		}
 
 		sym_val = def.sym ? (size_t)laddr(def.dso, def.sym->st_value) : 0;
@@ -465,6 +521,7 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 			longjmp(*rtld_fail, 1);
 		}
 
+apply_reloc:
 		switch(type) {
 		case REL_OFFSET:
 			addend -= (size_t)reloc_addr;
@@ -585,8 +642,17 @@ static void redo_lazy_relocs()
 	for (; p; p=next) {
 		next = p->lazy_next;
 		size_t size = p->lazy_cnt*3*sizeof(size_t);
+		size_t stack_buf[256];
+		size_t *copy = size <= sizeof stack_buf ? stack_buf : malloc(size);
+		int has_ifunc = 0;
+		if (copy) memcpy(copy, p->lazy, size);
 		p->lazy_cnt = 0;
-		do_relocs(p, p->lazy, size, 3);
+		do_relocs(p, p->lazy, size, 3, 1, &has_ifunc);
+		if (has_ifunc) {
+			if (copy) do_relocs(p, copy, size, 3, 2, 0);
+			else if (!p->lazy_cnt) do_relocs(p, p->lazy, size, 3, 2, 0);
+		}
+		if (copy && copy != stack_buf) free(copy);
 		if (p->lazy_cnt) {
 			p->lazy_next = lazy_head;
 			lazy_head = p;
@@ -1389,15 +1455,17 @@ static void revert_syms(struct dso *old_tail)
 	syms_tail = old_tail;
 }
 
-static void do_mips_relocs(struct dso *p, size_t *got)
+static void do_mips_relocs(struct dso *p, size_t *got, int pass, int *has_ifunc)
 {
 	size_t i, j, rel[2];
 	unsigned char *base = p->base;
 	i=0; search_vec(p->dynv, &i, DT_MIPS_LOCAL_GOTNO);
 	if (p==&ldso) {
 		got += i;
-	} else {
+	} else if (pass == 1) {
 		while (i--) *got++ += (size_t)base;
+	} else {
+		got += i;
 	}
 	j=0; search_vec(p->dynv, &j, DT_MIPS_GOTSYM);
 	i=0; search_vec(p->dynv, &i, DT_MIPS_SYMTABNO);
@@ -1405,26 +1473,55 @@ static void do_mips_relocs(struct dso *p, size_t *got)
 	rel[0] = (unsigned char *)got - base;
 	for (i-=j; i; i--, sym++, rel[0]+=sizeof(size_t)) {
 		rel[1] = R_INFO(sym-p->syms, R_MIPS_JUMP_SLOT);
-		do_relocs(p, rel, sizeof rel, 2);
+		do_relocs(p, rel, sizeof rel, 2, pass, has_ifunc);
 	}
 }
 
-static void reloc_all(struct dso *p)
+static void refresh_static_tls(struct dso *p)
+{
+	if (!runtime && p->tls.size) {
+		unsigned char *dst = (unsigned char *)(__pthread_self()->dtv[p->tls_id] - DTP_OFFSET);
+		if (p->tls.len) memcpy(dst, p->tls.image, p->tls.len);
+		if (p->tls.size > p->tls.len)
+			memset(dst + p->tls.len, 0, p->tls.size - p->tls.len);
+	}
+}
+
+static void reloc_one(struct dso *p)
 {
 	size_t dyn[DYN_CNT];
-	for (; p; p=p->next) {
-		if (p->relocated) continue;
-		decode_vec(p->dynv, dyn, DYN_CNT);
-		if (NEED_MIPS_GOT_RELOCS)
-			do_mips_relocs(p, laddr(p, dyn[DT_PLTGOT]));
-		do_relocs(p, laddr(p, dyn[DT_JMPREL]), dyn[DT_PLTRELSZ],
-			2+(dyn[DT_PLTREL]==DT_RELA));
-		do_relocs(p, laddr(p, dyn[DT_REL]), dyn[DT_RELSZ], 2);
-		do_relocs(p, laddr(p, dyn[DT_RELA]), dyn[DT_RELASZ], 3);
-		if (!DL_FDPIC)
-			do_relr_relocs(p, laddr(p, dyn[DT_RELR]), dyn[DT_RELRSZ]);
+	int has_ifunc = 0;
 
-		if (head != &ldso && p->relro_start != p->relro_end) {
+	if (p->relocated || p->mark) return;
+	p->mark = 1;
+
+	if (head != &ldso && p->deps) {
+		for (size_t i = 0; p->deps[i]; i++)
+			reloc_one(p->deps[i]);
+	}
+
+	decode_vec(p->dynv, dyn, DYN_CNT);
+	if (NEED_MIPS_GOT_RELOCS)
+		do_mips_relocs(p, laddr(p, dyn[DT_PLTGOT]), 1, &has_ifunc);
+	do_relocs(p, laddr(p, dyn[DT_JMPREL]), dyn[DT_PLTRELSZ],
+		2+(dyn[DT_PLTREL]==DT_RELA), 1, &has_ifunc);
+	do_relocs(p, laddr(p, dyn[DT_REL]), dyn[DT_RELSZ], 2, 1, &has_ifunc);
+	do_relocs(p, laddr(p, dyn[DT_RELA]), dyn[DT_RELASZ], 3, 1, &has_ifunc);
+	if (!DL_FDPIC)
+		do_relr_relocs(p, laddr(p, dyn[DT_RELR]), dyn[DT_RELRSZ]);
+
+	if (head != &ldso) {
+		refresh_static_tls(p);
+		if (has_ifunc) {
+			if (NEED_MIPS_GOT_RELOCS)
+				do_mips_relocs(p, laddr(p, dyn[DT_PLTGOT]), 2, 0);
+			do_relocs(p, laddr(p, dyn[DT_JMPREL]), dyn[DT_PLTRELSZ],
+				2+(dyn[DT_PLTREL]==DT_RELA), 2, 0);
+			do_relocs(p, laddr(p, dyn[DT_REL]), dyn[DT_RELSZ], 2, 2, 0);
+			do_relocs(p, laddr(p, dyn[DT_RELA]), dyn[DT_RELASZ], 3, 2, 0);
+			refresh_static_tls(p);
+		}
+		if (p->relro_start != p->relro_end) {
 			long ret = __syscall(SYS_mprotect, laddr(p, p->relro_start),
 				p->relro_end-p->relro_start, PROT_READ);
 			if (ret != 0 && ret != -ENOSYS) {
@@ -1434,9 +1531,16 @@ static void reloc_all(struct dso *p)
 				if (runtime) longjmp(*rtld_fail, 1);
 			}
 		}
-
-		p->relocated = 1;
 	}
+
+	p->mark = 0;
+	p->relocated = 1;
+}
+
+static void reloc_all(struct dso *p)
+{
+	for (; p; p=p->next)
+		reloc_one(p);
 }
 
 static void kernel_mapped_dso(struct dso *p)
@@ -2030,13 +2134,9 @@ void __dls3(size_t *sp, size_t *auxv)
 	}
 	static_tls_cnt = tls_cnt;
 
-	/* The main program must be relocated LAST since it may contain
-	 * copy relocations which depend on libraries' relocations. */
-	reloc_all(app.next);
-	reloc_all(&app);
-
-	/* Actual copying to new TLS needs to happen after relocations,
-	 * since the TLS images might have contained relocated addresses. */
+	/* Setup initial TLS and stack guard prior to relocations so IFUNC
+	 * resolvers have valid TCB/canary, while refreshing each object's
+	 * static TLS image after Pass 1 relocations. */
 	if (initial_tls != builtin_tls) {
 		if (__init_tp(__copy_tls(initial_tls)) < 0) {
 			a_crash();
@@ -2051,6 +2151,12 @@ void __dls3(size_t *sp, size_t *auxv)
 		if (__copy_tls((void*)builtin_tls) != self) a_crash();
 		libc.tls_size = tmp_tls_size;
 	}
+	__init_ssp((void *)aux[AT_RANDOM]);
+
+	/* The main program must be relocated LAST since it may contain
+	 * copy relocations which depend on libraries' relocations. */
+	reloc_all(app.next);
+	reloc_all(&app);
 
 	if (ldso_fail) _exit(127);
 	if (ldd_mode) _exit(0);
