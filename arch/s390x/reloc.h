@@ -8,6 +8,7 @@
 #define REL_DTPMOD      R_390_TLS_DTPMOD
 #define REL_DTPOFF      R_390_TLS_DTPOFF
 #define REL_TPOFF       R_390_TLS_TPOFF
+#define REL_IRELATIVE   R_390_IRELATIVE
 
 #define CRTJMP(pc,sp) __asm__ __volatile__( \
 	"lgr %%r15,%1; br %0" : : "a"(pc), "r"(sp) : "memory" )

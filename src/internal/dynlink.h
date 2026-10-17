@@ -43,6 +43,8 @@ enum {
 	REL_TLSDESC,
 	REL_FUNCDESC,
 	REL_FUNCDESC_VAL,
+	REL_IRELATIVE,
+	REL_JMP_IREL,
 };
 
 struct fdpic_loadseg {

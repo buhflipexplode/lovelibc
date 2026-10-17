@@ -1340,6 +1340,8 @@ typedef struct {
 #define R_SPARC_H34		85
 #define R_SPARC_SIZE32		86
 #define R_SPARC_SIZE64		87
+#define R_SPARC_JMP_IREL	248
+#define R_SPARC_IRELATIVE	249
 #define R_SPARC_GNU_VTINHERIT	250
 #define R_SPARC_GNU_VTENTRY	251
 #define R_SPARC_REV32		252
@@ -2517,6 +2519,7 @@ enum
 #define R_AARCH64_TLS_TPREL    1030
 #define R_AARCH64_TLS_TPREL64  1030
 #define R_AARCH64_TLSDESC      1031
+#define R_AARCH64_IRELATIVE    1032
 
 
 #define R_ARM_NONE		0
@@ -2970,9 +2973,10 @@ enum
 #define R_390_GOT20		58
 #define R_390_GOTPLT20		59
 #define R_390_TLS_GOTIE20	60
+#define R_390_IRELATIVE		61
 
 
-#define R_390_NUM		61
+#define R_390_NUM		62
 
 
 

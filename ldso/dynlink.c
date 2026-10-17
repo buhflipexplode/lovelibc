@@ -1782,6 +1782,9 @@ void __dls2b(size_t *sp, size_t *auxv)
 	 * use during dynamic linking. If possible it will also serve as the
 	 * thread pointer at runtime. */
 	search_vec(auxv, &__hwcap, AT_HWCAP);
+	search_vec(auxv, &__hwcap2, AT_HWCAP2);
+	search_vec(auxv, &__hwcap3, AT_HWCAP3);
+	search_vec(auxv, &__hwcap4, AT_HWCAP4);
 	libc.auxv = auxv;
 	libc.tls_size = sizeof builtin_tls;
 	libc.tls_align = tls_align;

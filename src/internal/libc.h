@@ -47,6 +47,7 @@ hidden void __libc_exit_fini(void);
 hidden void __fork_handler(int);
 
 extern hidden size_t __hwcap;
+extern hidden size_t __hwcap2, __hwcap3, __hwcap4;
 extern hidden size_t __sysinfo;
 extern char *__progname, *__progname_full;
 

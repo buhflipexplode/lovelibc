@@ -17,6 +17,7 @@
 #define REL_DTPMOD      R_PPC_DTPMOD32
 #define REL_DTPOFF      R_PPC_DTPREL32
 #define REL_TPOFF       R_PPC_TPREL32
+#define REL_IRELATIVE   R_PPC_IRELATIVE
 
 #define CRTJMP(pc,sp) __asm__ __volatile__( \
 	"mr 1,%1 ; mtlr %0 ; blr" : : "r"(pc), "r"(sp) : "memory" )
