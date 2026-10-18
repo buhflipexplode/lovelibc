@@ -150,9 +150,19 @@ static int shutting_down;
 static jmp_buf *rtld_fail;
 static pthread_rwlock_t lock;
 static struct debug debug;
+#define STATIC_TLS_SURPLUS 1664
+
 static struct tls_module *tls_tail;
 static size_t tls_cnt, tls_offset, tls_align = MIN_TLS_ALIGN;
-static size_t static_tls_cnt;
+static size_t static_tls_cnt, static_tls_offset, static_tls_limit;
+
+static size_t norm_tls_align(size_t a)
+{
+	size_t p = 1;
+	if (!a) return 1;
+	while (p < a && p <= SIZE_MAX / 2) p <<= 1;
+	return p;
+}
 static pthread_mutex_t init_fini_lock;
 static pthread_cond_t ctor_cond;
 static struct dso *builtin_deps[2];
@@ -795,7 +805,7 @@ static void *map_library(int fd, struct dso *dso)
 			dyn = ph->p_vaddr;
 		} else if (ph->p_type == PT_TLS) {
 			tls_image = ph->p_vaddr;
-			dso->tls.align = ph->p_align;
+			dso->tls.align = norm_tls_align(ph->p_align);
 			dso->tls.len = ph->p_filesz;
 			dso->tls.size = ph->p_memsz;
 		} else if (ph->p_type == PT_GNU_RELRO) {
@@ -1297,6 +1307,8 @@ static struct dso *load_library(const char *name, struct dso *needed_by)
 	if (p->tls.image) {
 		p->tls_id = ++tls_cnt;
 		tls_align = MAXP2(tls_align, p->tls.align);
+		if (runtime && tls_offset < static_tls_limit)
+			tls_offset = static_tls_limit;
 #ifdef TLS_ABOVE_TP
 		p->tls.offset = tls_offset + ( (p->tls.align-1) &
 			(-tls_offset + (uintptr_t)p->tls.image) );
@@ -1747,11 +1759,12 @@ void __init_iplt(size_t *auxv)
 
 static void update_tls_size()
 {
+	size_t total_tls = tls_offset > static_tls_limit ? tls_offset : static_tls_limit;
 	libc.tls_cnt = tls_cnt;
 	libc.tls_align = tls_align;
 	libc.tls_size = ALIGN(
 		(1+tls_cnt) * sizeof(void *) +
-		tls_offset +
+		total_tls +
 		sizeof(struct pthread) +
 		tls_align * 2,
 	tls_align);
@@ -1962,7 +1975,7 @@ void __dls3(size_t *sp, size_t *auxv)
 				tls_image = phdr->p_vaddr;
 				app.tls.len = phdr->p_filesz;
 				app.tls.size = phdr->p_memsz;
-				app.tls.align = phdr->p_align;
+				app.tls.align = norm_tls_align(phdr->p_align);
 			}
 		}
 		if (DL_FDPIC) app.loadmap = app_loadmap;
@@ -2052,6 +2065,10 @@ void __dls3(size_t *sp, size_t *auxv)
 #endif
 		tls_align = MAXP2(tls_align, app.tls.align);
 	}
+#ifdef TLS_ABOVE_TP
+	if (tls_offset < GAP_ABOVE_TP)
+		tls_offset = GAP_ABOVE_TP;
+#endif
 	decode_dyn(&app);
 	if (DL_FDPIC) {
 		makefuncdescs(&app);
@@ -2126,6 +2143,8 @@ void __dls3(size_t *sp, size_t *auxv)
 
 	/* Initial TLS must also be allocated before final relocations
 	 * might result in calloc being a call to application code. */
+	static_tls_offset = tls_offset;
+	static_tls_limit = static_tls_offset + STATIC_TLS_SURPLUS;
 	update_tls_size();
 	void *initial_tls = builtin_tls;
 	if (libc.tls_size > sizeof builtin_tls || tls_align > MIN_TLS_ALIGN) {
@@ -2220,6 +2239,7 @@ void *dlopen(const char *file, int mode)
 	struct dso *volatile p, *orig_tail, *orig_syms_tail, *orig_lazy_head, *next;
 	struct tls_module *orig_tls_tail;
 	size_t orig_tls_cnt, orig_tls_offset, orig_tls_align;
+	size_t orig_static_tls_offset;
 	size_t i;
 	int cs;
 	jmp_buf jb;
@@ -2243,6 +2263,7 @@ void *dlopen(const char *file, int mode)
 	orig_tls_cnt = tls_cnt;
 	orig_tls_offset = tls_offset;
 	orig_tls_align = tls_align;
+	orig_static_tls_offset = static_tls_offset;
 	orig_lazy_head = lazy_head;
 	orig_syms_tail = syms_tail;
 	orig_tail = tail;
@@ -2274,6 +2295,7 @@ void *dlopen(const char *file, int mode)
 		tls_cnt = orig_tls_cnt;
 		tls_offset = orig_tls_offset;
 		tls_align = orig_tls_align;
+		static_tls_offset = orig_static_tls_offset;
 		lazy_head = orig_lazy_head;
 		tail = orig_tail;
 		tail->next = 0;
