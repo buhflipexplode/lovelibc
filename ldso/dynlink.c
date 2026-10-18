@@ -1741,6 +1741,10 @@ void __init_tls(size_t *auxv)
 {
 }
 
+void __init_iplt(size_t *auxv)
+{
+}
+
 static void update_tls_size()
 {
 	libc.tls_cnt = tls_cnt;
