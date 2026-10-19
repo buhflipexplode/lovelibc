@@ -2,6 +2,7 @@
 
 int pthread_mutex_destroy(pthread_mutex_t *mutex)
 {
+	__pthread_mutex_promote(mutex);
 	/* If the mutex being destroyed is process-shared and has nontrivial
 	 * type (tracking ownership), it might be in the pending slot of a
 	 * robust_list; wait for quiescence. */

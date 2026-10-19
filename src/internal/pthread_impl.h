@@ -89,6 +89,11 @@ enum {
 #define _m_prev __u.__p[3]
 #define _m_next __u.__p[4]
 #define _m_count __u.__i[5]
+#if defined(__LP64__) || defined(__x86_64__)
+#define _M_EXT_KIND(m) ((m)->__u.__vi[4])
+#else
+#define _M_EXT_KIND(m) ((m)->__u.__vi[3])
+#endif
 #define _c_shared __u.__p[0]
 #define _c_seq __u.__vi[2]
 #define _c_waiters __u.__vi[3]
@@ -201,5 +206,40 @@ extern hidden unsigned __default_guardsize;
 #define DEFAULT_GUARD_MAX (1<<20)
 
 #define __ATTRP_C11_THREAD ((void*)(uintptr_t)-1)
+
+static inline void __pthread_mutex_promote(pthread_mutex_t *m)
+{
+	int kind = __atomic_load_n(&_M_EXT_KIND(m), __ATOMIC_ACQUIRE);
+	if (__builtin_expect((unsigned)(kind - 1) >= 3, 1))
+		return;
+	if (__atomic_load_n(&m->__u.__vi[0], __ATOMIC_ACQUIRE) != 0)
+		return;
+	if (__atomic_load_n(&m->_m_lock, __ATOMIC_RELAXED) != 0)
+		return;
+	if (__atomic_load_n(&m->_m_waiters, __ATOMIC_RELAXED) != 0)
+		return;
+	if (__atomic_load_n(&m->__u.__vi[5], __ATOMIC_RELAXED) != 0)
+		return;
+#if defined(__LP64__)
+	if (__atomic_load_n(&m->__u.__vi[3], __ATOMIC_RELAXED) != 0)
+		return;
+	if (m->_m_prev || m->_m_next)
+		return;
+#elif defined(__x86_64__)
+	if (__atomic_load_n(&m->__u.__vi[3], __ATOMIC_RELAXED) != 0)
+		return;
+#else
+	if (__atomic_load_n(&m->__u.__vi[4], __ATOMIC_RELAXED) != 0)
+		return;
+#endif
+	int new_type = PTHREAD_MUTEX_NORMAL;
+	if (kind == 1)
+		new_type = PTHREAD_MUTEX_RECURSIVE;
+	else if (kind == 2)
+		new_type = PTHREAD_MUTEX_ERRORCHECK;
+	if (new_type != 0)
+		a_cas(&m->__u.__vi[0], 0, new_type);
+	a_cas(&_M_EXT_KIND(m), kind, 0);
+}
 
 #endif

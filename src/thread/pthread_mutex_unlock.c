@@ -3,6 +3,7 @@
 int __pthread_mutex_unlock(pthread_mutex_t *m)
 {
 	pthread_t self;
+	__pthread_mutex_promote(m);
 	int waiters = m->_m_waiters;
 	int cont;
 	int type = m->_m_type & 15;
