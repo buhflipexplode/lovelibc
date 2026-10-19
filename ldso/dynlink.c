@@ -95,6 +95,7 @@ struct dso {
 	char mark;
 	char bfs_built;
 	char runtime_loaded;
+	char static_tls;
 	struct dso **deps, *needed_by;
 	size_t ndeps_direct;
 	size_t next_dep;
@@ -154,7 +155,7 @@ static struct debug debug;
 
 static struct tls_module *tls_tail;
 static size_t tls_cnt, tls_offset, tls_align = MIN_TLS_ALIGN;
-static size_t static_tls_cnt, static_tls_offset, static_tls_limit;
+static size_t static_tls_offset, static_tls_limit;
 
 static size_t norm_tls_align(size_t a)
 {
@@ -524,11 +525,12 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 		tls_val = def.sym ? def.sym->st_value : 0;
 
 		if ((type == REL_TPOFF || type == REL_TPOFF_NEG)
-		    && def.dso->tls_id > static_tls_cnt) {
+		    && (def.sym || !sym_index) && !def.dso->static_tls) {
 			error("Error relocating %s: %s: initial-exec TLS "
 				"resolves to dynamic definition in %s",
-				dso->name, name, def.dso->name);
-			longjmp(*rtld_fail, 1);
+				dso->name, sym ? name : "(local)", def.dso->name);
+			if (runtime) longjmp(*rtld_fail, 1);
+			continue;
 		}
 
 apply_reloc:
@@ -586,7 +588,10 @@ apply_reloc:
 #endif
 		case REL_TLSDESC:
 			if (stride<3) addend = reloc_addr[!TLSDESC_BACKWARDS];
-			if (def.dso->tls_id > static_tls_cnt) {
+			if (sym_index && !def.sym) {
+				reloc_addr[0] = (size_t)__tlsdesc_static;
+				reloc_addr[1] = addend;
+			} else if (!def.dso->static_tls) {
 				struct td_index *new = malloc(sizeof *new);
 				if (!new) {
 					error(
@@ -1305,20 +1310,51 @@ static struct dso *load_library(const char *name, struct dso *needed_by)
 	/* Add a shortname only if name arg was not an explicit pathname. */
 	if (pathname != name) p->shortname = strrchr(p->name, '/')+1;
 	if (p->tls.image) {
+		size_t flags = 0;
 		p->tls_id = ++tls_cnt;
-		tls_align = MAXP2(tls_align, p->tls.align);
-		if (runtime && tls_offset < static_tls_limit)
-			tls_offset = static_tls_limit;
+		if (!runtime) {
+			p->static_tls = 1;
+		} else {
+			search_vec(p->dynv, &flags, DT_FLAGS);
+			if ((flags & DF_STATIC_TLS) && p->tls.align <= tls_align) {
+				size_t rem = static_tls_limit - static_tls_offset;
 #ifdef TLS_ABOVE_TP
-		p->tls.offset = tls_offset + ( (p->tls.align-1) &
-			(-tls_offset + (uintptr_t)p->tls.image) );
-		tls_offset = p->tls.offset + p->tls.size;
+				size_t adj = (p->tls.align - 1) &
+					(-static_tls_offset + (uintptr_t)p->tls.image);
+				if (p->tls.size <= rem && adj <= rem - p->tls.size) {
+					p->tls.offset = static_tls_offset + adj;
+					static_tls_offset = p->tls.offset + p->tls.size;
+					p->static_tls = 1;
+				}
 #else
-		tls_offset += p->tls.size + p->tls.align - 1;
-		tls_offset -= (tls_offset + (uintptr_t)p->tls.image)
-			& (p->tls.align-1);
-		p->tls.offset = tls_offset;
+				if (p->tls.size <= rem
+				    && p->tls.align - 1 <= SIZE_MAX - (static_tls_offset + p->tls.size)) {
+					size_t end = static_tls_offset + p->tls.size + p->tls.align - 1;
+					end -= (end + (uintptr_t)p->tls.image) & (p->tls.align - 1);
+					if (end <= static_tls_limit) {
+						p->tls.offset = end;
+						static_tls_offset = end;
+						p->static_tls = 1;
+					}
+				}
 #endif
+			}
+		}
+		if (!p->static_tls || !runtime) {
+			tls_align = MAXP2(tls_align, p->tls.align);
+			if (runtime && tls_offset < static_tls_limit)
+				tls_offset = static_tls_limit;
+#ifdef TLS_ABOVE_TP
+			p->tls.offset = tls_offset + ( (p->tls.align-1) &
+				(-tls_offset + (uintptr_t)p->tls.image) );
+			tls_offset = p->tls.offset + p->tls.size;
+#else
+			tls_offset += p->tls.size + p->tls.align - 1;
+			tls_offset -= (tls_offset + (uintptr_t)p->tls.image)
+				& (p->tls.align-1);
+			p->tls.offset = tls_offset;
+#endif
+		}
 		p->new_dtv = (void *)(-sizeof(size_t) &
 			(uintptr_t)(p->name+strlen(p->name)+sizeof(size_t)));
 		p->new_tls = (void *)(p->new_dtv + n_th*(tls_cnt+1));
@@ -2053,6 +2089,7 @@ void __dls3(size_t *sp, size_t *auxv)
 	if (app.tls.size) {
 		libc.tls_head = tls_tail = &app.tls;
 		app.tls_id = tls_cnt = 1;
+		app.static_tls = 1;
 #ifdef TLS_ABOVE_TP
 		app.tls.offset = GAP_ABOVE_TP;
 		app.tls.offset += (-GAP_ABOVE_TP + (uintptr_t)app.tls.image)
@@ -2143,6 +2180,8 @@ void __dls3(size_t *sp, size_t *auxv)
 
 	/* Initial TLS must also be allocated before final relocations
 	 * might result in calloc being a call to application code. */
+	tls_align = MAXP2(tls_align, norm_tls_align(2 * sizeof(void *)));
+	tls_align = MAXP2(tls_align, norm_tls_align(__alignof__(struct { long long __ll; long double __ld; })));
 	static_tls_offset = tls_offset;
 	static_tls_limit = static_tls_offset + STATIC_TLS_SURPLUS;
 	update_tls_size();
@@ -2155,7 +2194,6 @@ void __dls3(size_t *sp, size_t *auxv)
 			_exit(127);
 		}
 	}
-	static_tls_cnt = tls_cnt;
 
 	/* Setup initial TLS and stack guard prior to relocations so IFUNC
 	 * resolvers have valid TCB/canary, while refreshing each object's
