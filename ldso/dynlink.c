@@ -1525,14 +1525,26 @@ static void do_mips_relocs(struct dso *p, size_t *got, int pass, int *has_ifunc)
 	}
 }
 
+static unsigned char *static_tls_slot(pthread_t td, const struct dso *p)
+{
+#ifdef TLS_ABOVE_TP
+	return (unsigned char *)td + sizeof(struct pthread) + p->tls.offset;
+#else
+	return (unsigned char *)td - p->tls.offset;
+#endif
+}
+
+static void init_tls_slot(unsigned char *dst, const struct tls_module *tls)
+{
+	if (tls->len) memcpy(dst, tls->image, tls->len);
+	if (tls->size > tls->len)
+		memset(dst + tls->len, 0, tls->size - tls->len);
+}
+
 static void refresh_static_tls(struct dso *p)
 {
-	if (!runtime && p->tls.size) {
-		unsigned char *dst = (unsigned char *)(__pthread_self()->dtv[p->tls_id] - DTP_OFFSET);
-		if (p->tls.len) memcpy(dst, p->tls.image, p->tls.len);
-		if (p->tls.size > p->tls.len)
-			memset(dst + p->tls.len, 0, p->tls.size - p->tls.len);
-	}
+	if ((!runtime || p->static_tls) && p->tls.size)
+		init_tls_slot(static_tls_slot(__pthread_self(), p), &p->tls);
 }
 
 static void reloc_one(struct dso *p)
@@ -1559,7 +1571,8 @@ static void reloc_one(struct dso *p)
 		do_relr_relocs(p, laddr(p, dyn[DT_RELR]), dyn[DT_RELRSZ]);
 
 	if (head != &ldso) {
-		refresh_static_tls(p);
+		if (!runtime || has_ifunc)
+			refresh_static_tls(p);
 		if (has_ifunc) {
 			if (NEED_MIPS_GOT_RELOCS)
 				do_mips_relocs(p, laddr(p, dyn[DT_PLTGOT]), 2, 0);
@@ -1827,15 +1840,23 @@ static void install_new_tls(void)
 	/* Install new dtls into the enlarged, uninstalled dtv copies. */
 	for (p=head; ; p=p->next) {
 		if (p->tls_id <= old_cnt) continue;
-		unsigned char *mem = p->new_tls;
-		for (j=0; j<i; j++) {
-			unsigned char *new = mem;
-			new += ((uintptr_t)p->tls.image - (uintptr_t)mem)
-				& (p->tls.align-1);
-			memcpy(new, p->tls.image, p->tls.len);
-			newdtv[j][p->tls_id] =
-				(uintptr_t)new + DTP_OFFSET;
-			mem += p->tls.size + p->tls.align;
+		if (p->static_tls) {
+			for (j=0, td=self; !j || td!=self; j++, td=td->next) {
+				unsigned char *slot = static_tls_slot(td, p);
+				init_tls_slot(slot, &p->tls);
+				newdtv[j][p->tls_id] = (uintptr_t)slot + DTP_OFFSET;
+			}
+		} else {
+			unsigned char *mem = p->new_tls;
+			for (j=0; j<i; j++) {
+				unsigned char *new = mem;
+				new += ((uintptr_t)p->tls.image - (uintptr_t)mem)
+					& (p->tls.align-1);
+				init_tls_slot(new, &p->tls);
+				newdtv[j][p->tls_id] =
+					(uintptr_t)new + DTP_OFFSET;
+				mem += p->tls.size + p->tls.align;
+			}
 		}
 		if (p->tls_id == tls_cnt) break;
 	}
