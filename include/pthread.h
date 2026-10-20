@@ -216,6 +216,22 @@ void _pthread_cleanup_pop(struct __ptcb *, int);
 #define pthread_cleanup_pop(r) _pthread_cleanup_pop(&__cb, (r)); } while(0)
 
 #ifdef _GNU_SOURCE
+#define PTHREAD_MUTEX_TIMED_NP 0
+#define PTHREAD_MUTEX_FAST_NP PTHREAD_MUTEX_TIMED_NP
+#define PTHREAD_MUTEX_RECURSIVE_NP 1
+#define PTHREAD_MUTEX_ERRORCHECK_NP 2
+#define PTHREAD_MUTEX_ADAPTIVE_NP 3
+
+#if defined(__LP64__) || defined(__x86_64__)
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{{0, 0, 0, 0, PTHREAD_MUTEX_RECURSIVE_NP}}}
+#define PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP {{{0, 0, 0, 0, PTHREAD_MUTEX_ERRORCHECK_NP}}}
+#define PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP {{{0, 0, 0, 0, PTHREAD_MUTEX_ADAPTIVE_NP}}}
+#else
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP {{{0, 0, 0, PTHREAD_MUTEX_RECURSIVE_NP}}}
+#define PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP {{{0, 0, 0, PTHREAD_MUTEX_ERRORCHECK_NP}}}
+#define PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP {{{0, 0, 0, PTHREAD_MUTEX_ADAPTIVE_NP}}}
+#endif
+
 struct cpu_set_t;
 int pthread_getaffinity_np(pthread_t, size_t, struct cpu_set_t *);
 int pthread_setaffinity_np(pthread_t, size_t, const struct cpu_set_t *);
