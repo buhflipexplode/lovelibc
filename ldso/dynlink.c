@@ -65,6 +65,14 @@ struct td_index {
 	struct td_index *next;
 };
 
+struct verinfo {
+	const char *name;
+	const char *file;
+	uint32_t hash;
+	uint16_t flags;
+	uint16_t is_def;
+};
+
 struct dso {
 #if DL_FDPIC
 	struct fdpic_loadmap *loadmap;
@@ -81,7 +89,16 @@ struct dso {
 	Sym *syms;
 	Elf_Symndx *hashtab;
 	uint32_t *ghashtab;
-	int16_t *versym;
+	Versym *versym;
+	const Verdef *verdef;
+	size_t verdefnum;
+	const Verneed *verneed;
+	size_t verneednum;
+	size_t strsz;
+	struct verinfo *verinfo;
+	size_t nverinfo;
+	char has_verdefnum;
+	char has_verneednum;
 	char *strings;
 	struct dso *syms_next, *lazy_next;
 	size_t *lazy, lazy_cnt;
@@ -277,7 +294,7 @@ static Sym *sysv_lookup(const char *s, uint32_t h, struct dso *dso)
 	Elf_Symndx *hashtab = dso->hashtab;
 	char *strings = dso->strings;
 	for (i=hashtab[2+h%hashtab[0]]; i; i=hashtab[2+hashtab[0]+i]) {
-		if ((!dso->versym || dso->versym[i] >= 0)
+		if ((!dso->versym || !(dso->versym[i] & VERSYM_HIDDEN))
 		    && (!strcmp(s, strings+syms[i].st_name)))
 			return syms+i;
 	}
@@ -296,7 +313,7 @@ static Sym *gnu_lookup(uint32_t h1, uint32_t *hashtab, struct dso *dso, const ch
 
 	for (h1 |= 1; ; i++) {
 		uint32_t h2 = *hashval++;
-		if ((h1 == (h2|1)) && (!dso->versym || dso->versym[i] >= 0)
+		if ((h1 == (h2|1)) && (!dso->versym || !(dso->versym[i] & VERSYM_HIDDEN))
 		    && !strcmp(s, dso->strings + dso->syms[i].st_name))
 			return dso->syms+i;
 		if (h2 & 1) break;
@@ -1062,6 +1079,7 @@ static void decode_dyn(struct dso *p)
 	decode_vec(p->dynv, dyn, DYN_CNT);
 	p->syms = laddr(p, dyn[DT_SYMTAB]);
 	p->strings = laddr(p, dyn[DT_STRTAB]);
+	p->strsz = (dyn[0]&(1<<DT_STRSZ)) ? dyn[DT_STRSZ] : 0;
 	if (dyn[0]&(1<<DT_HASH))
 		p->hashtab = laddr(p, dyn[DT_HASH]);
 	if (dyn[0]&(1<<DT_RPATH))
@@ -1074,6 +1092,172 @@ static void decode_dyn(struct dso *p)
 		p->ghashtab = laddr(p, *dyn);
 	if (search_vec(p->dynv, dyn, DT_VERSYM))
 		p->versym = laddr(p, *dyn);
+	if (search_vec(p->dynv, dyn, DT_VERDEF))
+		p->verdef = laddr(p, *dyn);
+	if (search_vec(p->dynv, dyn, DT_VERDEFNUM)) {
+		p->verdefnum = *dyn;
+		p->has_verdefnum = 1;
+	}
+	if (search_vec(p->dynv, dyn, DT_VERNEED))
+		p->verneed = laddr(p, *dyn);
+	if (search_vec(p->dynv, dyn, DT_VERNEEDNUM)) {
+		p->verneednum = *dyn;
+		p->has_verneednum = 1;
+	}
+}
+
+static const char *ver_str(const struct dso *p, uint32_t off)
+{
+	if (!p->strings) return 0;
+	if (p->strsz) {
+		if (off >= p->strsz) return 0;
+		const char *s = p->strings + off;
+		if (!memchr(s, 0, p->strsz - off)) return 0;
+		return s;
+	}
+	return p->strings + off;
+}
+
+static int ver_ptr_ok(const struct dso *p, const void *ptr, size_t sz)
+{
+	if (!ptr || ((uintptr_t)ptr & 3)) return 0;
+	if (!DL_FDPIC && p->map_len) {
+		uintptr_t off = (uintptr_t)ptr - (uintptr_t)p->map;
+		if (off >= p->map_len || p->map_len - off < sz)
+			return 0;
+	}
+	return 1;
+}
+
+static const void *ver_step(const struct dso *p, const void *cur, uint32_t delta, size_t min_delta, size_t elem_sz)
+{
+	if (!delta) return 0;
+	if ((delta & 3) || delta < min_delta) return (const void *)-1;
+	uintptr_t next = (uintptr_t)cur + delta;
+	if (next <= (uintptr_t)cur) return (const void *)-1;
+	if (!ver_ptr_ok(p, (const void *)next, elem_sz)) return (const void *)-1;
+	return (const void *)next;
+}
+
+static void parse_versions(struct dso *p)
+{
+	size_t max_ndx = 0;
+	int do_def = p->verdef && (!p->has_verdefnum || p->verdefnum > 0);
+	int do_need = p->verneed && (!p->has_verneednum || p->verneednum > 0);
+
+	if (!do_def && !do_need) return;
+
+	if (do_def) {
+		const Verdef *vd = p->verdef;
+		if (!ver_ptr_ok(p, vd, sizeof *vd)) goto bad;
+		for (size_t i = 0; !p->has_verdefnum || i < p->verdefnum; i++) {
+			if (vd->vd_version != VER_DEF_CURRENT) goto bad;
+			if (!(vd->vd_flags & VER_FLG_BASE) && vd->vd_cnt == 0) goto bad;
+			if (vd->vd_cnt > 0) {
+				const Verdaux *vda = ver_step(p, vd, vd->vd_aux, sizeof *vd, sizeof *vda);
+				if (!vda || vda == (const void *)-1) goto bad;
+				for (size_t j = 0; j < vd->vd_cnt; j++) {
+					if (!ver_str(p, vda->vda_name)) goto bad;
+					if (j + 1 < vd->vd_cnt) {
+						vda = ver_step(p, vda, vda->vda_next, sizeof *vda, sizeof *vda);
+						if (!vda || vda == (const void *)-1) goto bad;
+					}
+				}
+			}
+			if (!(vd->vd_flags & VER_FLG_BASE)) {
+				uint16_t ndx = vd->vd_ndx & VERSYM_VERSION;
+				if (ndx >= 2 && ndx < VER_NDX_LORESERVE && ndx > max_ndx)
+					max_ndx = ndx;
+			}
+			if (!vd->vd_next) break;
+			vd = ver_step(p, vd, vd->vd_next, sizeof *vd, sizeof *vd);
+			if (vd == (const void *)-1) goto bad;
+		}
+	}
+
+	if (do_need) {
+		const Verneed *vn = p->verneed;
+		if (!ver_ptr_ok(p, vn, sizeof *vn)) goto bad;
+		for (size_t i = 0; !p->has_verneednum || i < p->verneednum; i++) {
+			if (vn->vn_version != VER_NEED_CURRENT) goto bad;
+			if (!ver_str(p, vn->vn_file)) goto bad;
+			if (vn->vn_cnt > 0) {
+				const Vernaux *vna = ver_step(p, vn, vn->vn_aux, sizeof *vn, sizeof *vna);
+				if (!vna || vna == (const void *)-1) goto bad;
+				for (size_t j = 0; j < vn->vn_cnt; j++) {
+					if (!ver_str(p, vna->vna_name)) goto bad;
+					uint16_t ndx = vna->vna_other & VERSYM_VERSION;
+					if (ndx >= 2 && ndx < VER_NDX_LORESERVE && ndx > max_ndx)
+						max_ndx = ndx;
+					if (j + 1 < vn->vn_cnt) {
+						vna = ver_step(p, vna, vna->vna_next, sizeof *vna, sizeof *vna);
+						if (!vna || vna == (const void *)-1) goto bad;
+					}
+				}
+			}
+			if (!vn->vn_next) break;
+			vn = ver_step(p, vn, vn->vn_next, sizeof *vn, sizeof *vn);
+			if (vn == (const void *)-1) goto bad;
+		}
+	}
+
+	if (max_ndx < 2) return;
+
+	p->verinfo = calloc(max_ndx + 1, sizeof *p->verinfo);
+	if (!p->verinfo) {
+		error("Error allocating symbol version table for %s", p->name);
+		if (runtime) longjmp(*rtld_fail, 1);
+		return;
+	}
+	p->nverinfo = max_ndx + 1;
+
+	if (do_def) {
+		const Verdef *vd = p->verdef;
+		for (size_t i = 0; !p->has_verdefnum || i < p->verdefnum; i++) {
+			if (!(vd->vd_flags & VER_FLG_BASE)) {
+				uint16_t ndx = vd->vd_ndx & VERSYM_VERSION;
+				if (ndx >= 2 && ndx < p->nverinfo) {
+					const Verdaux *vda = (const Verdaux *)((const char *)vd + vd->vd_aux);
+					p->verinfo[ndx].name = p->strings + vda->vda_name;
+					p->verinfo[ndx].file = 0;
+					p->verinfo[ndx].hash = vd->vd_hash;
+					p->verinfo[ndx].flags = vd->vd_flags;
+					p->verinfo[ndx].is_def = 1;
+				}
+			}
+			if (!vd->vd_next) break;
+			vd = (const Verdef *)((const char *)vd + vd->vd_next);
+		}
+	}
+
+	if (do_need) {
+		const Verneed *vn = p->verneed;
+		for (size_t i = 0; !p->has_verneednum || i < p->verneednum; i++) {
+			const char *file = p->strings + vn->vn_file;
+			if (vn->vn_cnt > 0) {
+				const Vernaux *vna = (const Vernaux *)((const char *)vn + vn->vn_aux);
+				for (size_t j = 0; j < vn->vn_cnt; j++) {
+					uint16_t ndx = vna->vna_other & VERSYM_VERSION;
+					if (ndx >= 2 && ndx < p->nverinfo) {
+						p->verinfo[ndx].name = p->strings + vna->vna_name;
+						p->verinfo[ndx].file = file;
+						p->verinfo[ndx].hash = vna->vna_hash;
+						p->verinfo[ndx].flags = vna->vna_flags;
+						p->verinfo[ndx].is_def = 0;
+					}
+					if (!vna->vna_next) break;
+					vna = (const Vernaux *)((const char *)vna + vna->vna_next);
+				}
+			}
+			if (!vn->vn_next) break;
+			vn = (const Verneed *)((const char *)vn + vn->vn_next);
+		}
+	}
+	return;
+
+bad:
+	error("Error parsing symbol version tables for %s", p->name);
+	if (runtime) longjmp(*rtld_fail, 1);
 }
 
 static size_t count_syms(struct dso *p)
@@ -1366,6 +1550,8 @@ static struct dso *load_library(const char *name, struct dso *needed_by)
 	tail->next = p;
 	p->prev = tail;
 	tail = p;
+
+	parse_versions(p);
 
 	if (DL_FDPIC) makefuncdescs(p);
 
@@ -2148,6 +2334,9 @@ void __dls3(size_t *sp, size_t *auxv)
 	reclaim_gaps(&app);
 	reclaim_gaps(&ldso);
 
+	parse_versions(&ldso);
+	parse_versions(&app);
+
 	/* Load preload/needed libraries, add symbols to global namespace. */
 	ldso.deps = (struct dso **)no_deps;
 	if (env_preload) load_preload(env_preload);
@@ -2173,6 +2362,7 @@ void __dls3(size_t *sp, size_t *auxv)
 		vdso.relocated = 1;
 		vdso.deps = (struct dso **)no_deps;
 		decode_dyn(&vdso);
+		parse_versions(&vdso);
 		vdso.prev = tail;
 		tail->next = &vdso;
 		tail = &vdso;
@@ -2342,6 +2532,7 @@ void *dlopen(const char *file, int mode)
 			free(p->funcdescs);
 			if (p->rpath != p->rpath_orig)
 				free(p->rpath);
+			free(p->verinfo);
 			free(p->deps);
 			unmap_library(p);
 			free(p);
