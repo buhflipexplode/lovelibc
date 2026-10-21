@@ -118,6 +118,11 @@ struct fdpic_dummy_loadmap {
 typedef void (*stage2_func)(unsigned char *, size_t *);
 
 hidden void *__dlsym(void *restrict, const char *restrict, void *restrict);
+hidden void *__dlvsym(void *restrict, const char *restrict, const char *restrict, void *restrict);
+#if _REDIR_TIME64
+hidden void *__dlsym_redir_time64(void *restrict, const char *restrict, void *restrict);
+hidden void *__dlvsym_redir_time64(void *restrict, const char *restrict, const char *restrict, void *restrict);
+#endif
 
 hidden void __dl_seterr(const char *, ...);
 hidden int __dl_invalid_handle(void *);

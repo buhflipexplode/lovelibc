@@ -293,6 +293,7 @@ enum symver_mode {
 	SYMVER_DLSYM,
 	SYMVER_UNVER,
 	SYMVER_EXACT,
+	SYMVER_DLVSYM,
 };
 
 struct symver_req {
@@ -346,8 +347,10 @@ static int symver_classify(struct dso *dso, size_t sym_idx, Sym *sym, const stru
 		return is_hidden ? 0 : 1;
 	}
 
-	if (ndx == VER_NDX_GLOBAL)
+	if (ndx == VER_NDX_GLOBAL) {
+		if (req->mode == SYMVER_DLVSYM) return 0;
 		return (!req->is_hidden && !is_hidden) ? 1 : 0;
+	}
 
 	if (ndx >= dso->nverinfo || !dso->verinfo || !dso->verinfo[ndx].name)
 		return 0;
@@ -2860,10 +2863,24 @@ static void *addr2dso(size_t a)
 	return 0;
 }
 
-static void *do_dlsym(struct dso *p, const char *s, void *ra, int *is_ifunc)
+static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, void *ra, int *is_ifunc)
 {
 	int use_deps = 0;
+	struct symver_req req = { .mode = SYMVER_DLSYM };
 	*is_ifunc = 0;
+	if (!s) {
+		error("Invalid symbol name (NULL)");
+		return 0;
+	}
+	if (has_ver) {
+		if (!v) {
+			error("undefined symbol: %s, version (null)", s);
+			return 0;
+		}
+		req.mode = SYMVER_DLVSYM;
+		req.name = v;
+		req.hash = sysv_hash(v);
+	}
 	if (p == head || p == RTLD_DEFAULT) {
 		p = head;
 	} else if (p == RTLD_NEXT) {
@@ -2874,10 +2891,12 @@ static void *do_dlsym(struct dso *p, const char *s, void *ra, int *is_ifunc)
 		return 0;
 	} else
 		use_deps = 1;
-	static const struct symver_req dlsym_req = { .mode = SYMVER_DLSYM };
-	struct symdef def = find_sym_ver(p, s, 0, use_deps, &dlsym_req);
+	struct symdef def = find_sym_ver(p, s, 0, use_deps, &req);
 	if (!def.sym) {
-		error("Symbol not found: %s", s);
+		if (has_ver)
+			error("undefined symbol: %s, version %s", s, v);
+		else
+			error("Symbol not found: %s", s);
 		return 0;
 	}
 	if ((def.sym->st_info&0xf) == STT_TLS)
@@ -2957,12 +2976,12 @@ int dladdr(const void *addr_arg, Dl_info *info)
 	return 1;
 }
 
-hidden void *__dlsym(void *restrict p, const char *restrict s, void *restrict ra)
+static void *dlsym_common(void *restrict p, const char *restrict s, const char *restrict v, int has_ver, void *restrict ra)
 {
 	void *res;
 	int is_ifunc;
 	pthread_rwlock_rdlock(&lock);
-	res = do_dlsym(p, s, ra, &is_ifunc);
+	res = do_dlsym(p, s, v, has_ver, ra, &is_ifunc);
 	pthread_rwlock_unlock(&lock);
 	if (is_ifunc) {
 		if (!res) {
@@ -2978,31 +2997,54 @@ hidden void *__dlsym(void *restrict p, const char *restrict s, void *restrict ra
 	return res;
 }
 
-hidden void *__dlsym_redir_time64(void *restrict p, const char *restrict s, void *restrict ra)
+hidden void *__dlsym(void *restrict p, const char *restrict s, void *restrict ra)
 {
-#if _REDIR_TIME64
-	const char *suffix, *suffix2 = "";
-	char redir[36];
+	return dlsym_common(p, s, 0, 0, ra);
+}
 
-	/* Map the symbol name to a time64 version of itself according to the
-	 * pattern used for naming the redirected time64 symbols. */
-	size_t l = strnlen(s, sizeof redir);
-	if (l<4 || l==sizeof redir) goto no_redir;
+hidden void *__dlvsym(void *restrict p, const char *restrict s, const char *restrict v, void *restrict ra)
+{
+	return dlsym_common(p, s, v, 1, ra);
+}
+
+#if _REDIR_TIME64
+static const char *redir_time64_name(const char *s, char *redir, size_t redir_sz)
+{
+	const char *suffix, *suffix2 = "";
+
+	if (!s) return s;
+	size_t l = strnlen(s, redir_sz);
+	if (l<4 || l==redir_sz) return s;
 	if (s[l-2]=='_' && s[l-1]=='r') {
 		l -= 2;
 		suffix2 = s+l;
 	}
-	if (l<4) goto no_redir;
+	if (l<4) return s;
 	if (!strcmp(s+l-4, "time")) suffix = "64";
 	else suffix = "_time64";
 
-	/* Use the presence of the remapped symbol name in libc to determine
-	 * whether it's one that requires time64 redirection; replace if so. */
-	snprintf(redir, sizeof redir, "__%.*s%s%s", (int)l, s, suffix, suffix2);
-	if (find_sym(&ldso, redir, 1).sym) s = redir;
-no_redir:
+	snprintf(redir, redir_sz, "__%.*s%s%s", (int)l, s, suffix, suffix2);
+	if (find_sym(&ldso, redir, 1).sym) return redir;
+	return s;
+}
+#endif
+
+hidden void *__dlsym_redir_time64(void *restrict p, const char *restrict s, void *restrict ra)
+{
+#if _REDIR_TIME64
+	char redir[36];
+	s = redir_time64_name(s, redir, sizeof redir);
 #endif
 	return __dlsym(p, s, ra);
+}
+
+hidden void *__dlvsym_redir_time64(void *restrict p, const char *restrict s, const char *restrict v, void *restrict ra)
+{
+#if _REDIR_TIME64
+	char redir[36];
+	s = redir_time64_name(s, redir, sizeof redir);
+#endif
+	return __dlvsym(p, s, v, ra);
 }
 
 int dl_iterate_phdr(int(*callback)(struct dl_phdr_info *info, size_t size, void *data), void *data)

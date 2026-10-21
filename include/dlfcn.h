@@ -35,8 +35,15 @@ int dladdr(const void *, Dl_info *);
 int dlinfo(void *, int, void *);
 #endif
 
+#ifdef _GNU_SOURCE
+void *dlvsym(void *__restrict, const char *__restrict, const char *__restrict);
+#endif
+
 #if _REDIR_TIME64
 __REDIR(dlsym, __dlsym_time64);
+#ifdef _GNU_SOURCE
+__REDIR(dlvsym, __dlvsym_time64);
+#endif
 #endif
 
 #ifdef __cplusplus
