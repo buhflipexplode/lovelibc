@@ -113,6 +113,8 @@ struct dso {
 	char bfs_built;
 	char runtime_loaded;
 	char static_tls;
+	char ver_checked;
+	const char *soname;
 	struct dso **deps, *needed_by;
 	size_t ndeps_direct;
 	size_t next_dep;
@@ -287,52 +289,18 @@ static uint32_t gnu_hash(const char *s0)
 	return h;
 }
 
-static Sym *sysv_lookup(const char *s, uint32_t h, struct dso *dso)
-{
-	size_t i;
-	Sym *syms = dso->syms;
-	Elf_Symndx *hashtab = dso->hashtab;
-	char *strings = dso->strings;
-	for (i=hashtab[2+h%hashtab[0]]; i; i=hashtab[2+hashtab[0]+i]) {
-		if ((!dso->versym || !(dso->versym[i] & VERSYM_HIDDEN))
-		    && (!strcmp(s, strings+syms[i].st_name)))
-			return syms+i;
-	}
-	return 0;
-}
+enum symver_mode {
+	SYMVER_DLSYM,
+	SYMVER_UNVER,
+	SYMVER_EXACT,
+};
 
-static Sym *gnu_lookup(uint32_t h1, uint32_t *hashtab, struct dso *dso, const char *s)
-{
-	uint32_t nbuckets = hashtab[0];
-	uint32_t *buckets = hashtab + 4 + hashtab[2]*(sizeof(size_t)/4);
-	uint32_t i = buckets[h1 % nbuckets];
-
-	if (!i) return 0;
-
-	uint32_t *hashval = buckets + nbuckets + (i - hashtab[1]);
-
-	for (h1 |= 1; ; i++) {
-		uint32_t h2 = *hashval++;
-		if ((h1 == (h2|1)) && (!dso->versym || !(dso->versym[i] & VERSYM_HIDDEN))
-		    && !strcmp(s, dso->strings + dso->syms[i].st_name))
-			return dso->syms+i;
-		if (h2 & 1) break;
-	}
-
-	return 0;
-}
-
-static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso, const char *s, uint32_t fofs, size_t fmask)
-{
-	const size_t *bloomwords = (const void *)(hashtab+4);
-	size_t f = bloomwords[fofs & (hashtab[2]-1)];
-	if (!(f & fmask)) return 0;
-
-	f >>= (h1 >> hashtab[3]) % (8 * sizeof f);
-	if (!(f & 1)) return 0;
-
-	return gnu_lookup(h1, hashtab, dso, s);
-}
+struct symver_req {
+	enum symver_mode mode;
+	const char *name;
+	uint32_t hash;
+	int is_hidden;
+};
 
 #define OK_TYPES (1<<STT_NOTYPE | 1<<STT_OBJECT | 1<<STT_FUNC | 1<<STT_COMMON | 1<<STT_TLS | 1<<STT_GNU_IFUNC)
 #define OK_BINDS (1<<STB_GLOBAL | 1<<STB_WEAK | 1<<STB_GNU_UNIQUE)
@@ -341,11 +309,133 @@ static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso,
 #define ARCH_SYM_REJECT_UND(s) 0
 #endif
 
+static int sym_matches_elf(Sym *sym, int need_def)
+{
+	if (!sym->st_shndx)
+		if (need_def || (sym->st_info&0xf) == STT_TLS
+		    || ARCH_SYM_REJECT_UND(sym))
+			return 0;
+	if (!sym->st_value)
+		if ((sym->st_info&0xf) != STT_TLS)
+			return 0;
+	if (!(1<<(sym->st_info&0xf) & OK_TYPES)) return 0;
+	if (!(1<<(sym->st_info>>4) & OK_BINDS)) return 0;
+	if ((sym->st_other & 3) == STV_HIDDEN || (sym->st_other & 3) == STV_INTERNAL)
+		return 0;
+	return 1;
+}
+
+static int symver_classify(struct dso *dso, size_t sym_idx, Sym *sym, const struct symver_req *req)
+{
+	if (!dso->versym) return 2;
+
+	uint16_t raw = dso->versym[sym_idx];
+	uint16_t ndx = raw & VERSYM_VERSION;
+	int is_hidden = (raw & VERSYM_HIDDEN) != 0;
+
+	if (ndx == VER_NDX_LOCAL || ndx >= VER_NDX_LORESERVE)
+		return 0;
+
+	if (req->mode == SYMVER_DLSYM) {
+		if (ndx == VER_NDX_GLOBAL) return 2;
+		return is_hidden ? 0 : 2;
+	}
+
+	if (req->mode == SYMVER_UNVER) {
+		if (ndx == VER_NDX_GLOBAL || ndx == 2) return 2;
+		return is_hidden ? 0 : 1;
+	}
+
+	if (ndx == VER_NDX_GLOBAL)
+		return (!req->is_hidden && !is_hidden) ? 1 : 0;
+
+	if (ndx >= dso->nverinfo || !dso->verinfo || !dso->verinfo[ndx].name)
+		return 0;
+	if (sym->st_shndx && !dso->verinfo[ndx].is_def)
+		return 0;
+	if (dso->verinfo[ndx].hash != req->hash)
+		return 0;
+	if (strcmp(dso->verinfo[ndx].name, req->name))
+		return 0;
+	return 2;
+}
+
+static Sym *sysv_lookup(const char *s, uint32_t h, struct dso *dso, int need_def, const struct symver_req *req)
+{
+	size_t i;
+	Sym *syms = dso->syms;
+	Elf_Symndx *hashtab = dso->hashtab;
+	char *strings = dso->strings;
+	Sym *fallback = 0;
+	size_t nfallback = 0;
+	for (i=hashtab[2+h%hashtab[0]]; i; i=hashtab[2+hashtab[0]+i]) {
+		if (strcmp(s, strings+syms[i].st_name))
+			continue;
+		if (!sym_matches_elf(syms+i, need_def))
+			continue;
+		int m = symver_classify(dso, i, syms+i, req);
+		if (m == 2) return syms+i;
+		if (m == 1) {
+			if (!fallback) fallback = syms+i;
+			nfallback++;
+		}
+	}
+	if (req->mode == SYMVER_UNVER)
+		return nfallback == 1 ? fallback : 0;
+	return fallback;
+}
+
+static Sym *gnu_lookup(uint32_t h1, uint32_t *hashtab, struct dso *dso, const char *s, int need_def, const struct symver_req *req)
+{
+	uint32_t nbuckets = hashtab[0];
+	uint32_t *buckets = hashtab + 4 + hashtab[2]*(sizeof(size_t)/4);
+	uint32_t i = buckets[h1 % nbuckets];
+
+	if (!i) return 0;
+
+	uint32_t *hashval = buckets + nbuckets + (i - hashtab[1]);
+	Sym *fallback = 0;
+	size_t nfallback = 0;
+
+	for (h1 |= 1; ; i++) {
+		uint32_t h2 = *hashval++;
+		if ((h1 == (h2|1))
+		    && !strcmp(s, dso->strings + dso->syms[i].st_name)
+		    && sym_matches_elf(dso->syms+i, need_def)) {
+			int m = symver_classify(dso, i, dso->syms+i, req);
+			if (m == 2) return dso->syms+i;
+			if (m == 1) {
+				if (!fallback) fallback = dso->syms+i;
+				nfallback++;
+			}
+		}
+		if (h2 & 1) break;
+	}
+
+	if (req->mode == SYMVER_UNVER)
+		return nfallback == 1 ? fallback : 0;
+	return fallback;
+}
+
+static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso, const char *s, uint32_t fofs, size_t fmask, int need_def, const struct symver_req *req)
+{
+	const size_t *bloomwords = (const void *)(hashtab+4);
+	size_t f = bloomwords[fofs & (hashtab[2]-1)];
+	if (!(f & fmask)) return 0;
+
+	f >>= (h1 >> hashtab[3]) % (8 * sizeof f);
+	if (!(f & 1)) return 0;
+
+	return gnu_lookup(h1, hashtab, dso, s, need_def, req);
+}
+
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
-static inline struct symdef find_sym2(struct dso *dso, const char *s, int need_def, int use_deps)
+static inline struct symdef find_sym_ver(struct dso *dso, const char *s, int need_def, int use_deps, const struct symver_req *req)
 {
+	static const struct symver_req unreq = { .mode = SYMVER_UNVER };
+	if (!req) req = &unreq;
 	uint32_t h = 0, gh = gnu_hash(s), gho = gh / (8*sizeof(size_t)), *ght;
 	size_t ghm = 1ul << gh % (8*sizeof(size_t));
 	struct symdef def = {0};
@@ -353,21 +443,12 @@ static inline struct symdef find_sym2(struct dso *dso, const char *s, int need_d
 	for (; dso; dso=use_deps ? *deps++ : dso->syms_next) {
 		Sym *sym;
 		if ((ght = dso->ghashtab)) {
-			sym = gnu_lookup_filtered(gh, ght, dso, s, gho, ghm);
+			sym = gnu_lookup_filtered(gh, ght, dso, s, gho, ghm, need_def, req);
 		} else {
 			if (!h) h = sysv_hash(s);
-			sym = sysv_lookup(s, h, dso);
+			sym = sysv_lookup(s, h, dso, need_def, req);
 		}
 		if (!sym) continue;
-		if (!sym->st_shndx)
-			if (need_def || (sym->st_info&0xf) == STT_TLS
-			    || ARCH_SYM_REJECT_UND(sym))
-				continue;
-		if (!sym->st_value)
-			if ((sym->st_info&0xf) != STT_TLS)
-				continue;
-		if (!(1<<(sym->st_info&0xf) & OK_TYPES)) continue;
-		if (!(1<<(sym->st_info>>4) & OK_BINDS)) continue;
 		def.sym = sym;
 		def.dso = dso;
 		break;
@@ -377,7 +458,8 @@ static inline struct symdef find_sym2(struct dso *dso, const char *s, int need_d
 
 static struct symdef find_sym(struct dso *dso, const char *s, int need_def)
 {
-	return find_sym2(dso, s, need_def, 0);
+	static const struct symver_req unreq = { .mode = SYMVER_UNVER };
+	return find_sym_ver(dso, s, need_def, 0, &unreq);
 }
 
 static struct symdef get_lfs64(const char *name)
@@ -480,12 +562,24 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 
 		sym_index = R_SYM(rel[1]);
 		if (sym_index) {
+			struct symver_req req = { .mode = SYMVER_UNVER };
 			sym = syms + sym_index;
 			name = strings + sym->st_name;
+			if (dso->versym) {
+				uint16_t raw = dso->versym[sym_index];
+				uint16_t ndx = raw & VERSYM_VERSION;
+				if (ndx >= 2 && ndx < VER_NDX_LORESERVE && ndx < dso->nverinfo
+				    && dso->verinfo && dso->verinfo[ndx].name) {
+					req.mode = SYMVER_EXACT;
+					req.name = dso->verinfo[ndx].name;
+					req.hash = dso->verinfo[ndx].hash;
+					req.is_hidden = (raw & VERSYM_HIDDEN) != 0;
+				}
+			}
 			ctx = type==REL_COPY ? head->syms_next : head;
 			def = (sym->st_info>>4) == STB_LOCAL
 				? (struct symdef){ .dso = dso, .sym = sym }
-				: find_sym(ctx, name, type==REL_PLT);
+				: find_sym_ver(ctx, name, type==REL_PLT, 0, &req);
 			if (!def.sym) def = get_lfs64(name);
 			if (!def.sym && (sym->st_shndx != SHN_UNDEF
 			    || sym->st_info>>4 != STB_WEAK)) {
@@ -1073,6 +1167,18 @@ static int fixup_rpath(struct dso *p, char *buf, size_t buf_size)
 	return 0;
 }
 
+static const char *ver_str(const struct dso *p, uint32_t off)
+{
+	if (!p->strings) return 0;
+	if (p->strsz) {
+		if (off >= p->strsz) return 0;
+		const char *s = p->strings + off;
+		if (!memchr(s, 0, p->strsz - off)) return 0;
+		return s;
+	}
+	return p->strings + off;
+}
+
 static void decode_dyn(struct dso *p)
 {
 	size_t dyn[DYN_CNT];
@@ -1082,6 +1188,8 @@ static void decode_dyn(struct dso *p)
 	p->strsz = (dyn[0]&(1<<DT_STRSZ)) ? dyn[DT_STRSZ] : 0;
 	if (dyn[0]&(1<<DT_HASH))
 		p->hashtab = laddr(p, dyn[DT_HASH]);
+	if (dyn[0]&(1<<DT_SONAME))
+		p->soname = ver_str(p, dyn[DT_SONAME]);
 	if (dyn[0]&(1<<DT_RPATH))
 		p->rpath_orig = p->strings + dyn[DT_RPATH];
 	if (dyn[0]&(1<<DT_RUNPATH))
@@ -1104,18 +1212,6 @@ static void decode_dyn(struct dso *p)
 		p->verneednum = *dyn;
 		p->has_verneednum = 1;
 	}
-}
-
-static const char *ver_str(const struct dso *p, uint32_t off)
-{
-	if (!p->strings) return 0;
-	if (p->strsz) {
-		if (off >= p->strsz) return 0;
-		const char *s = p->strings + off;
-		if (!memchr(s, 0, p->strsz - off)) return 0;
-		return s;
-	}
-	return p->strings + off;
 }
 
 static int ver_ptr_ok(const struct dso *p, const void *ptr, size_t sz)
@@ -1258,6 +1354,107 @@ static void parse_versions(struct dso *p)
 bad:
 	error("Error parsing symbol version tables for %s", p->name);
 	if (runtime) longjmp(*rtld_fail, 1);
+}
+
+static int is_reserved_lib(const char *name)
+{
+	if (!name) return 0;
+	if (!strcmp(name, ldso.name) || (ldso.shortname && !strcmp(name, ldso.shortname)))
+		return 1;
+	if (name[0]=='l' && name[1]=='i' && name[2]=='b') {
+		static const char reserved[] =
+			"c.pthread.rt.m.dl.util.xnet.";
+		const char *rp, *next;
+		for (rp=reserved; *rp; rp=next) {
+			next = strchr(rp, '.') + 1;
+			if (strncmp(name+3, rp, next-rp) == 0)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+static int dso_matches_name(const struct dso *d, const char *name)
+{
+	if (!d || !name) return 0;
+	if (d->name && !strcmp(d->name, name)) return 1;
+	if (d->shortname && !strcmp(d->shortname, name)) return 1;
+	if (d->soname && !strcmp(d->soname, name)) return 1;
+	if (d->name) {
+		const char *base = strrchr(d->name, '/');
+		base = base ? base + 1 : d->name;
+		if (!strcmp(base, name)) return 1;
+	}
+	return 0;
+}
+
+static struct dso *find_verneed_dep(struct dso *req_dso, const char *vn_file)
+{
+	if (req_dso && req_dso->deps) {
+		for (size_t i = 0; req_dso->deps[i]; i++) {
+			if (dso_matches_name(req_dso->deps[i], vn_file))
+				return req_dso->deps[i];
+		}
+	}
+	for (struct dso *d = head; d; d = d->next) {
+		if (dso_matches_name(d, vn_file))
+			return d;
+	}
+	if (dso_matches_name(&ldso, vn_file) || is_reserved_lib(vn_file))
+		return &ldso;
+	return 0;
+}
+
+static int has_verdef(const struct dso *dep, uint32_t hash, const char *name)
+{
+	const Verdef *vd = dep->verdef;
+	for (size_t i = 0; !dep->has_verdefnum || i < dep->verdefnum; i++) {
+		if (!(vd->vd_flags & VER_FLG_BASE) && vd->vd_hash == hash && vd->vd_cnt > 0) {
+			const Verdaux *vda = (const Verdaux *)((const char *)vd + vd->vd_aux);
+			if (!strcmp(dep->strings + vda->vda_name, name))
+				return 1;
+		}
+		if (!vd->vd_next) break;
+		vd = (const Verdef *)((const char *)vd + vd->vd_next);
+	}
+	return 0;
+}
+
+static void check_verneed(struct dso *p)
+{
+	if (p->ver_checked) return;
+	p->ver_checked = 1;
+	if (!p->verneed || (p->has_verneednum && p->verneednum == 0) || !p->strings)
+		return;
+
+	const Verneed *vn = p->verneed;
+	for (size_t i = 0; !p->has_verneednum || i < p->verneednum; i++) {
+		const char *vn_file = p->strings + vn->vn_file;
+		struct dso *dep = find_verneed_dep(p, vn_file);
+		if (!dep && ldd_mode) goto next_vn;
+		if (dep && (!dep->verdef || (dep->has_verdefnum && dep->verdefnum == 0)))
+			goto next_vn;
+
+		if (vn->vn_cnt > 0) {
+			const Vernaux *vna = (const Vernaux *)((const char *)vn + vn->vn_aux);
+			for (size_t j = 0; j < vn->vn_cnt; j++) {
+				const char *vna_name = p->strings + vna->vna_name;
+				if ((!dep || !has_verdef(dep, vna->vna_hash, vna_name))
+				    && !(vna->vna_flags & VER_FLG_WEAK)) {
+					error("Error loading shared library %s: version '%s' not found (required by %s)",
+						vn_file, vna_name, p->name);
+					if (runtime) longjmp(*rtld_fail, 1);
+				}
+				if (j + 1 < vn->vn_cnt) {
+					if (!vna->vna_next) break;
+					vna = (const Vernaux *)((const char *)vna + vna->vna_next);
+				}
+			}
+		}
+next_vn:
+		if (!vn->vn_next) break;
+		vn = (const Verneed *)((const char *)vn + vn->vn_next);
+	}
 }
 
 static size_t count_syms(struct dso *p)
@@ -2368,6 +2565,10 @@ void __dls3(size_t *sp, size_t *auxv)
 		tail = &vdso;
 	}
 
+	for (struct dso *p = &app; p; p = p->next)
+		check_verneed(p);
+	if (ldso_fail && !ldd_mode) _exit(127);
+
 	for (i=0; app.dynv[i]; i+=2) {
 		if (!DT_DEBUG_INDIRECT && app.dynv[i]==DT_DEBUG)
 			app.dynv[i+1] = (size_t)&debug;
@@ -2564,6 +2765,10 @@ void *dlopen(const char *file, int mode)
 	/* First load handling */
 	load_deps(p);
 	extend_bfs_deps(p);
+	for (struct dso *q = orig_tail->next; q; q = q->next)
+		check_verneed(q);
+	if (!p->ver_checked)
+		check_verneed(p);
 	pthread_mutex_lock(&init_fini_lock);
 	int constructed = p->constructed;
 	pthread_mutex_unlock(&init_fini_lock);
@@ -2669,7 +2874,8 @@ static void *do_dlsym(struct dso *p, const char *s, void *ra, int *is_ifunc)
 		return 0;
 	} else
 		use_deps = 1;
-	struct symdef def = find_sym2(p, s, 0, use_deps);
+	static const struct symver_req dlsym_req = { .mode = SYMVER_DLSYM };
+	struct symdef def = find_sym_ver(p, s, 0, use_deps, &dlsym_req);
 	if (!def.sym) {
 		error("Symbol not found: %s", s);
 		return 0;
