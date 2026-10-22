@@ -114,13 +114,14 @@ struct dso {
 	char runtime_loaded;
 	char static_tls;
 	char ver_checked;
+	char has_runpath;
 	const char *soname;
 	struct dso *deep_scope;
 	struct dso **deps, *needed_by;
 	size_t ndeps_direct;
 	size_t next_dep;
 	pthread_t ctor_visitor;
-	char *rpath_orig, *rpath;
+	char *rpath_orig, *rpath, *origin;
 	struct tls_module tls;
 	size_t tls_id;
 	size_t relro_start, relro_end;
@@ -1247,8 +1248,10 @@ static void decode_dyn(struct dso *p)
 		p->soname = ver_str(p, dyn[DT_SONAME]);
 	if (dyn[0]&(1<<DT_RPATH))
 		p->rpath_orig = p->strings + dyn[DT_RPATH];
-	if (dyn[0]&(1<<DT_RUNPATH))
+	if (dyn[0]&(1<<DT_RUNPATH)) {
 		p->rpath_orig = p->strings + dyn[DT_RUNPATH];
+		p->has_runpath = 1;
+	}
 	if (dyn[0]&(1<<DT_PLTGOT))
 		p->got = laddr(p, dyn[DT_PLTGOT]);
 	if (search_vec(p->dynv, dyn, DT_GNU_HASH))
@@ -1571,6 +1574,46 @@ static void makefuncdescs(struct dso *p)
 	}
 }
 
+static void ensure_sys_path(void)
+{
+	struct stat st;
+	if (sys_path) return;
+	char *prefix = 0;
+	size_t prefix_len = 0;
+	if (ldso.name[0]=='/') {
+		char *s, *t, *z;
+		for (s=t=z=ldso.name; *s; s++)
+			if (*s=='/') z=t, t=s;
+		prefix_len = z-ldso.name;
+		if (prefix_len < PATH_MAX)
+			prefix = ldso.name;
+	}
+	if (!prefix) {
+		prefix = "";
+		prefix_len = 0;
+	}
+	char etc_ldso_path[prefix_len + 1
+		+ sizeof "/etc/ld-musl-" LDSO_ARCH ".path"];
+	snprintf(etc_ldso_path, sizeof etc_ldso_path,
+		"%.*s/etc/ld-musl-" LDSO_ARCH ".path",
+		(int)prefix_len, prefix);
+	int fd = open(etc_ldso_path, O_RDONLY|O_CLOEXEC);
+	if (fd>=0) {
+		size_t n = 0;
+		if (!fstat(fd, &st)) n = st.st_size;
+		if ((sys_path = malloc(n+1)))
+			sys_path[n] = 0;
+		if (!sys_path || read_loop(fd, sys_path, n)<0) {
+			free(sys_path);
+			sys_path = "";
+		}
+		close(fd);
+	} else if (errno != ENOENT) {
+		sys_path = "";
+	}
+	if (!sys_path) sys_path = "/lib:/usr/local/lib:/usr/lib";
+}
+
 static struct dso *load_library(const char *name, struct dso *needed_by)
 {
 	char buf[2*NAME_MAX+2];
@@ -1643,42 +1686,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by)
 				fd = path_open(name, p->rpath, buf, sizeof buf);
 		}
 		if (fd == -1) {
-			if (!sys_path) {
-				char *prefix = 0;
-				size_t prefix_len;
-				if (ldso.name[0]=='/') {
-					char *s, *t, *z;
-					for (s=t=z=ldso.name; *s; s++)
-						if (*s=='/') z=t, t=s;
-					prefix_len = z-ldso.name;
-					if (prefix_len < PATH_MAX)
-						prefix = ldso.name;
-				}
-				if (!prefix) {
-					prefix = "";
-					prefix_len = 0;
-				}
-				char etc_ldso_path[prefix_len + 1
-					+ sizeof "/etc/ld-musl-" LDSO_ARCH ".path"];
-				snprintf(etc_ldso_path, sizeof etc_ldso_path,
-					"%.*s/etc/ld-musl-" LDSO_ARCH ".path",
-					(int)prefix_len, prefix);
-				fd = open(etc_ldso_path, O_RDONLY|O_CLOEXEC);
-				if (fd>=0) {
-					size_t n = 0;
-					if (!fstat(fd, &st)) n = st.st_size;
-					if ((sys_path = malloc(n+1)))
-						sys_path[n] = 0;
-					if (!sys_path || read_loop(fd, sys_path, n)<0) {
-						free(sys_path);
-						sys_path = "";
-					}
-					close(fd);
-				} else if (errno != ENOENT) {
-					sys_path = "";
-				}
-			}
-			if (!sys_path) sys_path = "/lib:/usr/local/lib:/usr/lib";
+			ensure_sys_path();
 			fd = path_open(name, sys_path, buf, sizeof buf);
 		}
 		pathname = buf;
@@ -2788,6 +2796,7 @@ void *dlopen(const char *file, int mode)
 			free(p->funcdescs);
 			if (p->rpath != p->rpath_orig)
 				free(p->rpath);
+			free(p->origin);
 			free(p->verinfo);
 			free(p->deps);
 			unmap_library(p);
@@ -3040,6 +3049,184 @@ int dladdr(const void *addr_arg, Dl_info *info)
 	info->dli_saddr = (void *)best;
 
 	return 1;
+}
+
+static const char *get_dso_origin(struct dso *p)
+{
+	char tmp[PATH_MAX];
+	const char *path = 0;
+	if (p->origin) return p->origin;
+	if (p == head) {
+		ssize_t n = readlink("/proc/self/exe", tmp, sizeof tmp - 1);
+		if (n > 0) {
+			tmp[n] = 0;
+			path = tmp;
+		}
+	}
+	if (!path) path = p->name;
+	if (!path || !*path) return 0;
+
+	const char *slash = strrchr(path, '/');
+	size_t len;
+	if (!slash) {
+		path = ".";
+		len = 1;
+	} else if (slash == path) {
+		len = 1;
+	} else {
+		len = slash - path;
+	}
+	char *copy = malloc(len + 1);
+	if (!copy) return 0;
+	memcpy(copy, path, len);
+	copy[len] = 0;
+	p->origin = copy;
+	return p->origin;
+}
+
+static int collect_serinfo(struct dso *p, Dl_serinfo *si, int populate)
+{
+	char rbuf[PATH_MAX];
+	if (p->rpath_orig && !p->rpath)
+		fixup_rpath(p, rbuf, sizeof rbuf);
+	ensure_sys_path();
+
+	const char *rp = p->rpath ? p->rpath : p->rpath_orig;
+	const char *lists[3];
+	if (p->has_runpath) {
+		lists[0] = env_path;
+		lists[1] = rp;
+		lists[2] = sys_path;
+	} else {
+		lists[0] = rp;
+		lists[1] = env_path;
+		lists[2] = sys_path;
+	}
+
+	unsigned int cnt = 0;
+	size_t str_bytes = 0;
+	for (int k = 0; k < 3; k++) {
+		const char *s = lists[k];
+		if (!s) continue;
+		for (;;) {
+			s += strspn(s, ":\n");
+			size_t l = strcspn(s, ":\n");
+			if (!l) break;
+			cnt++;
+			str_bytes += l + 1;
+			s += l;
+		}
+	}
+
+	size_t hdr_bytes = offsetof(Dl_serinfo, dls_serpath)
+		+ (cnt ? (size_t)cnt : 1) * sizeof(Dl_serpath);
+	size_t needed = hdr_bytes + str_bytes;
+
+	if (!populate) {
+		si->dls_cnt = cnt;
+		si->dls_size = needed;
+		return 0;
+	}
+	if (si->dls_size < needed) {
+		error("Buffer too small for RTLD_DI_SERINFO");
+		return -1;
+	}
+
+	char *dst = (char *)si + hdr_bytes;
+	unsigned int idx = 0;
+	for (int k = 0; k < 3; k++) {
+		const char *s = lists[k];
+		if (!s) continue;
+		for (;;) {
+			s += strspn(s, ":\n");
+			size_t l = strcspn(s, ":\n");
+			if (!l) break;
+			memcpy(dst, s, l);
+			dst[l] = 0;
+			si->dls_serpath[idx].dls_name = dst;
+			si->dls_serpath[idx].dls_flags = 0;
+			idx++;
+			dst += l + 1;
+			s += l;
+		}
+	}
+	si->dls_cnt = cnt;
+	return 0;
+}
+
+hidden int __dlinfo(void *h, int req, void *res)
+{
+	int rc = -1;
+	int need_wrlock = (req == RTLD_DI_SERINFO || req == RTLD_DI_SERINFOSIZE
+		|| req == RTLD_DI_ORIGIN || req == RTLD_DI_ORIGIN_PATH);
+
+	if (need_wrlock) pthread_rwlock_wrlock(&lock);
+	else pthread_rwlock_rdlock(&lock);
+
+	if (__dl_invalid_handle(h)) goto out;
+	if (!res) {
+		error("Invalid NULL argument to dlinfo");
+		goto out;
+	}
+
+	struct dso *p = h;
+	switch (req) {
+	case RTLD_DI_LMID:
+		*(Lmid_t *)res = LM_ID_BASE;
+		rc = 0;
+		break;
+	case RTLD_DI_LINKMAP:
+		*(struct link_map **)res = (struct link_map *)p;
+		rc = 0;
+		break;
+	case RTLD_DI_SERINFOSIZE:
+		rc = collect_serinfo(p, res, 0);
+		break;
+	case RTLD_DI_SERINFO:
+		rc = collect_serinfo(p, res, 1);
+		break;
+	case RTLD_DI_ORIGIN: {
+		const char *orig = get_dso_origin(p);
+		if (!orig) {
+			error("Cannot determine origin for %s", p->name ? p->name : "(null)");
+			break;
+		}
+		strcpy((char *)res, orig);
+		rc = 0;
+		break;
+	}
+	case RTLD_DI_ORIGIN_PATH:
+		*(const char **)res = get_dso_origin(p);
+		rc = 0;
+		break;
+	case RTLD_DI_TLS_MODID:
+		*(size_t *)res = p->tls.size ? p->tls_id : 0;
+		rc = 0;
+		break;
+	case RTLD_DI_TLS_DATA: {
+		size_t modid = p->tls.size ? p->tls_id : 0;
+		pthread_t self = __pthread_self();
+		if (modid > 0 && self->dtv && modid <= (size_t)self->dtv[0]
+		    && self->dtv[modid])
+			*(void **)res = (void *)(self->dtv[modid] - DTP_OFFSET);
+		else
+			*(void **)res = 0;
+		rc = 0;
+		break;
+	}
+	case RTLD_DI_PHDR:
+		*(const Phdr **)res = p->phdr;
+		rc = (int)p->phnum;
+		break;
+	default:
+		error("Unsupported dlinfo request %d", req);
+		break;
+	}
+
+	if (rc >= 0) __pthread_self()->dlerror_flag = 0;
+out:
+	pthread_rwlock_unlock(&lock);
+	return rc;
 }
 
 static void *dlsym_common(void *restrict p, const char *restrict s, const char *restrict v, int has_ver, void *restrict ra)

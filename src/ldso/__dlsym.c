@@ -13,8 +13,15 @@ static void *stub_dlvsym(void *restrict p, const char *restrict s, const char *r
 	return 0;
 }
 
+static int stub_dlinfo(void *dso, int req, void *res)
+{
+	__dl_seterr("dlinfo: unsupported in static executable");
+	return -1;
+}
+
 weak_alias(stub_dlsym, __dlsym);
 weak_alias(stub_dlvsym, __dlvsym);
+weak_alias(stub_dlinfo, __dlinfo);
 
 #if _REDIR_TIME64
 weak_alias(stub_dlsym, __dlsym_redir_time64);

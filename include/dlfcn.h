@@ -37,6 +37,37 @@ int dlinfo(void *, int, void *);
 #endif
 
 #ifdef _GNU_SOURCE
+#define __NEED_size_t
+#include <bits/alltypes.h>
+
+typedef long int Lmid_t;
+#define LM_ID_BASE 0
+#define LM_ID_NEWLM (-1)
+
+#define RTLD_DI_LMID 1
+#define RTLD_DI_CONFIGADDR 3
+#define RTLD_DI_SERINFO 4
+#define RTLD_DI_SERINFOSIZE 5
+#define RTLD_DI_ORIGIN 6
+#define RTLD_DI_PROFILENAME 7
+#define RTLD_DI_PROFILEOUT 8
+#define RTLD_DI_TLS_MODID 9
+#define RTLD_DI_TLS_DATA 10
+#define RTLD_DI_PHDR 11
+#define RTLD_DI_ORIGIN_PATH 12
+#define RTLD_DI_MAX 12
+
+typedef struct {
+	char *dls_name;
+	unsigned int dls_flags;
+} Dl_serpath;
+
+typedef struct {
+	size_t dls_size;
+	unsigned int dls_cnt;
+	Dl_serpath dls_serpath[1];
+} Dl_serinfo;
+
 void *dlvsym(void *__restrict, const char *__restrict, const char *__restrict);
 #endif
 
