@@ -115,6 +115,7 @@ struct dso {
 	char static_tls;
 	char ver_checked;
 	const char *soname;
+	struct dso *deep_scope;
 	struct dso **deps, *needed_by;
 	size_t ndeps_direct;
 	size_t next_dep;
@@ -432,6 +433,15 @@ static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso,
 	return gnu_lookup(h1, hashtab, dso, s, need_def, req);
 }
 
+static Sym *lookup_dso_sym(struct dso *dso, const char *s, uint32_t *h, uint32_t gh, uint32_t gho, size_t ghm, int need_def, const struct symver_req *req)
+{
+	uint32_t *ght;
+	if ((ght = dso->ghashtab))
+		return gnu_lookup_filtered(gh, ght, dso, s, gho, ghm, need_def, req);
+	if (!*h) *h = sysv_hash(s);
+	return sysv_lookup(s, *h, dso, need_def, req);
+}
+
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
@@ -439,22 +449,58 @@ static inline struct symdef find_sym_ver(struct dso *dso, const char *s, int nee
 {
 	static const struct symver_req unreq = { .mode = SYMVER_UNVER };
 	if (!req) req = &unreq;
-	uint32_t h = 0, gh = gnu_hash(s), gho = gh / (8*sizeof(size_t)), *ght;
+	uint32_t h = 0, gh = gnu_hash(s), gho = gh / (8*sizeof(size_t));
 	size_t ghm = 1ul << gh % (8*sizeof(size_t));
 	struct symdef def = {0};
 	struct dso **deps = use_deps ? dso->deps : 0;
 	for (; dso; dso=use_deps ? *deps++ : dso->syms_next) {
-		Sym *sym;
-		if ((ght = dso->ghashtab)) {
-			sym = gnu_lookup_filtered(gh, ght, dso, s, gho, ghm, need_def, req);
-		} else {
-			if (!h) h = sysv_hash(s);
-			sym = sysv_lookup(s, h, dso, need_def, req);
-		}
+		Sym *sym = lookup_dso_sym(dso, s, &h, gh, gho, ghm, need_def, req);
 		if (!sym) continue;
 		def.sym = sym;
 		def.dso = dso;
 		break;
+	}
+	return def;
+}
+
+static struct symdef find_sym_deep_next(struct dso *root, struct dso *caller, const char *s, const struct symver_req *req)
+{
+	uint32_t h = 0, gh = gnu_hash(s), gho = gh / (8*sizeof(size_t));
+	size_t ghm = 1ul << gh % (8*sizeof(size_t));
+	struct symdef def = {0};
+	size_t prefix_end = 0;
+	size_t start = 0;
+
+	if (caller != root && root->deps) {
+		for (; root->deps[prefix_end]; prefix_end++) {
+			if (root->deps[prefix_end] == caller) {
+				start = prefix_end + 1;
+				prefix_end++;
+				break;
+			}
+		}
+	}
+
+	for (size_t i = start; root->deps && root->deps[i]; i++) {
+		Sym *sym = lookup_dso_sym(root->deps[i], s, &h, gh, gho, ghm, 0, req);
+		if (sym) {
+			def.sym = sym;
+			def.dso = root->deps[i];
+			return def;
+		}
+	}
+
+	for (struct dso *d = head; d; d = d->syms_next) {
+		int skip = (d == root || d == caller);
+		for (size_t j = 0; !skip && j < prefix_end; j++)
+			if (d == root->deps[j]) skip = 1;
+		if (skip) continue;
+		Sym *sym = lookup_dso_sym(d, s, &h, gh, gho, ghm, 0, req);
+		if (sym) {
+			def.sym = sym;
+			def.dso = d;
+			return def;
+		}
 	}
 	return def;
 }
@@ -580,9 +626,15 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 				}
 			}
 			ctx = type==REL_COPY ? head->syms_next : head;
-			def = (sym->st_info>>4) == STB_LOCAL
-				? (struct symdef){ .dso = dso, .sym = sym }
-				: find_sym_ver(ctx, name, type==REL_PLT, 0, &req);
+			if ((sym->st_info>>4) == STB_LOCAL) {
+				def = (struct symdef){ .dso = dso, .sym = sym };
+			} else if (dso->deep_scope && type != REL_COPY) {
+				def = find_sym_ver(dso->deep_scope, name, type==REL_PLT, 1, &req);
+				if (!def.sym)
+					def = find_sym_ver(ctx, name, type==REL_PLT, 0, &req);
+			} else {
+				def = find_sym_ver(ctx, name, type==REL_PLT, 0, &req);
+			}
 			if (!def.sym) def = get_lfs64(name);
 			if (!def.sym && (sym->st_shndx != SHN_UNDEF
 			    || sym->st_info>>4 != STB_WEAK)) {
@@ -2772,6 +2824,10 @@ void *dlopen(const char *file, int mode)
 		check_verneed(q);
 	if (!p->ver_checked)
 		check_verneed(p);
+	if (mode & RTLD_DEEPBIND) {
+		for (struct dso *q = orig_tail->next; q; q = q->next)
+			q->deep_scope = p;
+	}
 	pthread_mutex_lock(&init_fini_lock);
 	int constructed = p->constructed;
 	pthread_mutex_unlock(&init_fini_lock);
@@ -2865,8 +2921,8 @@ static void *addr2dso(size_t a)
 
 static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, void *ra, int *is_ifunc)
 {
-	int use_deps = 0;
 	struct symver_req req = { .mode = SYMVER_DLSYM };
+	struct symdef def = {0};
 	*is_ifunc = 0;
 	if (!s) {
 		error("Invalid symbol name (NULL)");
@@ -2881,17 +2937,27 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 		req.name = v;
 		req.hash = sysv_hash(v);
 	}
-	if (p == head || p == RTLD_DEFAULT) {
-		p = head;
+	if (p == head) {
+		def = find_sym_ver(head, s, 0, 0, &req);
+	} else if (p == RTLD_DEFAULT) {
+		struct dso *caller = ra ? addr2dso((size_t)ra) : 0;
+		if (caller && caller->deep_scope)
+			def = find_sym_ver(caller->deep_scope, s, 0, 1, &req);
+		if (!def.sym)
+			def = find_sym_ver(head, s, 0, 0, &req);
 	} else if (p == RTLD_NEXT) {
-		p = addr2dso((size_t)ra);
-		if (!p) p=head;
-		p = p->next;
+		struct dso *caller = ra ? addr2dso((size_t)ra) : 0;
+		if (caller && caller->deep_scope) {
+			def = find_sym_deep_next(caller->deep_scope, caller, s, &req);
+		} else {
+			p = caller ? caller : head;
+			def = find_sym_ver(p->next, s, 0, 0, &req);
+		}
 	} else if (__dl_invalid_handle(p)) {
 		return 0;
-	} else
-		use_deps = 1;
-	struct symdef def = find_sym_ver(p, s, 0, use_deps, &req);
+	} else {
+		def = find_sym_ver(p, s, 0, 1, &req);
+	}
 	if (!def.sym) {
 		if (has_ver)
 			error("undefined symbol: %s, version %s", s, v);
