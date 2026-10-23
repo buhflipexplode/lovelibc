@@ -1,4 +1,6 @@
 #include "stdio_impl.h"
+#include "stdio_chk.h"
+#include "libc.h"
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
@@ -149,7 +151,7 @@ static const char sizeprefix['y'-'a'] = {
 ['p'-'a']='j'
 };
 
-static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_arg, int *nl_type)
+static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_arg, int *nl_type, int flag)
 {
 	wchar_t *a, *z, *s=(wchar_t *)fmt;
 	unsigned l10n=0, fl;
@@ -158,6 +160,7 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 	int argpos;
 	unsigned st, ps;
 	int cnt=0, l=0;
+	int ro=-1;
 	int i;
 	int t;
 	char *bs;
@@ -258,6 +261,10 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 
 		switch (t) {
 		case 'n':
+			if (flag > 0) {
+				if (ro < 0) ro = __fmt_is_readonly(fmt);
+				if (!ro) __chk_fail();
+			}
 			switch(ps) {
 			case BARE: *(int *)arg.p = cnt; break;
 			case LPRE: *(long *)arg.p = cnt; break;
@@ -345,7 +352,7 @@ overflow:
 	return -1;
 }
 
-int vfwprintf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
+hidden int __vfwprintf_chk_impl(FILE *restrict f, const wchar_t *restrict fmt, va_list ap, int flag)
 {
 	va_list ap2;
 	int nl_type[NL_ARGMAX+1] = {0};
@@ -355,7 +362,7 @@ int vfwprintf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
 
 	/* the copy allows passing va_list* even if va_list is an array */
 	va_copy(ap2, ap);
-	if (wprintf_core(0, fmt, &ap2, nl_arg, nl_type) < 0) {
+	if (wprintf_core(0, fmt, &ap2, nl_arg, nl_type, 0) < 0) {
 		va_end(ap2);
 		return -1;
 	}
@@ -364,10 +371,15 @@ int vfwprintf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
 	fwide(f, 1);
 	olderr = f->flags & F_ERR;
 	f->flags &= ~F_ERR;
-	ret = wprintf_core(f, fmt, &ap2, nl_arg, nl_type);
+	ret = wprintf_core(f, fmt, &ap2, nl_arg, nl_type, flag);
 	if (ferror(f)) ret = -1;
 	f->flags |= olderr;
 	FUNLOCK(f);
 	va_end(ap2);
 	return ret;
+}
+
+int vfwprintf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
+{
+	return __vfwprintf_chk_impl(f, fmt, ap, 0);
 }

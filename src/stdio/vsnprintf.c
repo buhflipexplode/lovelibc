@@ -1,4 +1,5 @@
 #include "stdio_impl.h"
+#include "stdio_chk.h"
 #include <limits.h>
 #include <string.h>
 #include <errno.h>
@@ -32,7 +33,7 @@ static size_t sn_write(FILE *f, const unsigned char *s, size_t l)
 	return l;
 }
 
-int vsnprintf(char *restrict s, size_t n, const char *restrict fmt, va_list ap)
+hidden int __vsnprintf_chk_impl(char *restrict s, size_t n, const char *restrict fmt, va_list ap, int flag)
 {
 	unsigned char buf[1];
 	char dummy[1];
@@ -46,5 +47,10 @@ int vsnprintf(char *restrict s, size_t n, const char *restrict fmt, va_list ap)
 	};
 
 	*c.s = 0;
-	return vfprintf(&f, fmt, ap);
+	return __vfprintf_chk_impl(&f, fmt, ap, flag);
+}
+
+int vsnprintf(char *restrict s, size_t n, const char *restrict fmt, va_list ap)
+{
+	return __vsnprintf_chk_impl(s, n, fmt, ap, 0);
 }

@@ -1,4 +1,5 @@
 #include "stdio_impl.h"
+#include "stdio_chk.h"
 #include <limits.h>
 #include <errno.h>
 #include <stdint.h>
@@ -35,7 +36,7 @@ static size_t sw_write(FILE *f, const unsigned char *s, size_t l)
 	return l0;
 }
 
-int vswprintf(wchar_t *restrict s, size_t n, const wchar_t *restrict fmt, va_list ap)
+hidden int __vswprintf_chk_impl(wchar_t *restrict s, size_t n, const wchar_t *restrict fmt, va_list ap, int flag)
 {
 	int r;
 	unsigned char buf[256];
@@ -52,11 +53,16 @@ int vswprintf(wchar_t *restrict s, size_t n, const wchar_t *restrict fmt, va_lis
 	if (!n) {
 		return -1;
 	}
-	r = vfwprintf(&f, fmt, ap);
+	r = __vfwprintf_chk_impl(&f, fmt, ap, flag);
 	sw_write(&f, 0, 0);
 	if (r>=n) {
 		errno = EOVERFLOW;
 		return -1;
 	}
 	return r;
+}
+
+int vswprintf(wchar_t *restrict s, size_t n, const wchar_t *restrict fmt, va_list ap)
+{
+	return __vswprintf_chk_impl(s, n, fmt, ap, 0);
 }

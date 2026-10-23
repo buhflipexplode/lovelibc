@@ -1,4 +1,6 @@
 #include "stdio_impl.h"
+#include "stdio_chk.h"
+#include "libc.h"
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
@@ -427,7 +429,7 @@ static int getint(char **s) {
 	return i;
 }
 
-static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg, int *nl_type)
+static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg, int *nl_type, int flag)
 {
 	char *a, *z, *s=(char *)fmt;
 	unsigned l10n=0, fl;
@@ -436,6 +438,7 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 	int argpos;
 	unsigned st, ps;
 	int cnt=0, l=0;
+	int ro=-1;
 	size_t i;
 	char buf[sizeof(uintmax_t)*3];
 	const char *prefix;
@@ -547,6 +550,10 @@ static int printf_core(FILE *f, const char *fmt, va_list *ap, union arg *nl_arg,
 
 		switch(t) {
 		case 'n':
+			if (flag > 0) {
+				if (ro < 0) ro = __fmt_is_readonly(fmt);
+				if (!ro) __chk_fail();
+			}
 			switch(ps) {
 			case BARE: *(int *)arg.p = cnt; break;
 			case LPRE: *(long *)arg.p = cnt; break;
@@ -662,7 +669,7 @@ overflow:
 	return -1;
 }
 
-int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
+hidden int __vfprintf_chk_impl(FILE *restrict f, const char *restrict fmt, va_list ap, int flag)
 {
 	va_list ap2;
 	int nl_type[NL_ARGMAX+1] = {0};
@@ -673,7 +680,7 @@ int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
 
 	/* the copy allows passing va_list* even if va_list is an array */
 	va_copy(ap2, ap);
-	if (printf_core(0, fmt, &ap2, nl_arg, nl_type) < 0) {
+	if (printf_core(0, fmt, &ap2, nl_arg, nl_type, 0) < 0) {
 		va_end(ap2);
 		return -1;
 	}
@@ -688,7 +695,7 @@ int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
 		f->wpos = f->wbase = f->wend = 0;
 	}
 	if (!f->wend && __towrite(f)) ret = -1;
-	else ret = printf_core(f, fmt, &ap2, nl_arg, nl_type);
+	else ret = printf_core(f, fmt, &ap2, nl_arg, nl_type, flag);
 	if (saved_buf) {
 		f->write(f, 0, 0);
 		if (!f->wpos) ret = -1;
@@ -701,4 +708,9 @@ int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
 	FUNLOCK(f);
 	va_end(ap2);
 	return ret;
+}
+
+int vfprintf(FILE *restrict f, const char *restrict fmt, va_list ap)
+{
+	return __vfprintf_chk_impl(f, fmt, ap, 0);
 }
