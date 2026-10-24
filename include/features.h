@@ -37,4 +37,57 @@
 
 #define __REDIR(x,y) __typeof__(x) x __asm__(#y)
 
+#if defined(_FORTIFY_SOURCE) && _FORTIFY_SOURCE > 0 && defined(__OPTIMIZE__) && __OPTIMIZE__ > 0
+#if _FORTIFY_SOURCE >= 3
+#define __FORTIFY_LEVEL 3
+#elif _FORTIFY_SOURCE == 2
+#define __FORTIFY_LEVEL 2
+#else
+#define __FORTIFY_LEVEL 1
+#endif
+
+#if defined(__has_builtin)
+#define __fortify_has_builtin(x) __has_builtin(x)
+#else
+#define __fortify_has_builtin(x) 0
+#endif
+
+#if defined(__has_attribute)
+#define __fortify_has_attribute(x) __has_attribute(x)
+#else
+#define __fortify_has_attribute(x) 0
+#endif
+
+#if __FORTIFY_LEVEL >= 3 && __fortify_has_builtin(__builtin_dynamic_object_size)
+#define __bos(p) __builtin_dynamic_object_size((p), __FORTIFY_LEVEL > 1)
+#define __bos0(p) __builtin_dynamic_object_size((p), 0)
+#else
+#define __bos(p) __builtin_object_size((p), __FORTIFY_LEVEL > 1)
+#define __bos0(p) __builtin_object_size((p), 0)
+#endif
+
+#ifdef __clang__
+#define __fortify_inline static __inline__ __attribute__((__always_inline__, __unused__, __overloadable__))
+#if __fortify_has_attribute(__enable_if__)
+#define __fortify_gnu_inline static __inline__ __attribute__((__always_inline__, __unused__, __overloadable__, __enable_if__(1, "")))
+#else
+#define __fortify_gnu_inline extern __inline__ __attribute__((__always_inline__, __gnu_inline__))
+#endif
+#if __FORTIFY_LEVEL >= 3 && __fortify_has_attribute(__pass_dynamic_object_size__)
+#define __fortify_pos(n) __attribute__((__pass_dynamic_object_size__(n)))
+#elif __fortify_has_attribute(__pass_object_size__)
+#define __fortify_pos(n) __attribute__((__pass_object_size__(n)))
+#else
+#define __fortify_pos(n)
+#endif
+#define __fortify_pos0 __fortify_pos(0)
+#define __fortify_pos1 __fortify_pos(__FORTIFY_LEVEL > 1)
+#else
+#define __fortify_inline extern __inline__ __attribute__((__always_inline__, __gnu_inline__, __artificial__))
+#define __fortify_gnu_inline __fortify_inline
+#define __fortify_pos0
+#define __fortify_pos1
+#endif
+#endif
+
 #endif

@@ -224,6 +224,240 @@ FILE *fopencookie(void *, const char *, cookie_io_functions_t);
 #define off64_t off_t
 #endif
 
+#ifdef __FORTIFY_LEVEL
+int __sprintf_chk(char *__restrict, int, size_t, const char *__restrict, ...);
+int __vsprintf_chk(char *__restrict, int, size_t, const char *__restrict, __isoc_va_list);
+int __snprintf_chk(char *__restrict, size_t, int, size_t, const char *__restrict, ...);
+int __vsnprintf_chk(char *__restrict, size_t, int, size_t, const char *__restrict, __isoc_va_list);
+char *__fgets_chk(char *__restrict, size_t, int, FILE *__restrict);
+size_t __fread_chk(void *__restrict, size_t, size_t, size_t, FILE *__restrict);
+
+int __fortify_sprintf(char *__restrict, const char *__restrict, ...) __asm__("sprintf");
+int __fortify_vsprintf(char *__restrict, const char *__restrict, __isoc_va_list) __asm__("vsprintf");
+int __fortify_snprintf(char *__restrict, size_t, const char *__restrict, ...) __asm__("snprintf");
+int __fortify_vsnprintf(char *__restrict, size_t, const char *__restrict, __isoc_va_list) __asm__("vsnprintf");
+char *__fortify_fgets(char *__restrict, int, FILE *__restrict) __asm__("fgets");
+size_t __fortify_fread(void *__restrict, size_t, size_t, FILE *__restrict) __asm__("fread");
+
+__fortify_inline int vsprintf(char *__restrict const __s __fortify_pos1, const char *__restrict __fmt, __isoc_va_list __ap)
+{
+	size_t __sz = __bos(__s);
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1)
+		return __fortify_vsprintf(__s, __fmt, __ap);
+#endif
+	return __vsprintf_chk(__s, __FORTIFY_LEVEL - 1, __sz, __fmt, __ap);
+}
+
+__fortify_inline int vsnprintf(char *__restrict const __s __fortify_pos1, size_t __n, const char *__restrict __fmt, __isoc_va_list __ap)
+{
+	size_t __sz = __bos(__s);
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1 || (__builtin_constant_p(__n) && __n <= __sz))
+		return __fortify_vsnprintf(__s, __n, __fmt, __ap);
+#endif
+	return __vsnprintf_chk(__s, __n, __FORTIFY_LEVEL - 1, __sz, __fmt, __ap);
+}
+
+__fortify_inline int sprintf(char *__restrict const __s __fortify_pos1, const char *__restrict __fmt, ...)
+{
+	size_t __sz = __bos(__s);
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1)
+		__r = __fortify_vsprintf(__s, __fmt, __ap);
+	else
+#endif
+		__r = __vsprintf_chk(__s, __FORTIFY_LEVEL - 1, __sz, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1)
+		return __fortify_sprintf(__s, __fmt, __builtin_va_arg_pack());
+#endif
+	return __sprintf_chk(__s, __FORTIFY_LEVEL - 1, __sz, __fmt, __builtin_va_arg_pack());
+#endif
+}
+
+__fortify_inline int snprintf(char *__restrict const __s __fortify_pos1, size_t __n, const char *__restrict __fmt, ...)
+{
+	size_t __sz = __bos(__s);
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1 || (__builtin_constant_p(__n) && __n <= __sz))
+		__r = __fortify_vsnprintf(__s, __n, __fmt, __ap);
+	else
+#endif
+		__r = __vsnprintf_chk(__s, __n, __FORTIFY_LEVEL - 1, __sz, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1 || (__builtin_constant_p(__n) && __n <= __sz))
+		return __fortify_snprintf(__s, __n, __fmt, __builtin_va_arg_pack());
+#endif
+	return __snprintf_chk(__s, __n, __FORTIFY_LEVEL - 1, __sz, __fmt, __builtin_va_arg_pack());
+#endif
+}
+
+__fortify_inline char *fgets(char *__restrict const __s __fortify_pos1, int __n, FILE *__restrict __fp)
+{
+	size_t __sz = __bos(__s);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n < 0 || (size_t)__n > __sz))
+		return __fgets_chk(__s, __sz, __n, __fp);
+	return __fortify_fgets(__s, __n, __fp);
+}
+
+__fortify_inline size_t fread(void *__restrict const __p __fortify_pos0, size_t __size, size_t __n, FILE *__restrict __fp)
+{
+	size_t __sz = __bos0(__p);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__size) || !__builtin_constant_p(__n) || (__n != 0 && __size > __sz / __n)))
+		return __fread_chk(__p, __sz, __size, __n, __fp);
+	return __fortify_fread(__p, __size, __n, __fp);
+}
+
+#if __STDC_VERSION__ < 201112L
+char *__gets_chk(char *, size_t);
+char *__fortify_gets(char *) __asm__("gets");
+
+__fortify_inline char *gets(char *const __s __fortify_pos1)
+{
+	size_t __sz = __bos(__s);
+	if (__sz != (size_t)-1)
+		return __gets_chk(__s, __sz);
+	return __fortify_gets(__s);
+}
+#endif
+
+#if __FORTIFY_LEVEL >= 2
+int __printf_chk(int, const char *__restrict, ...);
+int __fprintf_chk(FILE *__restrict, int, const char *__restrict, ...);
+int __vprintf_chk(int, const char *__restrict, __isoc_va_list);
+int __vfprintf_chk(FILE *__restrict, int, const char *__restrict, __isoc_va_list);
+
+__fortify_gnu_inline int vprintf(const char *__restrict __fmt, __isoc_va_list __ap)
+{
+	return __vprintf_chk(__FORTIFY_LEVEL - 1, __fmt, __ap);
+}
+
+__fortify_gnu_inline int vfprintf(FILE *__restrict __fp, const char *__restrict __fmt, __isoc_va_list __ap)
+{
+	return __vfprintf_chk(__fp, __FORTIFY_LEVEL - 1, __fmt, __ap);
+}
+
+__fortify_gnu_inline int printf(const char *__restrict __fmt, ...)
+{
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+	__r = __vprintf_chk(__FORTIFY_LEVEL - 1, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+	return __printf_chk(__FORTIFY_LEVEL - 1, __fmt, __builtin_va_arg_pack());
+#endif
+}
+
+__fortify_gnu_inline int fprintf(FILE *__restrict __fp, const char *__restrict __fmt, ...)
+{
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+	__r = __vfprintf_chk(__fp, __FORTIFY_LEVEL - 1, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+	return __fprintf_chk(__fp, __FORTIFY_LEVEL - 1, __fmt, __builtin_va_arg_pack());
+#endif
+}
+
+#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
+ || defined(_BSD_SOURCE)
+int __dprintf_chk(int, int, const char *__restrict, ...);
+int __vdprintf_chk(int, int, const char *__restrict, __isoc_va_list);
+
+__fortify_gnu_inline int vdprintf(int __fd, const char *__restrict __fmt, __isoc_va_list __ap)
+{
+	return __vdprintf_chk(__fd, __FORTIFY_LEVEL - 1, __fmt, __ap);
+}
+
+__fortify_gnu_inline int dprintf(int __fd, const char *__restrict __fmt, ...)
+{
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+	__r = __vdprintf_chk(__fd, __FORTIFY_LEVEL - 1, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+	return __dprintf_chk(__fd, __FORTIFY_LEVEL - 1, __fmt, __builtin_va_arg_pack());
+#endif
+}
+#endif
+#endif
+
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+size_t __fread_unlocked_chk(void *__restrict, size_t, size_t, size_t, FILE *__restrict);
+size_t __fortify_fread_unlocked(void *__restrict, size_t, size_t, FILE *__restrict) __asm__("fread_unlocked");
+
+__fortify_inline size_t fread_unlocked(void *__restrict const __p __fortify_pos0, size_t __size, size_t __n, FILE *__restrict __fp)
+{
+	size_t __sz = __bos0(__p);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__size) || !__builtin_constant_p(__n) || (__n != 0 && __size > __sz / __n)))
+		return __fread_unlocked_chk(__p, __sz, __size, __n, __fp);
+	return __fortify_fread_unlocked(__p, __size, __n, __fp);
+}
+
+#if __FORTIFY_LEVEL >= 2
+int __asprintf_chk(char **__restrict, int, const char *__restrict, ...);
+int __vasprintf_chk(char **__restrict, int, const char *__restrict, __isoc_va_list);
+
+__fortify_gnu_inline int vasprintf(char **__p, const char *__fmt, __isoc_va_list __ap)
+{
+	return __vasprintf_chk(__p, __FORTIFY_LEVEL - 1, __fmt, __ap);
+}
+
+__fortify_gnu_inline int asprintf(char **__p, const char *__fmt, ...)
+{
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+	__r = __vasprintf_chk(__p, __FORTIFY_LEVEL - 1, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+	return __asprintf_chk(__p, __FORTIFY_LEVEL - 1, __fmt, __builtin_va_arg_pack());
+#endif
+}
+#endif
+#endif
+
+#ifdef _GNU_SOURCE
+char *__fgets_unlocked_chk(char *__restrict, size_t, int, FILE *__restrict);
+char *__fortify_fgets_unlocked(char *__restrict, int, FILE *__restrict) __asm__("fgets_unlocked");
+
+__fortify_inline char *fgets_unlocked(char *__restrict const __s __fortify_pos1, int __n, FILE *__restrict __fp)
+{
+	size_t __sz = __bos(__s);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n < 0 || (size_t)__n > __sz))
+		return __fgets_unlocked_chk(__s, __sz, __n, __fp);
+	return __fortify_fgets_unlocked(__s, __n, __fp);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

@@ -172,6 +172,54 @@ long double strtold_l(const char *__restrict, char **__restrict, struct __locale
 #endif
 #endif
 
+#ifdef __FORTIFY_LEVEL
+int __wctomb_chk(char *, wchar_t, size_t);
+size_t __mbstowcs_chk(wchar_t *__restrict, const char *__restrict, size_t, size_t);
+size_t __wcstombs_chk(char *__restrict, const wchar_t *__restrict, size_t, size_t);
+
+int __fortify_wctomb(char *, wchar_t) __asm__("wctomb");
+size_t __fortify_mbstowcs(wchar_t *__restrict, const char *__restrict, size_t) __asm__("mbstowcs");
+size_t __fortify_wcstombs(char *__restrict, const wchar_t *__restrict, size_t) __asm__("wcstombs");
+
+__fortify_inline int wctomb(char *const __s __fortify_pos1, wchar_t __wc)
+{
+	size_t __sz = __bos(__s);
+	/* MB_LEN_MAX is 4 across all supported targets without including <limits.h>. */
+	if (__s && __sz != (size_t)-1 && 4 > __sz)
+		return __wctomb_chk(__s, __wc, __sz);
+	return __fortify_wctomb(__s, __wc);
+}
+
+__fortify_inline size_t mbstowcs(wchar_t *__restrict const __dst __fortify_pos1, const char *__restrict __src, size_t __n)
+{
+	size_t __sz = __bos(__dst);
+	if (__dst && __sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __mbstowcs_chk(__dst, __src, __n, __sz / sizeof(wchar_t));
+	return __fortify_mbstowcs(__dst, __src, __n);
+}
+
+__fortify_inline size_t wcstombs(char *__restrict const __dst __fortify_pos1, const wchar_t *__restrict __src, size_t __n)
+{
+	size_t __sz = __bos(__dst);
+	if (__dst && __sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __wcstombs_chk(__dst, __src, __n, __sz);
+	return __fortify_wcstombs(__dst, __src, __n);
+}
+
+#if defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+char *__realpath_chk(const char *__restrict, char *__restrict, size_t);
+char *__fortify_realpath(const char *__restrict, char *__restrict) __asm__("realpath");
+
+__fortify_inline char *realpath(const char *__restrict __path, char *__restrict const __resolved __fortify_pos1)
+{
+	size_t __sz = __bos(__resolved);
+	if (__resolved && __sz != (size_t)-1)
+		return __realpath_chk(__path, __resolved, __sz);
+	return __fortify_realpath(__path, __resolved);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

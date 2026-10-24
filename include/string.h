@@ -97,6 +97,154 @@ void *memrchr(const void *, int, size_t);
 void *mempcpy(void *, const void *, size_t);
 #endif
 
+#ifdef __FORTIFY_LEVEL
+void *__memcpy_chk(void *__restrict, const void *__restrict, size_t, size_t);
+void *__memmove_chk(void *, const void *, size_t, size_t);
+void *__memset_chk(void *, int, size_t, size_t);
+char *__strcpy_chk(char *__restrict, const char *__restrict, size_t);
+char *__strncpy_chk(char *__restrict, const char *__restrict, size_t, size_t);
+char *__strcat_chk(char *__restrict, const char *__restrict, size_t);
+char *__strncat_chk(char *__restrict, const char *__restrict, size_t, size_t);
+
+void *__fortify_memcpy(void *__restrict, const void *__restrict, size_t) __asm__("memcpy");
+void *__fortify_memmove(void *, const void *, size_t) __asm__("memmove");
+void *__fortify_memset(void *, int, size_t) __asm__("memset");
+char *__fortify_strcpy(char *__restrict, const char *__restrict) __asm__("strcpy");
+char *__fortify_strncpy(char *__restrict, const char *__restrict, size_t) __asm__("strncpy");
+char *__fortify_strcat(char *__restrict, const char *__restrict) __asm__("strcat");
+char *__fortify_strncat(char *__restrict, const char *__restrict, size_t) __asm__("strncat");
+
+__fortify_inline void *memcpy(void *__restrict const __d __fortify_pos0, const void *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __memcpy_chk(__d, __s, __n, __sz);
+	return __fortify_memcpy(__d, __s, __n);
+}
+
+__fortify_inline void *memmove(void *const __d __fortify_pos0, const void *__s, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __memmove_chk(__d, __s, __n, __sz);
+	return __fortify_memmove(__d, __s, __n);
+}
+
+__fortify_inline void *memset(void *const __d __fortify_pos0, int __c, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __memset_chk(__d, __c, __n, __sz);
+	return __fortify_memset(__d, __c, __n);
+}
+
+__fortify_inline char *strcpy(char *__restrict const __d __fortify_pos1, const char *__restrict __s)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __strcpy_chk(__d, __s, __sz);
+	return __fortify_strcpy(__d, __s);
+}
+
+__fortify_inline char *strncpy(char *__restrict const __d __fortify_pos1, const char *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __strncpy_chk(__d, __s, __n, __sz);
+	return __fortify_strncpy(__d, __s, __n);
+}
+
+__fortify_inline char *strcat(char *__restrict const __d __fortify_pos1, const char *__restrict __s)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __strcat_chk(__d, __s, __sz);
+	return __fortify_strcat(__d, __s);
+}
+
+__fortify_inline char *strncat(char *__restrict const __d __fortify_pos1, const char *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __strncat_chk(__d, __s, __n, __sz);
+	return __fortify_strncat(__d, __s, __n);
+}
+
+#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
+ || defined(_BSD_SOURCE)
+char *__stpcpy_chk(char *__restrict, const char *__restrict, size_t);
+char *__stpncpy_chk(char *__restrict, const char *__restrict, size_t, size_t);
+char *__fortify_stpcpy(char *__restrict, const char *__restrict) __asm__("stpcpy");
+char *__fortify_stpncpy(char *__restrict, const char *__restrict, size_t) __asm__("stpncpy");
+
+__fortify_inline char *stpcpy(char *__restrict const __d __fortify_pos1, const char *__restrict __s)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __stpcpy_chk(__d, __s, __sz);
+	return __fortify_stpcpy(__d, __s);
+}
+
+__fortify_inline char *stpncpy(char *__restrict const __d __fortify_pos1, const char *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __stpncpy_chk(__d, __s, __n, __sz);
+	return __fortify_stpncpy(__d, __s, __n);
+}
+#endif
+
+#if defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
+size_t __strlcat_chk(char *__restrict, const char *__restrict, size_t, size_t);
+size_t __strlcpy_chk(char *__restrict, const char *__restrict, size_t, size_t);
+void __explicit_bzero_chk(void *, size_t, size_t);
+
+size_t __fortify_strlcat(char *, const char *, size_t) __asm__("strlcat");
+size_t __fortify_strlcpy(char *, const char *, size_t) __asm__("strlcpy");
+void __fortify_explicit_bzero(void *, size_t) __asm__("explicit_bzero");
+
+__fortify_inline size_t strlcat(char *const __d __fortify_pos1, const char *__s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __strlcat_chk(__d, __s, __n, __sz);
+	return __fortify_strlcat(__d, __s, __n);
+}
+
+__fortify_inline size_t strlcpy(char *const __d __fortify_pos1, const char *__s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __strlcpy_chk(__d, __s, __n, __sz);
+	return __fortify_strlcpy(__d, __s, __n);
+}
+
+__fortify_inline void explicit_bzero(void *const __d __fortify_pos0, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz)) {
+		__explicit_bzero_chk(__d, __n, __sz);
+		return;
+	}
+	__fortify_explicit_bzero(__d, __n);
+}
+#endif
+
+#ifdef _GNU_SOURCE
+void *__mempcpy_chk(void *__restrict, const void *__restrict, size_t, size_t);
+void *__fortify_mempcpy(void *, const void *, size_t) __asm__("mempcpy");
+
+__fortify_inline void *mempcpy(void *const __d __fortify_pos0, const void *__s, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __mempcpy_chk(__d, __s, __n, __sz);
+	return __fortify_mempcpy(__d, __s, __n);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

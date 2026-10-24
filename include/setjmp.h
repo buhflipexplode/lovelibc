@@ -42,6 +42,32 @@ _Noreturn void longjmp (jmp_buf, int);
 
 #undef __setjmp_attr
 
+#ifdef __FORTIFY_LEVEL
+_Noreturn void __longjmp_chk(jmp_buf, int);
+
+__fortify_gnu_inline _Noreturn void longjmp(jmp_buf __env, int __val)
+{
+	__longjmp_chk(__env, __val);
+}
+
+#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
+ || defined(_BSD_SOURCE)
+__fortify_gnu_inline _Noreturn void siglongjmp(sigjmp_buf __env, int __val)
+{
+	__longjmp_chk(__env, __val);
+}
+#endif
+
+#if defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
+ || defined(_BSD_SOURCE)
+__fortify_gnu_inline _Noreturn void _longjmp(jmp_buf __env, int __val)
+{
+	__longjmp_chk(__env, __val);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

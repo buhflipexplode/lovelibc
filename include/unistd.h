@@ -478,6 +478,118 @@ pid_t gettid(void);
 #define _CS_POSIX_V7_THREADS_CFLAGS	1150
 #define _CS_POSIX_V7_THREADS_LDFLAGS	1151
 
+#ifdef __FORTIFY_LEVEL
+ssize_t __read_chk(int, void *, size_t, size_t);
+ssize_t __pread_chk(int, void *, size_t, off_t, size_t);
+ssize_t __pread64_chk(int, void *, size_t, off_t, size_t);
+ssize_t __readlink_chk(const char *__restrict, char *__restrict, size_t, size_t);
+ssize_t __readlinkat_chk(int, const char *__restrict, char *__restrict, size_t, size_t);
+char *__getcwd_chk(char *, size_t, size_t);
+size_t __confstr_chk(int, char *, size_t, size_t);
+int __getgroups_chk(int, gid_t [], size_t);
+int __ttyname_r_chk(int, char *, size_t, size_t);
+int __gethostname_chk(char *, size_t, size_t);
+
+ssize_t __fortify_read(int, void *, size_t) __asm__("read");
+ssize_t __fortify_pread(int, void *, size_t, off_t) __asm__("pread");
+ssize_t __fortify_readlink(const char *__restrict, char *__restrict, size_t) __asm__("readlink");
+ssize_t __fortify_readlinkat(int, const char *__restrict, char *__restrict, size_t) __asm__("readlinkat");
+char *__fortify_getcwd(char *, size_t) __asm__("getcwd");
+size_t __fortify_confstr(int, char *, size_t) __asm__("confstr");
+int __fortify_getgroups(int, gid_t []) __asm__("getgroups");
+int __fortify_ttyname_r(int, char *, size_t) __asm__("ttyname_r");
+int __fortify_gethostname(char *, size_t) __asm__("gethostname");
+
+__fortify_inline ssize_t read(int __fd, void *const __buf __fortify_pos0, size_t __n)
+{
+	size_t __sz = __bos0(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __read_chk(__fd, __buf, __n, __sz);
+	return __fortify_read(__fd, __buf, __n);
+}
+
+__fortify_inline ssize_t pread(int __fd, void *const __buf __fortify_pos0, size_t __n, off_t __ofs)
+{
+	size_t __sz = __bos0(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+#if defined(_FILE_OFFSET_BITS) && _FILE_OFFSET_BITS == 64
+		return __pread64_chk(__fd, __buf, __n, __ofs, __sz);
+#else
+		return __pread_chk(__fd, __buf, __n, __ofs, __sz);
+#endif
+	return __fortify_pread(__fd, __buf, __n, __ofs);
+}
+
+__fortify_inline ssize_t readlink(const char *__restrict __path, char *__restrict const __buf __fortify_pos1, size_t __len)
+{
+	size_t __sz = __bos(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __readlink_chk(__path, __buf, __len, __sz);
+	return __fortify_readlink(__path, __buf, __len);
+}
+
+__fortify_inline ssize_t readlinkat(int __fd, const char *__restrict __path, char *__restrict const __buf __fortify_pos1, size_t __len)
+{
+	size_t __sz = __bos(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __readlinkat_chk(__fd, __path, __buf, __len, __sz);
+	return __fortify_readlinkat(__fd, __path, __buf, __len);
+}
+
+__fortify_inline char *getcwd(char *const __buf __fortify_pos1, size_t __size)
+{
+	size_t __sz = __bos(__buf);
+	if (__buf && __sz != (size_t)-1 && (!__builtin_constant_p(__size) || __size > __sz))
+		return __getcwd_chk(__buf, __size, __sz);
+	return __fortify_getcwd(__buf, __size);
+}
+
+__fortify_inline size_t confstr(int __name, char *const __buf __fortify_pos1, size_t __len)
+{
+	size_t __sz = __bos(__buf);
+	if (__buf && __sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __confstr_chk(__name, __buf, __len, __sz);
+	return __fortify_confstr(__name, __buf, __len);
+}
+
+__fortify_inline int getgroups(int __size, gid_t *const __list __fortify_pos1)
+{
+	size_t __sz = __bos(__list);
+	if (__list && __sz != (size_t)-1 && (!__builtin_constant_p(__size) || __size < 0 || (size_t)__size > __sz / sizeof(gid_t)))
+		return __getgroups_chk(__size, __list, __sz);
+	return __fortify_getgroups(__size, __list);
+}
+
+__fortify_inline int ttyname_r(int __fd, char *const __buf __fortify_pos1, size_t __len)
+{
+	size_t __sz = __bos(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __ttyname_r_chk(__fd, __buf, __len, __sz);
+	return __fortify_ttyname_r(__fd, __buf, __len);
+}
+
+__fortify_inline int gethostname(char *const __buf __fortify_pos1, size_t __len)
+{
+	size_t __sz = __bos(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __gethostname_chk(__buf, __len, __sz);
+	return __fortify_gethostname(__buf, __len);
+}
+
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+int __getdomainname_chk(char *, size_t, size_t);
+int __fortify_getdomainname(char *, size_t) __asm__("getdomainname");
+
+__fortify_inline int getdomainname(char *const __buf __fortify_pos1, size_t __len)
+{
+	size_t __sz = __bos(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __getdomainname_chk(__buf, __len, __sz);
+	return __fortify_getdomainname(__buf, __len);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

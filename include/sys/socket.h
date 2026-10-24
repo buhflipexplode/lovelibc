@@ -409,6 +409,30 @@ __REDIR(recvmmsg, __recvmmsg_time64);
 #endif
 #endif
 
+#ifdef __FORTIFY_LEVEL
+ssize_t __recv_chk(int, void *, size_t, size_t, int);
+ssize_t __recvfrom_chk(int, void *__restrict, size_t, size_t, int, struct sockaddr *__restrict, socklen_t *__restrict);
+
+ssize_t __fortify_recv(int, void *, size_t, int) __asm__("recv");
+ssize_t __fortify_recvfrom(int, void *__restrict, size_t, int, struct sockaddr *__restrict, socklen_t *__restrict) __asm__("recvfrom");
+
+__fortify_inline ssize_t recv(int __fd, void *const __buf __fortify_pos0, size_t __len, int __flags)
+{
+	size_t __sz = __bos0(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __recv_chk(__fd, __buf, __len, __sz, __flags);
+	return __fortify_recv(__fd, __buf, __len, __flags);
+}
+
+__fortify_inline ssize_t recvfrom(int __fd, void *__restrict const __buf __fortify_pos0, size_t __len, int __flags, struct sockaddr *__restrict __addr, socklen_t *__restrict __alen)
+{
+	size_t __sz = __bos0(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __recvfrom_chk(__fd, __buf, __len, __sz, __flags, __addr, __alen);
+	return __fortify_recvfrom(__fd, __buf, __len, __flags, __addr, __alen);
+}
+#endif
+
 #ifdef __cplusplus
 }
 #endif

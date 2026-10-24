@@ -50,6 +50,41 @@ __REDIR(ppoll, __ppoll_time64);
 #endif
 #endif
 
+#ifdef __FORTIFY_LEVEL
+int __poll_chk(struct pollfd *, nfds_t, int, __SIZE_TYPE__);
+int __fortify_poll(struct pollfd *, nfds_t, int) __asm__("poll");
+
+__fortify_inline int poll(struct pollfd *const __fds __fortify_pos1, nfds_t __nfds, int __to)
+{
+	__SIZE_TYPE__ __sz = __bos(__fds);
+	if (__sz != (__SIZE_TYPE__)-1 && (!__builtin_constant_p(__nfds) || __nfds > __sz / sizeof(*__fds)))
+		return __poll_chk(__fds, __nfds, __to, __sz);
+	return __fortify_poll(__fds, __nfds, __to);
+}
+
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#if _REDIR_TIME64
+int __ppoll64_chk(struct pollfd *, nfds_t, const struct timespec *, const sigset_t *, __SIZE_TYPE__);
+int __fortify_ppoll(struct pollfd *, nfds_t, const struct timespec *, const sigset_t *) __asm__("__ppoll_time64");
+#else
+int __ppoll_chk(struct pollfd *, nfds_t, const struct timespec *, const sigset_t *, __SIZE_TYPE__);
+int __fortify_ppoll(struct pollfd *, nfds_t, const struct timespec *, const sigset_t *) __asm__("ppoll");
+#endif
+
+__fortify_inline int ppoll(struct pollfd *const __fds __fortify_pos1, nfds_t __nfds, const struct timespec *__to, const sigset_t *__ss)
+{
+	__SIZE_TYPE__ __sz = __bos(__fds);
+	if (__sz != (__SIZE_TYPE__)-1 && (!__builtin_constant_p(__nfds) || __nfds > __sz / sizeof(*__fds)))
+#if _REDIR_TIME64
+		return __ppoll64_chk(__fds, __nfds, __to, __ss, __sz);
+#else
+		return __ppoll_chk(__fds, __nfds, __to, __ss, __sz);
+#endif
+	return __fortify_ppoll(__fds, __nfds, __to, __ss);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

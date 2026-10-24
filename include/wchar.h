@@ -200,6 +200,262 @@ wctype_t  wctype(const char *);
 #endif
 #endif
 
+#ifdef __FORTIFY_LEVEL
+wchar_t *__wmemcpy_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t, size_t);
+wchar_t *__wmemmove_chk(wchar_t *, const wchar_t *, size_t, size_t);
+wchar_t *__wmemset_chk(wchar_t *, wchar_t, size_t, size_t);
+wchar_t *__wcscpy_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t);
+wchar_t *__wcsncpy_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t, size_t);
+wchar_t *__wcscat_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t);
+wchar_t *__wcsncat_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t, size_t);
+int __swprintf_chk(wchar_t *__restrict, size_t, int, size_t, const wchar_t *__restrict, ...);
+int __vswprintf_chk(wchar_t *__restrict, size_t, int, size_t, const wchar_t *__restrict, __isoc_va_list);
+wchar_t *__fgetws_chk(wchar_t *__restrict, size_t, int, FILE *__restrict);
+size_t __wcrtomb_chk(char *__restrict, wchar_t, mbstate_t *__restrict, size_t);
+size_t __mbsrtowcs_chk(wchar_t *__restrict, const char **__restrict, size_t, mbstate_t *__restrict, size_t);
+size_t __wcsrtombs_chk(char *__restrict, const wchar_t **__restrict, size_t, mbstate_t *__restrict, size_t);
+
+wchar_t *__fortify_wmemcpy(wchar_t *__restrict, const wchar_t *__restrict, size_t) __asm__("wmemcpy");
+wchar_t *__fortify_wmemmove(wchar_t *, const wchar_t *, size_t) __asm__("wmemmove");
+wchar_t *__fortify_wmemset(wchar_t *, wchar_t, size_t) __asm__("wmemset");
+wchar_t *__fortify_wcscpy(wchar_t *__restrict, const wchar_t *__restrict) __asm__("wcscpy");
+wchar_t *__fortify_wcsncpy(wchar_t *__restrict, const wchar_t *__restrict, size_t) __asm__("wcsncpy");
+wchar_t *__fortify_wcscat(wchar_t *__restrict, const wchar_t *__restrict) __asm__("wcscat");
+wchar_t *__fortify_wcsncat(wchar_t *__restrict, const wchar_t *__restrict, size_t) __asm__("wcsncat");
+int __fortify_swprintf(wchar_t *__restrict, size_t, const wchar_t *__restrict, ...) __asm__("swprintf");
+int __fortify_vswprintf(wchar_t *__restrict, size_t, const wchar_t *__restrict, __isoc_va_list) __asm__("vswprintf");
+wchar_t *__fortify_fgetws(wchar_t *__restrict, int, FILE *__restrict) __asm__("fgetws");
+size_t __fortify_wcrtomb(char *__restrict, wchar_t, mbstate_t *__restrict) __asm__("wcrtomb");
+size_t __fortify_mbsrtowcs(wchar_t *__restrict, const char **__restrict, size_t, mbstate_t *__restrict) __asm__("mbsrtowcs");
+size_t __fortify_wcsrtombs(char *__restrict, const wchar_t **__restrict, size_t, mbstate_t *__restrict) __asm__("wcsrtombs");
+
+__fortify_inline wchar_t *wmemcpy(wchar_t *__restrict const __d __fortify_pos0, const wchar_t *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __wmemcpy_chk(__d, __s, __n, __sz / sizeof(wchar_t));
+	return __fortify_wmemcpy(__d, __s, __n);
+}
+
+__fortify_inline wchar_t *wmemmove(wchar_t *const __d __fortify_pos0, const wchar_t *__s, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __wmemmove_chk(__d, __s, __n, __sz / sizeof(wchar_t));
+	return __fortify_wmemmove(__d, __s, __n);
+}
+
+__fortify_inline wchar_t *wmemset(wchar_t *const __d __fortify_pos0, wchar_t __c, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __wmemset_chk(__d, __c, __n, __sz / sizeof(wchar_t));
+	return __fortify_wmemset(__d, __c, __n);
+}
+
+__fortify_inline wchar_t *wcscpy(wchar_t *__restrict const __d __fortify_pos1, const wchar_t *__restrict __s)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __wcscpy_chk(__d, __s, __sz / sizeof(wchar_t));
+	return __fortify_wcscpy(__d, __s);
+}
+
+__fortify_inline wchar_t *wcsncpy(wchar_t *__restrict const __d __fortify_pos1, const wchar_t *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __wcsncpy_chk(__d, __s, __n, __sz / sizeof(wchar_t));
+	return __fortify_wcsncpy(__d, __s, __n);
+}
+
+__fortify_inline wchar_t *wcscat(wchar_t *__restrict const __d __fortify_pos1, const wchar_t *__restrict __s)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __wcscat_chk(__d, __s, __sz / sizeof(wchar_t));
+	return __fortify_wcscat(__d, __s);
+}
+
+__fortify_inline wchar_t *wcsncat(wchar_t *__restrict const __d __fortify_pos1, const wchar_t *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __wcsncat_chk(__d, __s, __n, __sz / sizeof(wchar_t));
+	return __fortify_wcsncat(__d, __s, __n);
+}
+
+__fortify_inline int vswprintf(wchar_t *__restrict const __s __fortify_pos1, size_t __n, const wchar_t *__restrict __fmt, __isoc_va_list __ap)
+{
+	size_t __sz = __bos(__s);
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1 || (__builtin_constant_p(__n) && __n <= __sz / sizeof(wchar_t)))
+		return __fortify_vswprintf(__s, __n, __fmt, __ap);
+#endif
+	return __vswprintf_chk(__s, __n, __FORTIFY_LEVEL - 1, __sz / sizeof(wchar_t), __fmt, __ap);
+}
+
+__fortify_inline int swprintf(wchar_t *__restrict const __s __fortify_pos1, size_t __n, const wchar_t *__restrict __fmt, ...)
+{
+	size_t __sz = __bos(__s);
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1 || (__builtin_constant_p(__n) && __n <= __sz / sizeof(wchar_t)))
+		__r = __fortify_vswprintf(__s, __n, __fmt, __ap);
+	else
+#endif
+		__r = __vswprintf_chk(__s, __n, __FORTIFY_LEVEL - 1, __sz / sizeof(wchar_t), __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+#if __FORTIFY_LEVEL < 2
+	if (__sz == (size_t)-1 || (__builtin_constant_p(__n) && __n <= __sz / sizeof(wchar_t)))
+		return __fortify_swprintf(__s, __n, __fmt, __builtin_va_arg_pack());
+#endif
+	return __swprintf_chk(__s, __n, __FORTIFY_LEVEL - 1, __sz / sizeof(wchar_t), __fmt, __builtin_va_arg_pack());
+#endif
+}
+
+__fortify_inline wchar_t *fgetws(wchar_t *__restrict const __s __fortify_pos1, int __n, FILE *__restrict __fp)
+{
+	size_t __sz = __bos(__s);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n < 0 || (size_t)__n > __sz / sizeof(wchar_t)))
+		return __fgetws_chk(__s, __sz / sizeof(wchar_t), __n, __fp);
+	return __fortify_fgetws(__s, __n, __fp);
+}
+
+__fortify_inline size_t wcrtomb(char *__restrict const __s __fortify_pos1, wchar_t __wc, mbstate_t *__restrict __ps)
+{
+	size_t __sz = __bos(__s);
+	/* MB_LEN_MAX is 4 across all supported targets without including <limits.h>. */
+	if (__s && __sz != (size_t)-1 && 4 > __sz)
+		return __wcrtomb_chk(__s, __wc, __ps, __sz);
+	return __fortify_wcrtomb(__s, __wc, __ps);
+}
+
+__fortify_inline size_t mbsrtowcs(wchar_t *__restrict const __dst __fortify_pos1, const char **__restrict __src, size_t __n, mbstate_t *__restrict __ps)
+{
+	size_t __sz = __bos(__dst);
+	if (__dst && __sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __mbsrtowcs_chk(__dst, __src, __n, __ps, __sz / sizeof(wchar_t));
+	return __fortify_mbsrtowcs(__dst, __src, __n, __ps);
+}
+
+__fortify_inline size_t wcsrtombs(char *__restrict const __dst __fortify_pos1, const wchar_t **__restrict __src, size_t __n, mbstate_t *__restrict __ps)
+{
+	size_t __sz = __bos(__dst);
+	if (__dst && __sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __wcsrtombs_chk(__dst, __src, __n, __ps, __sz);
+	return __fortify_wcsrtombs(__dst, __src, __n, __ps);
+}
+
+#if __FORTIFY_LEVEL >= 2
+int __wprintf_chk(int, const wchar_t *__restrict, ...);
+int __fwprintf_chk(FILE *__restrict, int, const wchar_t *__restrict, ...);
+int __vwprintf_chk(int, const wchar_t *__restrict, __isoc_va_list);
+int __vfwprintf_chk(FILE *__restrict, int, const wchar_t *__restrict, __isoc_va_list);
+
+__fortify_gnu_inline int vwprintf(const wchar_t *__restrict __fmt, __isoc_va_list __ap)
+{
+	return __vwprintf_chk(__FORTIFY_LEVEL - 1, __fmt, __ap);
+}
+
+__fortify_gnu_inline int vfwprintf(FILE *__restrict __fp, const wchar_t *__restrict __fmt, __isoc_va_list __ap)
+{
+	return __vfwprintf_chk(__fp, __FORTIFY_LEVEL - 1, __fmt, __ap);
+}
+
+__fortify_gnu_inline int wprintf(const wchar_t *__restrict __fmt, ...)
+{
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+	__r = __vwprintf_chk(__FORTIFY_LEVEL - 1, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+	return __wprintf_chk(__FORTIFY_LEVEL - 1, __fmt, __builtin_va_arg_pack());
+#endif
+}
+
+__fortify_gnu_inline int fwprintf(FILE *__restrict __fp, const wchar_t *__restrict __fmt, ...)
+{
+#ifdef __clang__
+	__builtin_va_list __ap;
+	int __r;
+	__builtin_va_start(__ap, __fmt);
+	__r = __vfwprintf_chk(__fp, __FORTIFY_LEVEL - 1, __fmt, __ap);
+	__builtin_va_end(__ap);
+	return __r;
+#else
+	return __fwprintf_chk(__fp, __FORTIFY_LEVEL - 1, __fmt, __builtin_va_arg_pack());
+#endif
+}
+#endif
+
+#ifdef _GNU_SOURCE
+wchar_t *__fgetws_unlocked_chk(wchar_t *__restrict, size_t, int, FILE *__restrict);
+wchar_t *__fortify_fgetws_unlocked(wchar_t *__restrict, int, FILE *__restrict) __asm__("fgetws_unlocked");
+
+__fortify_inline wchar_t *fgetws_unlocked(wchar_t *__restrict const __s __fortify_pos1, int __n, FILE *__restrict __fp)
+{
+	size_t __sz = __bos(__s);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n < 0 || (size_t)__n > __sz / sizeof(wchar_t)))
+		return __fgetws_unlocked_chk(__s, __sz / sizeof(wchar_t), __n, __fp);
+	return __fortify_fgetws_unlocked(__s, __n, __fp);
+}
+#endif
+
+#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+size_t __mbsnrtowcs_chk(wchar_t *__restrict, const char **__restrict, size_t, size_t, mbstate_t *__restrict, size_t);
+size_t __wcsnrtombs_chk(char *__restrict, const wchar_t **__restrict, size_t, size_t, mbstate_t *__restrict, size_t);
+wchar_t *__wcpcpy_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t);
+wchar_t *__wcpncpy_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t, size_t);
+
+size_t __fortify_mbsnrtowcs(wchar_t *__restrict, const char **__restrict, size_t, size_t, mbstate_t *__restrict) __asm__("mbsnrtowcs");
+size_t __fortify_wcsnrtombs(char *__restrict, const wchar_t **__restrict, size_t, size_t, mbstate_t *__restrict) __asm__("wcsnrtombs");
+wchar_t *__fortify_wcpcpy(wchar_t *__restrict, const wchar_t *__restrict) __asm__("wcpcpy");
+wchar_t *__fortify_wcpncpy(wchar_t *__restrict, const wchar_t *__restrict, size_t) __asm__("wcpncpy");
+
+__fortify_inline size_t mbsnrtowcs(wchar_t *__restrict const __dst __fortify_pos1, const char **__restrict __src, size_t __nmc, size_t __n, mbstate_t *__restrict __ps)
+{
+	size_t __sz = __bos(__dst);
+	if (__dst && __sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __mbsnrtowcs_chk(__dst, __src, __nmc, __n, __ps, __sz / sizeof(wchar_t));
+	return __fortify_mbsnrtowcs(__dst, __src, __nmc, __n, __ps);
+}
+
+__fortify_inline size_t wcsnrtombs(char *__restrict const __dst __fortify_pos1, const wchar_t **__restrict __src, size_t __nwc, size_t __n, mbstate_t *__restrict __ps)
+{
+	size_t __sz = __bos(__dst);
+	if (__dst && __sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __wcsnrtombs_chk(__dst, __src, __nwc, __n, __ps, __sz);
+	return __fortify_wcsnrtombs(__dst, __src, __nwc, __n, __ps);
+}
+
+__fortify_inline wchar_t *wcpcpy(wchar_t *__restrict const __d __fortify_pos1, const wchar_t *__restrict __s)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1)
+		return __wcpcpy_chk(__d, __s, __sz / sizeof(wchar_t));
+	return __fortify_wcpcpy(__d, __s);
+}
+
+__fortify_inline wchar_t *wcpncpy(wchar_t *__restrict const __d __fortify_pos1, const wchar_t *__restrict __s, size_t __n)
+{
+	size_t __sz = __bos(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz / sizeof(wchar_t)))
+		return __wcpncpy_chk(__d, __s, __n, __sz / sizeof(wchar_t));
+	return __fortify_wcpncpy(__d, __s, __n);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif
