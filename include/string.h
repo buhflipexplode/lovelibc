@@ -95,6 +95,16 @@ char *strchrnul(const char *, int);
 char *strcasestr(const char *, const char *);
 void *memrchr(const void *, int, size_t);
 void *mempcpy(void *, const void *, size_t);
+#ifdef __cplusplus
+}
+extern "C++" {
+void *rawmemchr(void *, int) __asm__("rawmemchr");
+const void *rawmemchr(const void *, int) __asm__("rawmemchr");
+}
+extern "C" {
+#else
+void *rawmemchr(const void *, int);
+#endif
 #endif
 
 #ifdef __FORTIFY_LEVEL
