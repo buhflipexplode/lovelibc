@@ -41,5 +41,9 @@ program_invocation_short_name;
 __progname;
 __progname_full;
 
+error_print_progname;
+error_message_count;
+error_one_per_line;
+
 __stack_chk_guard;
 };
