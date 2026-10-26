@@ -21,6 +21,7 @@ static void dummy_0()
 {
 }
 weak_alias(dummy_0, __pthread_tsd_run_dtors);
+weak_alias(dummy_0, __cxa_thread_run_dtors);
 
 static void timer_handler(int sig, siginfo_t *si, void *ctx)
 {
@@ -29,6 +30,7 @@ static void timer_handler(int sig, siginfo_t *si, void *ctx)
 static void cleanup_fromsig(void *p)
 {
 	pthread_t self = __pthread_self();
+	__cxa_thread_run_dtors();
 	__pthread_tsd_run_dtors();
 	__block_app_sigs(0);
 	__syscall(SYS_rt_sigprocmask, SIG_BLOCK, SIGTIMER_SET, 0, _NSIG/8);
