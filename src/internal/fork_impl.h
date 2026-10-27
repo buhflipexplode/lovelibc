@@ -11,6 +11,7 @@ extern hidden volatile int *const __syslog_lockptr;
 extern hidden volatile int *const __timezone_lockptr;
 
 extern hidden volatile int *const __bump_lockptr;
+extern hidden volatile int *const __atfork_lockptr;
 
 extern hidden volatile int *const __vmlock_lockptr;
 

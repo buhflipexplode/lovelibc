@@ -41,8 +41,15 @@ void __funcs_on_exit()
 	UNLOCK(lock);
 }
 
+static void dummy_unregister(void *dso)
+{
+}
+
+weak_alias(dummy_unregister, __unregister_atfork);
+
 void __cxa_finalize(void *dso)
 {
+	if (dso) __unregister_atfork(dso);
 }
 
 int __cxa_atexit(void (*func)(void *), void *arg, void *dso)

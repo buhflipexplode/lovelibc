@@ -17,6 +17,7 @@ weak_alias(dummy_lockptr, __stdio_ofl_lockptr);
 weak_alias(dummy_lockptr, __syslog_lockptr);
 weak_alias(dummy_lockptr, __timezone_lockptr);
 weak_alias(dummy_lockptr, __bump_lockptr);
+weak_alias(dummy_lockptr, __atfork_lockptr);
 
 weak_alias(dummy_lockptr, __vmlock_lockptr);
 
@@ -31,10 +32,12 @@ static volatile int *const *const atfork_locks[] = {
 	&__syslog_lockptr,
 	&__timezone_lockptr,
 	&__bump_lockptr,
+	&__atfork_lockptr,
 };
 
 static void dummy(int x) { }
-weak_alias(dummy, __fork_handler);
+static void dummy_fork_handler(int x, void *snap[2]) { }
+weak_alias(dummy_fork_handler, __fork_handler);
 weak_alias(dummy, __malloc_atfork);
 weak_alias(dummy, __aio_atfork);
 weak_alias(dummy, __pthread_key_atfork);
@@ -47,7 +50,8 @@ weak_alias(dummy_0, __tl_unlock);
 pid_t fork(void)
 {
 	sigset_t set;
-	__fork_handler(-1);
+	void *snap[2] = { 0, 0 };
+	__fork_handler(-1, snap);
 	__block_app_sigs(&set);
 	int need_locks = libc.need_locks > 0;
 	if (need_locks) {
@@ -84,7 +88,7 @@ pid_t fork(void)
 		__ldso_atfork(!ret);
 	}
 	__restore_sigs(&set);
-	__fork_handler(!ret);
+	__fork_handler(!ret, snap);
 	if (ret<0) errno = errno_save;
 	return ret;
 }
