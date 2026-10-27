@@ -59,16 +59,19 @@ enum {
 	LEAVING,
 };
 
-int __pthread_cond_timedwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, const struct timespec *restrict ts)
+static int cond_clockwait_impl(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, clockid_t clock, const struct timespec *restrict ts)
 {
 	struct waiter node = { 0 };
-	int e, seq, clock = c->_c_clock, cs, shared=0, oldstate, tmp;
+	int e, seq, cs, shared=0, oldstate, tmp;
 	volatile int *fut;
+
+	if (clock != CLOCK_REALTIME && clock != CLOCK_MONOTONIC)
+		return EINVAL;
 
 	if ((m->_m_type&15) && (m->_m_lock&INT_MAX) != __pthread_self()->tid)
 		return EPERM;
 
-	if (ts && ts->tv_nsec >= 1000000000UL)
+	if (ts && (unsigned long)ts->tv_nsec >= 1000000000UL)
 		return EINVAL;
 
 	__pthread_testcancel();
@@ -208,6 +211,16 @@ int __private_cond_signal(pthread_cond_t *c, int n)
 	if (first) unlock(&first->barrier);
 
 	return 0;
+}
+
+int __pthread_cond_timedwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, const struct timespec *restrict ts)
+{
+	return cond_clockwait_impl(c, m, c->_c_clock, ts);
+}
+
+int pthread_cond_clockwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict m, clockid_t clock, const struct timespec *restrict ts)
+{
+	return cond_clockwait_impl(c, m, clock, ts);
 }
 
 weak_alias(__pthread_cond_timedwait, pthread_cond_timedwait);

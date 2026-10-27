@@ -11,6 +11,7 @@
 #define FUTEX_UNLOCK_PI		7
 #define FUTEX_TRYLOCK_PI	8
 #define FUTEX_WAIT_BITSET	9
+#define FUTEX_LOCK_PI2		13
 
 #define FUTEX_PRIVATE 128
 

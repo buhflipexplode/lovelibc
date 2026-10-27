@@ -18,17 +18,49 @@ static int __futex4(volatile void *addr, int op, int val, const struct timespec 
 	return __syscall(SYS_futex, addr, op, val, to);
 }
 
-static int pthread_mutex_timedlock_pi(pthread_mutex_t *restrict m, const struct timespec *restrict at)
+static int mutex_clocklock_pi(pthread_mutex_t *restrict m, clockid_t clk, const struct timespec *restrict at)
 {
 	int type = m->_m_type;
 	int priv = (type & 128) ^ 128;
 	pthread_t self = __pthread_self();
 	int e;
 
+	if (at && (unsigned long)at->tv_nsec >= 1000000000UL)
+		return EINVAL;
+
 	if (!priv) self->robust_list.pending = &m->_m_next;
 
-	do e = -__futex4(&m->_m_lock, FUTEX_LOCK_PI|priv, 0, at);
-	while (e==EINTR);
+	do {
+		if (clk == CLOCK_MONOTONIC) {
+			e = -__futex4(&m->_m_lock, FUTEX_LOCK_PI2|priv, 0, at);
+			if (e == ENOSYS) {
+				struct timespec rt;
+				const struct timespec *rtp = at;
+				if (at) {
+					struct timespec nm, nr;
+					__clock_gettime(CLOCK_MONOTONIC, &nm);
+					__clock_gettime(CLOCK_REALTIME, &nr);
+					time_t ds = at->tv_sec - nm.tv_sec;
+					long dns = at->tv_nsec - nm.tv_nsec;
+					if (dns < 0) { ds--; dns += 1000000000; }
+					if (ds < 0) {
+						self->robust_list.pending = 0;
+						return ETIMEDOUT;
+					}
+					rt.tv_sec = nr.tv_sec + ds;
+					rt.tv_nsec = nr.tv_nsec + dns;
+					if (rt.tv_nsec >= 1000000000) {
+						rt.tv_sec++;
+						rt.tv_nsec -= 1000000000;
+					}
+					rtp = &rt;
+				}
+				e = -__futex4(&m->_m_lock, FUTEX_LOCK_PI|priv, 0, rtp);
+			}
+		} else {
+			e = -__futex4(&m->_m_lock, FUTEX_LOCK_PI|priv, 0, at);
+		}
+	} while (e==EINTR);
 	if (e) self->robust_list.pending = 0;
 
 	switch (e) {
@@ -44,17 +76,21 @@ static int pthread_mutex_timedlock_pi(pthread_mutex_t *restrict m, const struct 
 		m->_m_count = -1;
 		return __pthread_mutex_trylock(m);
 	case ETIMEDOUT:
+	case EINVAL:
 		return e;
 	case EDEADLK:
 		if ((type&3) == PTHREAD_MUTEX_ERRORCHECK) return e;
 	}
-	do e = __timedwait(&(int){0}, 0, CLOCK_REALTIME, at, 1);
-	while (e != ETIMEDOUT);
+	do e = __timedwait(&(int){0}, 0, clk, at, 1);
+	while (!e || e == EINTR);
 	return e;
 }
 
-int __pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec *restrict at)
+static int mutex_clocklock_impl(pthread_mutex_t *restrict m, clockid_t clk, const struct timespec *restrict at)
 {
+	if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC)
+		return EINVAL;
+
 	__pthread_mutex_promote(m);
 	if ((m->_m_type&15) == PTHREAD_MUTEX_NORMAL
 	    && !a_cas(&m->_m_lock, 0, EBUSY))
@@ -66,7 +102,7 @@ int __pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec
 	r = __pthread_mutex_trylock(m);
 	if (r != EBUSY) return r;
 
-	if (type&8) return pthread_mutex_timedlock_pi(m, at);
+	if (type&8) return mutex_clocklock_pi(m, clk, at);
 	
 	int spins = 100;
 	while (spins-- && m->_m_lock && !m->_m_waiters) a_spin();
@@ -83,11 +119,21 @@ int __pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec
 		a_inc(&m->_m_waiters);
 		t = r | 0x80000000;
 		a_cas(&m->_m_lock, r, t);
-		r = __timedwait(&m->_m_lock, t, CLOCK_REALTIME, at, priv);
+		r = __timedwait(&m->_m_lock, t, clk, at, priv);
 		a_dec(&m->_m_waiters);
 		if (r && r != EINTR) break;
 	}
 	return r;
+}
+
+int __pthread_mutex_timedlock(pthread_mutex_t *restrict m, const struct timespec *restrict at)
+{
+	return mutex_clocklock_impl(m, CLOCK_REALTIME, at);
+}
+
+int pthread_mutex_clocklock(pthread_mutex_t *restrict m, clockid_t clk, const struct timespec *restrict at)
+{
+	return mutex_clocklock_impl(m, clk, at);
 }
 
 weak_alias(__pthread_mutex_timedlock, pthread_mutex_timedlock);

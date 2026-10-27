@@ -242,6 +242,10 @@ int pthread_getattr_default_np(pthread_attr_t *);
 int pthread_setattr_default_np(const pthread_attr_t *);
 int pthread_tryjoin_np(pthread_t, void **);
 int pthread_timedjoin_np(pthread_t, void **, const struct timespec *);
+int pthread_cond_clockwait(pthread_cond_t *__restrict, pthread_mutex_t *__restrict, clockid_t, const struct timespec *__restrict);
+int pthread_mutex_clocklock(pthread_mutex_t *__restrict, clockid_t, const struct timespec *__restrict);
+int pthread_rwlock_clockrdlock(pthread_rwlock_t *__restrict, clockid_t, const struct timespec *__restrict);
+int pthread_rwlock_clockwrlock(pthread_rwlock_t *__restrict, clockid_t, const struct timespec *__restrict);
 #endif
 
 #if _REDIR_TIME64
@@ -251,6 +255,10 @@ __REDIR(pthread_rwlock_timedrdlock, __pthread_rwlock_timedrdlock_time64);
 __REDIR(pthread_rwlock_timedwrlock, __pthread_rwlock_timedwrlock_time64);
 #ifdef _GNU_SOURCE
 __REDIR(pthread_timedjoin_np, __pthread_timedjoin_np_time64);
+__REDIR(pthread_cond_clockwait, __pthread_cond_clockwait_time64);
+__REDIR(pthread_mutex_clocklock, __pthread_mutex_clocklock_time64);
+__REDIR(pthread_rwlock_clockrdlock, __pthread_rwlock_clockrdlock_time64);
+__REDIR(pthread_rwlock_clockwrlock, __pthread_rwlock_clockwrlock_time64);
 #endif
 #endif
 

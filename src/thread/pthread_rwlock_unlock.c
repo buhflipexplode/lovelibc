@@ -4,6 +4,9 @@ int __pthread_rwlock_unlock(pthread_rwlock_t *rw)
 {
 	int val, cnt, waiters, new, priv = rw->_rw_shared^128;
 
+	if ((rw->_rw_lock & 0x7fffffff) == 0x7fffffff && !rw->_rw_shared)
+		a_store(&rw->_rw_owner, 0);
+
 	do {
 		val = rw->_rw_lock;
 		cnt = val & 0x7fffffff;
