@@ -21,3 +21,5 @@ int pthread_mutexattr_setrobust(pthread_mutexattr_t *a, int robust)
 	a->__attr &= ~4;
 	return 0;
 }
+
+weak_alias(pthread_mutexattr_setrobust, pthread_mutexattr_setrobust_np);

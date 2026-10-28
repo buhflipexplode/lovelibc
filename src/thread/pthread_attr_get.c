@@ -85,6 +85,8 @@ int pthread_mutexattr_getrobust(const pthread_mutexattr_t *restrict a, int *rest
 	return 0;
 }
 
+weak_alias(pthread_mutexattr_getrobust, pthread_mutexattr_getrobust_np);
+
 int pthread_mutexattr_gettype(const pthread_mutexattr_t *restrict a, int *restrict type)
 {
 	*type = a->__attr & 3;

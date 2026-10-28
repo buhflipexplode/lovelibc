@@ -40,6 +40,12 @@ extern "C" {
 
 #define PTHREAD_MUTEX_STALLED 0
 #define PTHREAD_MUTEX_ROBUST 1
+#if defined(_GNU_SOURCE) \
+ || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200809L) \
+ || (defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 700)
+#define PTHREAD_MUTEX_STALLED_NP PTHREAD_MUTEX_STALLED
+#define PTHREAD_MUTEX_ROBUST_NP PTHREAD_MUTEX_ROBUST
+#endif
 
 #define PTHREAD_PRIO_NONE 0
 #define PTHREAD_PRIO_INHERIT 1
@@ -246,6 +252,10 @@ int pthread_cond_clockwait(pthread_cond_t *__restrict, pthread_mutex_t *__restri
 int pthread_mutex_clocklock(pthread_mutex_t *__restrict, clockid_t, const struct timespec *__restrict);
 int pthread_rwlock_clockrdlock(pthread_rwlock_t *__restrict, clockid_t, const struct timespec *__restrict);
 int pthread_rwlock_clockwrlock(pthread_rwlock_t *__restrict, clockid_t, const struct timespec *__restrict);
+int pthread_yield(void);
+int pthread_mutex_consistent_np(pthread_mutex_t *);
+int pthread_mutexattr_getrobust_np(const pthread_mutexattr_t *, int *);
+int pthread_mutexattr_setrobust_np(pthread_mutexattr_t *, int);
 #endif
 
 #if _REDIR_TIME64

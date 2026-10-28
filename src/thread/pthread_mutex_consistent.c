@@ -12,3 +12,5 @@ int pthread_mutex_consistent(pthread_mutex_t *m)
 	a_and(&m->_m_lock, ~0x40000000);
 	return 0;
 }
+
+weak_alias(pthread_mutex_consistent, pthread_mutex_consistent_np);
