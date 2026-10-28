@@ -68,7 +68,11 @@ typedef struct {
 	Dl_serpath dls_serpath[1];
 } Dl_serinfo;
 
+#define RTLD_DL_SYMENT  1
+#define RTLD_DL_LINKMAP 2
+
 void *dlvsym(void *__restrict, const char *__restrict, const char *__restrict);
+int dladdr1(const void *, Dl_info *, void **, int);
 #endif
 
 #if _REDIR_TIME64

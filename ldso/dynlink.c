@@ -2984,25 +2984,27 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 	return laddr(def.dso, def.sym->st_value);
 }
 
-int dladdr(const void *addr_arg, Dl_info *info)
+static int do_dladdr(const void *addr_arg, Dl_info *info, void **extra_info, int flags)
 {
 	size_t addr = (size_t)addr_arg;
 	struct dso *p;
-	Sym *sym, *bestsym;
+	Sym *sym, *bestsym = 0;
 	uint32_t nsym;
 	char *strings;
 	size_t best = 0;
-	size_t besterr = -1;
+
+	if (!addr_arg) return 0;
 
 	pthread_rwlock_rdlock(&lock);
 	p = addr2dso(addr);
-	pthread_rwlock_unlock(&lock);
-
-	if (!p) return 0;
+	if (!p) {
+		pthread_rwlock_unlock(&lock);
+		return 0;
+	}
 
 	sym = p->syms;
 	strings = p->strings;
-	nsym = count_syms(p);
+	nsym = (p->syms && (p->hashtab || p->ghashtab)) ? count_syms(p) : 0;
 
 	if (DL_FDPIC) {
 		size_t idx = (addr-(size_t)p->funcdescs)
@@ -3010,28 +3012,35 @@ int dladdr(const void *addr_arg, Dl_info *info)
 		if (idx < nsym && (sym[idx].st_info&0xf) == STT_FUNC) {
 			best = (size_t)(p->funcdescs + idx);
 			bestsym = sym + idx;
-			besterr = 0;
 		}
 	}
 
 	if (!best) for (; nsym; nsym--, sym++) {
-		if (sym->st_value
-		 && (1<<(sym->st_info&0xf) & OK_TYPES)
-		 && (1<<(sym->st_info>>4) & OK_BINDS)) {
-			size_t symaddr = (size_t)laddr(p, sym->st_value);
-			if (symaddr > addr || symaddr <= best)
+		unsigned type = sym->st_info & 0xf;
+		unsigned bind = sym->st_info >> 4;
+		unsigned vis = sym->st_other & 3;
+		if (!sym->st_value
+		 || sym->st_shndx == SHN_ABS
+		 || type == STT_TLS
+		 || !(1<<type & OK_TYPES)
+		 || !(1<<bind & OK_BINDS)
+		 || vis == STV_HIDDEN
+		 || vis == STV_INTERNAL)
+			continue;
+		size_t symaddr = (size_t)laddr(p, sym->st_value);
+		if (symaddr > addr || symaddr <= best)
+			continue;
+		if (sym->st_size == 0 || sym->st_shndx == SHN_UNDEF) {
+			if (addr != symaddr)
 				continue;
-			best = symaddr;
-			bestsym = sym;
-			besterr = addr - symaddr;
-			if (addr == symaddr)
-				break;
+		} else {
+			if (addr - symaddr >= sym->st_size)
+				continue;
 		}
-	}
-
-	if (best && besterr > bestsym->st_size-1) {
-		best = 0;
-		bestsym = 0;
+		best = symaddr;
+		bestsym = sym;
+		if (addr == symaddr)
+			break;
 	}
 
 	info->dli_fname = p->name;
@@ -3040,15 +3049,32 @@ int dladdr(const void *addr_arg, Dl_info *info)
 	if (!best) {
 		info->dli_sname = 0;
 		info->dli_saddr = 0;
-		return 1;
+		bestsym = 0;
+	} else {
+		if (DL_FDPIC && (bestsym->st_info&0xf) == STT_FUNC)
+			best = (size_t)(p->funcdescs + (bestsym - p->syms));
+		info->dli_sname = strings + bestsym->st_name;
+		info->dli_saddr = (void *)best;
 	}
 
-	if (DL_FDPIC && (bestsym->st_info&0xf) == STT_FUNC)
-		best = (size_t)(p->funcdescs + (bestsym - p->syms));
-	info->dli_sname = strings + bestsym->st_name;
-	info->dli_saddr = (void *)best;
+	if (flags == RTLD_DL_SYMENT) {
+		*(const Sym **)extra_info = bestsym;
+	} else if (flags == RTLD_DL_LINKMAP) {
+		*(struct link_map **)extra_info = (struct link_map *)p;
+	}
 
+	pthread_rwlock_unlock(&lock);
 	return 1;
+}
+
+int dladdr(const void *addr_arg, Dl_info *info)
+{
+	return do_dladdr(addr_arg, info, 0, 0);
+}
+
+int dladdr1(const void *addr_arg, Dl_info *info, void **extra_info, int flags)
+{
+	return do_dladdr(addr_arg, info, extra_info, flags);
 }
 
 static const char *get_dso_origin(struct dso *p)
