@@ -256,6 +256,9 @@ int pthread_yield(void);
 int pthread_mutex_consistent_np(pthread_mutex_t *);
 int pthread_mutexattr_getrobust_np(const pthread_mutexattr_t *, int *);
 int pthread_mutexattr_setrobust_np(pthread_mutexattr_t *, int);
+#define PTHREAD_ATTR_NO_SIGMASK_NP (-1)
+int pthread_attr_setsigmask_np(pthread_attr_t *, const sigset_t *);
+int pthread_attr_getsigmask_np(const pthread_attr_t *, sigset_t *);
 #endif
 
 #if _REDIR_TIME64

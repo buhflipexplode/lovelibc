@@ -215,6 +215,7 @@ static int start_c11(void *p)
 {
 	struct start_args *args = p;
 	int (*start)(void*) = (int(*)(void*)) args->start_func;
+	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
 	__pthread_exit((void *)(uintptr_t)start(args->start_arg));
 	return 0;
 }
@@ -269,6 +270,8 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	if (!attrp || c11) {
 		attr._a_stacksize = __default_stacksize;
 		attr._a_guardsize = __default_guardsize;
+		if (__default_sigmask_set)
+			attr._a_sigmask = (unsigned long)&__default_sigmask;
 	}
 
 	if (attr._a_stackaddr) {
@@ -349,9 +352,14 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	/* Ensure SIGCANCEL is unblocked in new thread. This requires
 	 * working with a copy of the set so we can restore the
 	 * original mask in the calling thread. */
-	memcpy(&args->sig_mask, &set, sizeof args->sig_mask);
-	args->sig_mask[(SIGCANCEL-1)/8/sizeof(long)] &=
-		~(1UL<<((SIGCANCEL-1)%(8*sizeof(long))));
+	if (attr._a_sigmask) {
+		memcpy(&args->sig_mask, (const void *)attr._a_sigmask, sizeof args->sig_mask);
+		__clear_internal_sigs(args->sig_mask);
+	} else {
+		memcpy(&args->sig_mask, &set, sizeof args->sig_mask);
+		args->sig_mask[(SIGCANCEL-1)/8/sizeof(long)] &=
+			~(1UL<<((SIGCANCEL-1)%(8*sizeof(long))));
+	}
 
 	__tl_lock();
 	if (!libc.threads_minus_1++) libc.need_locks = 1;

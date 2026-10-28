@@ -84,6 +84,7 @@ enum {
 #define _a_sched __u.__i[3*__SU+1]
 #define _a_policy __u.__i[3*__SU+2]
 #define _a_prio __u.__i[3*__SU+3]
+#define _a_sigmask __u.__s[sizeof(long)==8 ? 6 : 8]
 #define _m_type __u.__i[0]
 #define _m_lock __u.__vi[1]
 #define _m_waiters __u.__vi[2]
@@ -201,6 +202,17 @@ extern hidden volatile int __abort_lock[1];
 
 extern hidden unsigned __default_stacksize;
 extern hidden unsigned __default_guardsize;
+extern hidden int __default_sigmask_set;
+extern hidden sigset_t __default_sigmask;
+
+static inline void __clear_internal_sigs(unsigned long *bits)
+{
+	const unsigned syms[] = { SIGTIMER, SIGCANCEL, SIGSYNCCALL };
+	for (size_t i = 0; i < sizeof syms / sizeof syms[0]; i++) {
+		unsigned s = syms[i] - 1;
+		bits[s / (8 * sizeof(long))] &= ~(1UL << (s % (8 * sizeof(long))));
+	}
+}
 
 #define DEFAULT_STACK_SIZE 131072
 #define DEFAULT_GUARD_SIZE 8192
