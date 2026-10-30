@@ -26,3 +26,6 @@ int getrlimit(int resource, struct rlimit *rlim)
 	return ret;
 #endif
 }
+
+#undef getrlimit64
+weak_alias(getrlimit, getrlimit64);

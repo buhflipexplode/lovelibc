@@ -46,3 +46,6 @@ int fcntl(int fd, int cmd, ...)
 		return syscall(SYS_fcntl, fd, cmd, arg);
 	}
 }
+
+#undef fcntl64
+weak_alias(fcntl, fcntl64);

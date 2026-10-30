@@ -207,6 +207,7 @@ ssize_t tee(int, int, size_t, unsigned);
 #define open64 open
 #define openat64 openat
 #define creat64 creat
+#define fcntl64 fcntl
 #define lockf64 lockf
 #define posix_fadvise64 posix_fadvise
 #define posix_fallocate64 posix_fallocate

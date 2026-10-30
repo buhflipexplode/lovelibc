@@ -19,3 +19,6 @@ int open(const char *filename, int flags, ...)
 
 	return __syscall_ret(fd);
 }
+
+#undef open64
+weak_alias(open, open64);

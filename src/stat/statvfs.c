@@ -57,3 +57,12 @@ int fstatvfs(int fd, struct statvfs *buf)
 	fixup(buf, &kbuf);
 	return 0;
 }
+
+#undef statfs64
+#undef fstatfs64
+#undef statvfs64
+#undef fstatvfs64
+weak_alias(__statfs, statfs64);
+weak_alias(__fstatfs, fstatfs64);
+weak_alias(statvfs, statvfs64);
+weak_alias(fstatvfs, fstatvfs64);

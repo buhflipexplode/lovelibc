@@ -4,3 +4,6 @@ int creat(const char *filename, mode_t mode)
 {
 	return open(filename, O_CREAT|O_WRONLY|O_TRUNC, mode);
 }
+
+#undef creat64
+weak_alias(creat, creat64);

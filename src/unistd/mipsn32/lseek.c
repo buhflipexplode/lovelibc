@@ -17,3 +17,5 @@ off_t __lseek(int fd, off_t offset, int whence)
 }
 
 weak_alias(__lseek, lseek);
+#undef lseek64
+weak_alias(__lseek, lseek64);

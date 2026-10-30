@@ -152,3 +152,5 @@ int __fstatat(int fd, const char *restrict path, struct stat *restrict st, int f
 }
 
 weak_alias(__fstatat, fstatat);
+#undef fstatat64
+weak_alias(__fstatat, fstatat64);

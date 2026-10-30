@@ -11,3 +11,5 @@ int __fstat(int fd, struct stat *st)
 }
 
 weak_alias(__fstat, fstat);
+#undef fstat64
+weak_alias(__fstat, fstat64);

@@ -49,3 +49,6 @@ int setrlimit(int resource, const struct rlimit *rlim)
 	return __syscall_ret(ret);
 #endif
 }
+
+#undef setrlimit64
+weak_alias(setrlimit, setrlimit64);
