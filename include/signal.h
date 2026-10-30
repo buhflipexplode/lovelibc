@@ -1,5 +1,4 @@
 #ifndef _SIGNAL_H
-#define _SIGNAL_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -91,6 +90,28 @@ typedef struct sigaltstack stack_t;
 #define CLD_STOPPED 5
 #define CLD_CONTINUED 6
 
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
+
+#if (defined(__NEED_siginfo_t) || defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)) \
+ && !defined(__DEFINED_siginfo_t)
+#define __DEFINED_siginfo_t
+
+#define __NEED_pid_t
+#define __NEED_uid_t
+#define __NEED_clock_t
+#include <bits/alltypes.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 union sigval {
 	int sival_int;
 	void *sival_ptr;
@@ -165,6 +186,23 @@ typedef struct {
 #define si_call_addr __si_fields.__sigsys.si_call_addr
 #define si_syscall __si_fields.__sigsys.si_syscall
 #define si_arch    __si_fields.__sigsys.si_arch
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
+
+#ifndef _SIGNAL_H
+#define _SIGNAL_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
+ || defined(_BSD_SOURCE)
 
 struct sigaction {
 	union {
