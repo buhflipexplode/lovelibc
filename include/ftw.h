@@ -30,8 +30,8 @@ int ftw(const char *, int (*)(const char *, const struct stat *, int), int);
 int nftw(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int);
 
 #if defined(_LARGEFILE64_SOURCE)
-#define ftw64 ftw
-#define nftw64 nftw
+int ftw64(const char *, int (*)(const char *, const struct stat64 *, int), int);
+int nftw64(const char *, int (*)(const char *, const struct stat64 *, int, struct FTW *), int, int);
 #endif
 
 #ifdef __cplusplus

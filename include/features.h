@@ -5,6 +5,10 @@
 #define _GNU_SOURCE 1
 #endif
 
+#if defined(_GNU_SOURCE) && !defined(_LARGEFILE64_SOURCE)
+#define _LARGEFILE64_SOURCE 1
+#endif
+
 #if defined(_DEFAULT_SOURCE) && !defined(_BSD_SOURCE)
 #define _BSD_SOURCE 1
 #endif

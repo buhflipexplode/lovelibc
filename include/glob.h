@@ -11,12 +11,26 @@ extern "C" {
 
 #include <bits/alltypes.h>
 
+#if defined(_BSD_SOURCE) || defined(_GNU_SOURCE) || defined(_LARGEFILE64_SOURCE)
+struct dirent;
+struct stat;
+#endif
+
 typedef struct {
 	size_t gl_pathc;
 	char **gl_pathv;
 	size_t gl_offs;
+#if defined(_BSD_SOURCE) || defined(_GNU_SOURCE) || defined(_LARGEFILE64_SOURCE)
+	int gl_flags;
+	void (*gl_closedir)(void *);
+	struct dirent *(*gl_readdir)(void *);
+	void *(*gl_opendir)(const char *);
+	int (*gl_lstat)(const char *__restrict, struct stat *__restrict);
+	int (*gl_stat)(const char *__restrict, struct stat *__restrict);
+#else
 	int __dummy1;
 	void *__dummy2[5];
+#endif
 } glob_t;
 
 int  glob(const char *__restrict, int, int (*)(const char *, int), glob_t *__restrict);
@@ -31,6 +45,10 @@ void globfree(glob_t *);
 #define GLOB_NOESCAPE 0x40
 #define	GLOB_PERIOD   0x80
 
+#if defined(_BSD_SOURCE) || defined(_GNU_SOURCE) || defined(_LARGEFILE64_SOURCE)
+#define GLOB_ALTDIRFUNC 0x200
+#endif
+
 #define GLOB_TILDE       0x1000
 #define GLOB_TILDE_CHECK 0x4000
 
@@ -40,9 +58,15 @@ void globfree(glob_t *);
 #define GLOB_NOSYS   4
 
 #if defined(_LARGEFILE64_SOURCE)
-#define glob64 glob
-#define globfree64 globfree
+#ifndef dirent64
+#define dirent64 dirent
+#endif
+#ifndef stat64
+#define stat64 stat
+#endif
 #define glob64_t glob_t
+int  glob64(const char *__restrict, int, int (*)(const char *, int), glob64_t *__restrict);
+void globfree64(glob64_t *);
 #endif
 
 #ifdef __cplusplus

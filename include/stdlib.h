@@ -165,11 +165,13 @@ char *canonicalize_file_name(const char *);
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)
-#define mkstemp64 mkstemp
-#define mkostemp64 mkostemp
+int mkstemp64(char *);
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
-#define mkstemps64 mkstemps
-#define mkostemps64 mkostemps
+int mkstemps64(char *, int);
+#endif
+#ifdef _GNU_SOURCE
+int mkostemp64(char *, int);
+int mkostemps64(char *, int, int);
 #endif
 #endif
 

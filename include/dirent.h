@@ -69,14 +69,20 @@ int versionsort(const struct dirent **, const struct dirent **);
 
 #if defined(_LARGEFILE64_SOURCE)
 #define dirent64 dirent
-#define readdir64 readdir
-#define readdir64_r readdir_r
-#define scandir64 scandir
-#define alphasort64 alphasort
-#define versionsort64 versionsort
 #define off64_t off_t
 #define ino64_t ino_t
 #define getdents64 getdents
+struct dirent64 *readdir64(DIR *);
+int readdir64_r(DIR *__restrict, struct dirent64 *__restrict, struct dirent64 **__restrict);
+int scandir64(const char *__restrict, struct dirent64 ***__restrict, int (*)(const struct dirent64 *), int (*)(const struct dirent64 **, const struct dirent64 **));
+int alphasort64(const struct dirent64 **, const struct dirent64 **);
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+ssize_t getdirentries64(int, char *__restrict, size_t, off64_t *__restrict);
+#endif
+#ifdef _GNU_SOURCE
+int scandirat64(int, const char *__restrict, struct dirent64 ***__restrict, int (*)(const struct dirent64 *), int (*)(const struct dirent64 **, const struct dirent64 **));
+int versionsort64(const struct dirent64 **, const struct dirent64 **);
+#endif
 #endif
 
 #ifdef __cplusplus
