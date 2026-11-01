@@ -175,6 +175,13 @@ int mkostemps64(char *, int, int);
 #endif
 #endif
 
+#if defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_BFP_EXT__) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+int strfromd(char *__restrict, size_t, const char *__restrict, double);
+int strfromf(char *__restrict, size_t, const char *__restrict, float);
+int strfroml(char *__restrict, size_t, const char *__restrict, long double);
+#endif
+
 #ifdef __FORTIFY_LEVEL
 int __wctomb_chk(char *, wchar_t, size_t);
 size_t __mbstowcs_chk(wchar_t *__restrict, const char *__restrict, size_t, size_t);
