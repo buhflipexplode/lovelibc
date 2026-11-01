@@ -5,11 +5,128 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <dirent.h>
+#include <limits.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include "syscall.h"
 #include "lock.h"
 #include "pthread_impl.h"
 #include "fdop.h"
+
+static int parse_fd_name(const char *s)
+{
+	int fd = 0;
+	if (!*s) return -1;
+	for (; *s; s++) {
+		unsigned d = (unsigned)*s - '0';
+		if (d > 9 || fd > (INT_MAX - (int)d) / 10)
+			return -1;
+		fd = fd * 10 + (int)d;
+	}
+	return fd;
+}
+
+static int closefrom_rlimit(int from, int p)
+{
+	struct rlimit rl;
+	int maxfd = 1024;
+	int ret = __syscall(SYS_prlimit64, 0, RLIMIT_NOFILE, 0, &rl);
+#ifdef SYS_getrlimit
+	if (ret == -ENOSYS) {
+		unsigned long k_rlim[2];
+		ret = __syscall(SYS_getrlimit, RLIMIT_NOFILE, k_rlim);
+		if (ret == 0)
+			rl.rlim_cur = k_rlim[0] == -1UL ? RLIM_INFINITY : k_rlim[0];
+	}
+#endif
+	if (ret == 0) {
+		if (rl.rlim_cur >= SYSCALL_RLIM_INFINITY || rl.rlim_cur > 1048576ULL)
+			maxfd = 1048576;
+		else
+			maxfd = (int)rl.rlim_cur;
+	}
+	for (int fd = from; fd < maxfd; fd++) {
+		if (fd != p)
+			__syscall(SYS_close, fd);
+	}
+	return 0;
+}
+
+static int closefrom_proc(int from, int p)
+{
+	int dfd = __syscall(SYS_openat, AT_FDCWD, "/proc/self/fd",
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	if (dfd < 0)
+		return dfd;
+
+	union {
+		char buf[512];
+		off_t align;
+	} u;
+	int closed_any = 0;
+	for (;;) {
+		int len = __syscall(SYS_getdents, dfd, u.buf, sizeof u.buf);
+		if (len < 0) {
+			__syscall(SYS_close, dfd);
+			return len;
+		}
+		if (len == 0) {
+			if (!closed_any)
+				break;
+			closed_any = 0;
+#ifdef SYS__llseek
+			off_t dummy;
+			int r = __syscall(SYS__llseek, dfd, 0, 0, &dummy, SEEK_SET);
+#else
+			int r = __syscall(SYS_lseek, dfd, 0, SEEK_SET);
+#endif
+			if (r < 0) {
+				__syscall(SYS_close, dfd);
+				return r;
+			}
+			continue;
+		}
+		for (int pos = 0; pos < len;) {
+			struct dirent *de = (struct dirent *)(u.buf + pos);
+			if (de->d_reclen <= 0 || pos + de->d_reclen > len) {
+				__syscall(SYS_close, dfd);
+				return -EIO;
+			}
+			int fd = parse_fd_name(de->d_name);
+			if (fd >= from && fd != p && fd != dfd) {
+				if (__syscall(SYS_close, fd) != -EBADF)
+					closed_any = 1;
+			}
+			pos += de->d_reclen;
+		}
+	}
+	__syscall(SYS_close, dfd);
+	return 0;
+}
+
+static int closefrom_child(int from, int p)
+{
+#ifdef SYS_close_range
+	int ret;
+	if (p >= from) {
+		ret = (from < p)
+			? __syscall(SYS_close_range, (unsigned)from, (unsigned)p - 1U, 0)
+			: 0;
+		if (ret == 0)
+			ret = __syscall(SYS_close_range, (unsigned)p + 1U, ~0U, 0);
+	} else {
+		ret = __syscall(SYS_close_range, (unsigned)from, ~0U, 0);
+	}
+	if (ret == 0)
+		return 0;
+	if (ret != -ENOSYS && ret != -EINVAL && ret != -EPERM)
+		return ret;
+#endif
+	if (closefrom_proc(from, p) == 0)
+		return 0;
+	return closefrom_rlimit(from, p);
+}
 
 struct args {
 	int p[2];
@@ -91,7 +208,7 @@ static int child(void *args_vp)
 			 * the pipe fd used for synchronizing with the
 			 * parent. To avoid that, we dup the pipe onto
 			 * an unoccupied fd. */
-			if (op->fd == p) {
+			if (op->cmd != FDOP_CLOSEFROM && op->fd == p) {
 				ret = __syscall(SYS_dup, p);
 				if (ret < 0) goto fail;
 				__syscall(SYS_close, p);
@@ -133,6 +250,10 @@ static int child(void *args_vp)
 				break;
 			case FDOP_FCHDIR:
 				ret = __syscall(SYS_fchdir, op->fd);
+				if (ret<0) goto fail;
+				break;
+			case FDOP_CLOSEFROM:
+				ret = closefrom_child(op->fd, p);
 				if (ret<0) goto fail;
 				break;
 			}
