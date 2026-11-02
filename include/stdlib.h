@@ -165,6 +165,22 @@ int random_r(struct random_data *__restrict, int32_t *__restrict);
 int srandom_r(unsigned int, struct random_data *);
 int initstate_r(unsigned int, char *__restrict, size_t, struct random_data *__restrict);
 int setstate_r(char *__restrict, struct random_data *__restrict);
+struct drand48_data {
+	unsigned short int __x[3];
+	unsigned short int __old_x[3];
+	unsigned short int __c;
+	unsigned short int __init;
+	unsigned long long int __a;
+};
+int drand48_r(struct drand48_data *__restrict, double *__restrict);
+int erand48_r(unsigned short int [3], struct drand48_data *__restrict, double *__restrict);
+int lrand48_r(struct drand48_data *__restrict, long int *__restrict);
+int nrand48_r(unsigned short int [3], struct drand48_data *__restrict, long int *__restrict);
+int mrand48_r(struct drand48_data *__restrict, long int *__restrict);
+int jrand48_r(unsigned short int [3], struct drand48_data *__restrict, long int *__restrict);
+int srand48_r(long int, struct drand48_data *);
+int seed48_r(unsigned short int [3], struct drand48_data *);
+int lcong48_r(unsigned short int [7], struct drand48_data *);
 #endif
 
 #ifdef _GNU_SOURCE
