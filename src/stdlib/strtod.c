@@ -28,3 +28,7 @@ long double strtold(const char *restrict s, char **restrict p)
 {
 	return strtox(s, p, 2);
 }
+
+weak_alias(strtof, __strtof_internal);
+weak_alias(strtod, __strtod_internal);
+weak_alias(strtold, __strtold_internal);

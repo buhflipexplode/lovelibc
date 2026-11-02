@@ -54,3 +54,5 @@ weak_alias(strtoll, __strtoll_internal);
 weak_alias(strtoull, __strtoull_internal);
 weak_alias(strtoimax, __strtoimax_internal);
 weak_alias(strtoumax, __strtoumax_internal);
+weak_alias(strtoll, __strtoq_internal);
+weak_alias(strtoull, __strtouq_internal);
