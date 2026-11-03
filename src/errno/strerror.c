@@ -45,3 +45,18 @@ char *strerror(int e)
 }
 
 weak_alias(__strerror_l, strerror_l);
+
+const char *__strerrordesc_np(int e)
+{
+	if (e < 0) return 0;
+	if (e == 0) return "Success";
+#ifdef EDQUOT_ORIG
+	if (e == EDQUOT) return 0;
+	if (e == EDQUOT_ORIG) e = EDQUOT;
+#endif
+	if ((size_t)e >= sizeof errmsgidx / sizeof *errmsgidx || !errmsgidx[e])
+		return 0;
+	return (const char *)&errmsgstr + errmsgidx[e];
+}
+
+weak_alias(__strerrordesc_np, strerrordesc_np);

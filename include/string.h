@@ -105,6 +105,8 @@ extern "C" {
 #else
 void *rawmemchr(const void *, int);
 #endif
+const char *strerrordesc_np(int);
+const char *strerrorname_np(int);
 #endif
 
 #ifdef __FORTIFY_LEVEL
