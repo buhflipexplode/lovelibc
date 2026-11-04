@@ -45,5 +45,8 @@ error_print_progname;
 error_message_count;
 error_one_per_line;
 
+obstack_alloc_failed_handler;
+obstack_exit_failure;
+
 __stack_chk_guard;
 };
