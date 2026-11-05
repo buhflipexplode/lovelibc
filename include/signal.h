@@ -11,7 +11,9 @@ extern "C" {
  || defined(_BSD_SOURCE)
 
 #ifdef _GNU_SOURCE
+#ifndef __ucontext
 #define __ucontext ucontext
+#endif
 #endif
 
 #define __NEED_size_t
@@ -40,7 +42,10 @@ extern "C" {
 #define SI_USER 0
 #define SI_KERNEL 128
 
+#ifndef __DEFINED_stack_t
+#define __DEFINED_stack_t
 typedef struct sigaltstack stack_t;
+#endif
 
 #endif
 

@@ -1,5 +1,7 @@
-#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
- || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#if (defined(__NEED_ucontext_t) || defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)) \
+ && !defined(__DEFINED_ucontext_t)
+#define __DEFINED_ucontext_t
 
 #if defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 #define MINSIGSTKSZ 2048
@@ -55,7 +57,7 @@ enum { REG_CR2 = 22 };
 #define REG_CR2 REG_CR2
 #endif
 
-#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#if defined(__NEED_ucontext_t) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 typedef long long greg_t, gregset_t[23];
 typedef struct _fpstate {
 	unsigned short cwd, swd, ftw, fop;
@@ -103,6 +105,12 @@ typedef struct __ucontext {
 	unsigned long long __fpregs_mem[64];
 } ucontext_t;
 
+#endif
+
+#if !defined(__ONLY_NEED_UCONTEXT_T) && !defined(__DEFINED_bits_signals)
+#define __DEFINED_bits_signals
+#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 #define SA_NOCLDSTOP  1
 #define SA_NOCLDWAIT  2
 #define SA_SIGINFO    4
@@ -151,3 +159,4 @@ typedef struct __ucontext {
 
 #define _NSIG 65
 
+#endif
