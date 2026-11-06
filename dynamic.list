@@ -48,5 +48,10 @@ error_one_per_line;
 obstack_alloc_failed_handler;
 obstack_exit_failure;
 
+argp_program_version;
+argp_program_version_hook;
+argp_program_bug_address;
+argp_err_exit_status;
+
 __stack_chk_guard;
 };
