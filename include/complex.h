@@ -5,6 +5,8 @@
 extern "C" {
 #endif
 
+#include <features.h>
+
 #define complex _Complex
 #ifdef __GNUC__
 #define _Complex_I (__extension__ (0.0f+1.0fi))
@@ -125,6 +127,15 @@ long double creall(long double complex);
 #define CMPLX(x, y) __CMPLX(x, y, double)
 #define CMPLXF(x, y) __CMPLX(x, y, float)
 #define CMPLXL(x, y) __CMPLX(x, y, long double)
+#endif
+
+#ifdef _GNU_SOURCE
+double complex clog10(double complex);
+double complex __clog10(double complex);
+float complex clog10f(float complex);
+float complex __clog10f(float complex);
+long double complex clog10l(long double complex);
+long double complex __clog10l(long double complex);
 #endif
 
 #ifdef __cplusplus
