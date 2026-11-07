@@ -44,6 +44,8 @@ typedef long int Lmid_t;
 #define LM_ID_BASE 0
 #define LM_ID_NEWLM (-1)
 
+void *dlmopen(Lmid_t, const char *, int);
+
 #define RTLD_DI_LMID 1
 #define RTLD_DI_CONFIGADDR 3
 #define RTLD_DI_SERINFO 4
