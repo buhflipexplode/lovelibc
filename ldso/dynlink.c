@@ -7,6 +7,7 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <elf.h>
+#include <endian.h>
 #include <sys/mman.h>
 #include <limits.h>
 #include <fcntl.h>
@@ -163,6 +164,22 @@ static size_t *saved_addends, *apply_addends_to;
 static struct dso ldso;
 static struct dso *head, *tail, *fini_head, *syms_tail, *lazy_head;
 static char *env_path, *sys_path;
+static int sys_path_custom;
+#if defined(__x86_64__) && !defined(__ILP32__)
+static const char default_sys_path[] =
+	"/lib:/usr/local/lib:/usr/lib:/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu";
+#elif defined(__aarch64__)
+static const char default_sys_path[] =
+	"/lib:/usr/local/lib:/usr/lib:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu";
+#elif defined(__i386__)
+static const char default_sys_path[] =
+	"/lib:/usr/local/lib:/usr/lib:/lib/i386-linux-gnu:/usr/lib/i386-linux-gnu";
+#elif defined(__riscv) && __riscv_xlen == 64
+static const char default_sys_path[] =
+	"/lib:/usr/local/lib:/usr/lib:/lib/riscv64-linux-gnu:/usr/lib/riscv64-linux-gnu";
+#else
+static const char default_sys_path[] = "/lib:/usr/local/lib:/usr/lib";
+#endif
 static unsigned long long gencnt;
 static int runtime;
 static int ldd_mode;
@@ -1606,17 +1623,263 @@ static void ensure_sys_path(void)
 		if (!sys_path || read_loop(fd, sys_path, n)<0) {
 			free(sys_path);
 			sys_path = "";
+		} else {
+			sys_path_custom = 1;
 		}
 		close(fd);
 	} else if (errno != ENOENT) {
 		sys_path = "";
 	}
-	if (!sys_path) sys_path = "/lib:/usr/local/lib:/usr/lib";
+	if (!sys_path) sys_path = (char *)default_sys_path;
+}
+
+#if defined(__x86_64__) && !defined(__ILP32__)
+#define LDCACHE_ARCH_FLAG 0x0300
+#define LDCACHE_ELF_CLASS ELFCLASS64
+#define LDCACHE_ELF_MACHINE EM_X86_64
+#elif defined(__x86_64__) && defined(__ILP32__)
+#define LDCACHE_ARCH_FLAG 0x0800
+#define LDCACHE_ELF_CLASS ELFCLASS32
+#define LDCACHE_ELF_MACHINE EM_X86_64
+#elif defined(__aarch64__)
+#define LDCACHE_ARCH_FLAG 0x0a00
+#define LDCACHE_ELF_CLASS ELFCLASS64
+#define LDCACHE_ELF_MACHINE EM_AARCH64
+#elif defined(__i386__)
+#define LDCACHE_ARCH_FLAG 0x0000
+#define LDCACHE_ELF_CLASS ELFCLASS32
+#define LDCACHE_ELF_MACHINE EM_386
+#elif defined(__riscv) && __riscv_xlen == 32
+#define LDCACHE_ARCH_FLAG 0x0f00
+#define LDCACHE_ELF_CLASS ELFCLASS32
+#define LDCACHE_ELF_MACHINE EM_RISCV
+#elif defined(__riscv) && __riscv_xlen == 64
+#define LDCACHE_ARCH_FLAG 0x1000
+#define LDCACHE_ELF_CLASS ELFCLASS64
+#define LDCACHE_ELF_MACHINE EM_RISCV
+#else
+#define LDCACHE_ARCH_FLAG -1
+#define LDCACHE_ELF_CLASS (sizeof(void *) == 8 ? ELFCLASS64 : ELFCLASS32)
+#endif
+
+static const unsigned char ldcache_magic_new[20] = {
+	0x67, 0x6c, 0x69, 0x62, 0x63, 0x2d, 0x6c, 0x64, 0x2e, 0x73,
+	0x6f, 0x2e, 0x63, 0x61, 0x63, 0x68, 0x65, 0x31, 0x2e, 0x31
+};
+static const char ldcache_magic_old[11] = "ld.so-1.7.0";
+
+static struct {
+	const unsigned char *map;
+	size_t size;
+	dev_t dev;
+	ino_t ino;
+	time_t mtime_sec;
+	long mtime_nsec;
+	int valid;
+	int is_new;
+	size_t table_off;
+	size_t str_base;
+	size_t str_origin;
+	uint32_t nlibs;
+} ldcache;
+
+static uint32_t ldcache_u32(const unsigned char *p)
+{
+	uint32_t v;
+	memcpy(&v, p, sizeof v);
+	return v;
+}
+
+static uint64_t ldcache_u64(const unsigned char *p)
+{
+	uint64_t v;
+	memcpy(&v, p, sizeof v);
+	return v;
+}
+
+static int ldcache_validate_new(const unsigned char *base, size_t fsz, size_t new_off)
+{
+	uint32_t nlibs;
+	unsigned end_bits;
+
+	if (new_off > fsz || fsz - new_off < 48)
+		return 0;
+	if (memcmp(base + new_off, ldcache_magic_new, sizeof ldcache_magic_new) != 0)
+		return 0;
+	end_bits = base[new_off + 28] & 3U;
+	if (end_bits == 1)
+		return 0;
+#if __BYTE_ORDER == __LITTLE_ENDIAN
+	if (end_bits == 3)
+		return 0;
+#elif __BYTE_ORDER == __BIG_ENDIAN
+	if (end_bits == 2)
+		return 0;
+#endif
+	nlibs = ldcache_u32(base + new_off + 20);
+	if ((fsz - (new_off + 48)) / 24 < nlibs)
+		return 0;
+
+	ldcache.is_new = 1;
+	ldcache.table_off = new_off + 48;
+	ldcache.str_base = new_off + 48 + (size_t)nlibs * 24;
+	ldcache.str_origin = new_off;
+	ldcache.nlibs = nlibs;
+	ldcache.valid = 1;
+	return 1;
+}
+
+static void ldcache_reset(void)
+{
+	if (ldcache.map)
+		munmap((void *)ldcache.map, ldcache.size);
+	memset(&ldcache, 0, sizeof ldcache);
+}
+
+static int ldcache_refresh(void)
+{
+	struct stat st, fst;
+	void *m;
+	size_t fsz;
+	int cfd;
+
+	if (stat("/etc/ld.so.cache", &st) < 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+		ldcache_reset();
+		return 0;
+	}
+	if (ldcache.map && ldcache.dev == st.st_dev && ldcache.ino == st.st_ino
+	    && ldcache.size == (size_t)st.st_size
+	    && ldcache.mtime_sec == st.st_mtim.tv_sec
+	    && ldcache.mtime_nsec == st.st_mtim.tv_nsec)
+		return ldcache.valid;
+
+	ldcache_reset();
+	if ((uintmax_t)st.st_size > SIZE_MAX)
+		return 0;
+	cfd = open("/etc/ld.so.cache", O_RDONLY | O_CLOEXEC);
+	if (cfd < 0)
+		return 0;
+	if (fstat(cfd, &fst) < 0 || !S_ISREG(fst.st_mode)
+	    || fst.st_size <= 0 || (uintmax_t)fst.st_size > SIZE_MAX) {
+		close(cfd);
+		return 0;
+	}
+	fsz = (size_t)fst.st_size;
+	m = mmap(0, fsz, PROT_READ, MAP_PRIVATE, cfd, 0);
+	close(cfd);
+	if (m == MAP_FAILED)
+		return 0;
+
+	ldcache.map = m;
+	ldcache.size = fsz;
+	ldcache.dev = fst.st_dev;
+	ldcache.ino = fst.st_ino;
+	ldcache.mtime_sec = fst.st_mtim.tv_sec;
+	ldcache.mtime_nsec = fst.st_mtim.tv_nsec;
+
+	if (fsz >= 48 && memcmp(ldcache.map, ldcache_magic_new, sizeof ldcache_magic_new) == 0) {
+		ldcache_validate_new(ldcache.map, fsz, 0);
+		return ldcache.valid;
+	}
+	if (fsz >= 16 && memcmp(ldcache.map, ldcache_magic_old, sizeof ldcache_magic_old) == 0) {
+		uint32_t old_nlibs = ldcache_u32(ldcache.map + 12);
+		size_t old_end, new_off;
+		if ((fsz - 16) / 12 < old_nlibs)
+			return 0;
+		old_end = 16 + (size_t)old_nlibs * 12;
+		new_off = (old_end + 7) & ~(size_t)7;
+		if (ldcache_validate_new(ldcache.map, fsz, new_off))
+			return 1;
+		ldcache.is_new = 0;
+		ldcache.table_off = 16;
+		ldcache.str_base = old_end;
+		ldcache.str_origin = old_end;
+		ldcache.nlibs = old_nlibs;
+		ldcache.valid = 1;
+		return 1;
+	}
+	return 0;
+}
+
+static const char *ldcache_str(uint32_t off)
+{
+	size_t abs_off;
+	const char *s;
+
+	if ((size_t)off > ldcache.size - ldcache.str_origin)
+		return 0;
+	abs_off = ldcache.str_origin + (size_t)off;
+	if (abs_off < ldcache.str_base || abs_off >= ldcache.size)
+		return 0;
+	s = (const char *)(ldcache.map + abs_off);
+	if (!memchr(s, '\0', ldcache.size - abs_off))
+		return 0;
+	return s;
+}
+
+static int cache_open(const char *name, char *buf, size_t buf_size)
+{
+	uint32_t i;
+	uint64_t host_hwcap;
+
+	if (!ldcache_refresh())
+		return -1;
+	host_hwcap = (uint64_t)(unsigned long)__hwcap;
+
+	for (i = 0; i < ldcache.nlibs; i++) {
+		size_t ent_off = ldcache.table_off + (size_t)i * (ldcache.is_new ? 24 : 12);
+		const unsigned char *ent = ldcache.map + ent_off;
+		uint32_t flags = ldcache_u32(ent);
+		uint32_t key_off = ldcache_u32(ent + 4);
+		uint32_t val_off = ldcache_u32(ent + 8);
+		uint64_t hwcap = ldcache.is_new ? ldcache_u64(ent + 16) : 0;
+		const char *key, *val;
+		size_t vlen;
+		int fd;
+		Ehdr eh;
+		ssize_t rd;
+
+		if ((flags & 0xffU) != 1U && (flags & 0xffU) != 3U)
+			continue;
+		if (LDCACHE_ARCH_FLAG >= 0 && (flags & 0xff00U) != (uint32_t)LDCACHE_ARCH_FLAG)
+			continue;
+		if (hwcap != 0) {
+			if ((hwcap & (1ULL << 62)) || (hwcap & ~host_hwcap) != 0)
+				continue;
+		}
+		key = ldcache_str(key_off);
+		val = ldcache_str(val_off);
+		if (!key || !val || strcmp(key, name) != 0)
+			continue;
+		vlen = strlen(val);
+		if (vlen >= buf_size)
+			continue;
+		memcpy(buf, val, vlen + 1);
+		fd = open(buf, O_RDONLY | O_CLOEXEC);
+		if (fd < 0)
+			continue;
+		rd = read(fd, &eh, sizeof eh);
+		if (rd != (ssize_t)sizeof eh
+		    || lseek(fd, 0, SEEK_SET) < 0
+		    || memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0
+		    || eh.e_ident[EI_CLASS] != LDCACHE_ELF_CLASS
+		    || eh.e_ident[EI_DATA] != (__BYTE_ORDER == __LITTLE_ENDIAN ? ELFDATA2LSB : ELFDATA2MSB)
+		    || (eh.e_type != ET_DYN && eh.e_type != ET_EXEC)
+#ifdef LDCACHE_ELF_MACHINE
+		    || eh.e_machine != LDCACHE_ELF_MACHINE
+#endif
+		    ) {
+			close(fd);
+			continue;
+		}
+		return fd;
+	}
+	return -1;
 }
 
 static struct dso *load_library(const char *name, struct dso *needed_by)
 {
-	char buf[2*NAME_MAX+2];
+	char buf[PATH_MAX];
 	const char *pathname;
 	unsigned char *map;
 	struct dso *p, temp_dso = {0};
@@ -1677,17 +1940,34 @@ static struct dso *load_library(const char *name, struct dso *needed_by)
 			}
 		}
 		if (strlen(name) > NAME_MAX) return 0;
+		size_t nb_flags1 = 0;
+		if (needed_by && needed_by->dynv)
+			search_vec(needed_by->dynv, &nb_flags1, DT_FLAGS_1);
 		fd = -1;
-		if (env_path) fd = path_open(name, env_path, buf, sizeof buf);
-		for (p=needed_by; fd == -1 && p; p=p->needed_by) {
-			if (fixup_rpath(p, buf, sizeof buf) < 0)
-				fd = -2; /* Inhibit further search. */
-			if (p->rpath)
-				fd = path_open(name, p->rpath, buf, sizeof buf);
+		if (needed_by && !needed_by->has_runpath) {
+			for (p=needed_by; fd == -1 && p; p=p->needed_by) {
+				if (p->has_runpath) continue;
+				if (fixup_rpath(p, buf, sizeof buf) < 0)
+					fd = -2; /* Inhibit further search. */
+				else if (p->rpath)
+					fd = path_open(name, p->rpath, buf, sizeof buf);
+			}
 		}
-		if (fd == -1) {
+		if (fd == -1 && env_path)
+			fd = path_open(name, env_path, buf, sizeof buf);
+		if (fd == -1 && needed_by && needed_by->has_runpath) {
+			if (fixup_rpath(needed_by, buf, sizeof buf) < 0)
+				fd = -2; /* Inhibit further search. */
+			else if (needed_by->rpath)
+				fd = path_open(name, needed_by->rpath, buf, sizeof buf);
+		}
+		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB))
+			fd = cache_open(name, buf, sizeof buf);
+		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
 			ensure_sys_path();
 			fd = path_open(name, sys_path, buf, sizeof buf);
+			if (fd == -1 && sys_path_custom)
+				fd = path_open(name, default_sys_path, buf, sizeof buf);
 		}
 		pathname = buf;
 	}
