@@ -1008,11 +1008,31 @@ static void *map_library(int fd, struct dso *dso)
 	size_t dyn=0;
 	size_t tls_image=0;
 	size_t i;
+	struct stat st;
 
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode))
+		goto noexec;
 	ssize_t l = read(fd, buf, sizeof buf);
 	eh = buf;
 	if (l<0) return 0;
-	if (l<sizeof *eh || (eh->e_type != ET_DYN && eh->e_type != ET_EXEC))
+	if (l<sizeof *eh
+	 || memcmp(eh->e_ident, ELFMAG, SELFMAG) != 0
+	 || eh->e_ident[EI_CLASS] != (sizeof(void *) == 8 ? ELFCLASS64 : ELFCLASS32)
+	 || eh->e_ident[EI_DATA] != (__BYTE_ORDER == __LITTLE_ENDIAN ? ELFDATA2LSB : ELFDATA2MSB)
+#ifdef __x86_64__
+#ifndef __ILP32__
+	 || eh->e_machine != EM_X86_64
+#endif
+#elif defined(__aarch64__)
+	 || eh->e_machine != EM_AARCH64
+#elif defined(__i386__)
+	 || eh->e_machine != EM_386
+#elif defined(__riscv)
+	 || eh->e_machine != EM_RISCV
+#endif
+	 || (eh->e_type != ET_DYN && eh->e_type != ET_EXEC)
+	 || eh->e_phentsize < sizeof(Phdr)
+	 || !eh->e_phnum)
 		goto noexec;
 	phsize = eh->e_phentsize * eh->e_phnum;
 	if (phsize > sizeof buf - sizeof *eh) {
@@ -2143,9 +2163,35 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 
 	if (DL_FDPIC) makefuncdescs(p);
 
-	if (ldd_mode) dprintf(1, "\t%s => %s (%p)\n", name, pathname, p->base);
+	if (ldd_mode) {
+		if (pathname == name)
+			dprintf(1, "\t%s (%p)\n", name, p->base);
+		else
+			dprintf(1, "\t%s => %s (%p)\n", name, pathname, p->base);
+	}
 
 	return p;
+}
+
+struct missing_dep {
+	struct missing_dep *next;
+	char name[];
+};
+static struct missing_dep *missing_deps;
+
+static int missing_seen(const char *name)
+{
+	for (struct missing_dep *m = missing_deps; m; m = m->next)
+		if (!strcmp(m->name, name))
+			return 1;
+	size_t len = strlen(name) + 1;
+	struct missing_dep *n = malloc(sizeof *n + len);
+	if (n) {
+		memcpy(n->name, name, len);
+		n->next = missing_deps;
+		missing_deps = n;
+	}
+	return 0;
 }
 
 static void load_direct_deps(struct dso *p)
@@ -2172,10 +2218,16 @@ static void load_direct_deps(struct dso *p)
 		p->deps[cnt++] = q;
 	for (i=0; p->dynv[i]; i+=2) {
 		if (p->dynv[i] != DT_NEEDED) continue;
-		struct dso *dep = load_library(p->strings + p->dynv[i+1], p, p->nsid);
+		const char *depname = p->strings + p->dynv[i+1];
+		struct dso *dep = load_library(depname, p, p->nsid);
 		if (!dep) {
+			if (ldd_mode) {
+				if (!missing_seen(depname))
+					dprintf(1, "\t%s => not found\n", depname);
+				continue;
+			}
 			error("Error loading shared library %s: %m (needed by %s)",
-				p->strings + p->dynv[i+1], p->name);
+				depname, p->name);
 			if (runtime) longjmp(*rtld_fail, 1);
 			continue;
 		}
@@ -2804,6 +2856,9 @@ void __dls3(size_t *sp, size_t *auxv)
 		env_preload = getenv("LD_PRELOAD");
 	}
 
+	const char *trace_env = getenv("LD_TRACE_LOADED_OBJECTS");
+	if (trace_env && *trace_env) ldd_mode = 1;
+
 	/* Activate error handler function */
 	error = error_impl;
 	set_errno = set_errno_impl;
@@ -2811,7 +2866,9 @@ void __dls3(size_t *sp, size_t *auxv)
 	/* If the main program was already loaded by the kernel,
 	 * AT_PHDR will point to some location other than the dynamic
 	 * linker's program headers. */
-	if (aux[AT_PHDR] != (size_t)ldso.phdr) {
+	int kernel_mapped = (aux[AT_PHDR] != (size_t)ldso.phdr);
+	int has_interp = 0;
+	if (kernel_mapped) {
 		size_t interp_off = 0;
 		size_t tls_image = 0;
 		/* Find load address of the main program, via AT_PHDR vs PT_PHDR. */
@@ -2832,7 +2889,12 @@ void __dls3(size_t *sp, size_t *auxv)
 		}
 		if (DL_FDPIC) app.loadmap = app_loadmap;
 		if (app.tls.size) app.tls.image = laddr(&app, tls_image);
-		if (interp_off) ldso.name = laddr(&app, interp_off);
+		if (interp_off) {
+			ldso.name = laddr(&app, interp_off);
+			has_interp = 1;
+			if (ldd_mode)
+				dprintf(1, "\t%s (%p)\n", ldso.name, ldso.base);
+		}
 		if ((aux[0] & (1UL<<AT_EXECFN))
 		    && strncmp((char *)aux[AT_EXECFN], "/proc/", 6))
 			app.name = (char *)aux[AT_EXECFN];
@@ -2885,6 +2947,43 @@ void __dls3(size_t *sp, size_t *auxv)
 		}
 		Ehdr *ehdr = map_library(fd, &app);
 		if (!ehdr) {
+			struct stat fst;
+			Ehdr seh;
+			int is_stat = 0;
+			if (ldd_mode && fstat(fd, &fst) == 0 && S_ISREG(fst.st_mode)
+			    && pread(fd, &seh, sizeof seh, 0) == sizeof seh
+			    && memcmp(seh.e_ident, ELFMAG, SELFMAG) == 0
+			    && seh.e_ident[EI_CLASS] == LDCACHE_ELF_CLASS
+			    && seh.e_ident[EI_DATA] == (__BYTE_ORDER == __LITTLE_ENDIAN ? ELFDATA2LSB : ELFDATA2MSB)
+#ifdef LDCACHE_ELF_MACHINE
+			    && seh.e_machine == LDCACHE_ELF_MACHINE
+#endif
+			    && (seh.e_type == ET_EXEC || seh.e_type == ET_DYN)
+			    && seh.e_phentsize >= sizeof(Phdr)
+			    && seh.e_phnum > 0
+			    && seh.e_phnum <= SIZE_MAX / seh.e_phentsize) {
+				size_t psz = (size_t)seh.e_phentsize * seh.e_phnum;
+				if (seh.e_phoff <= (uint64_t)fst.st_size
+				    && psz <= (uint64_t)fst.st_size - seh.e_phoff) {
+					Phdr *sph0 = malloc(psz);
+					if (sph0 && pread(fd, sph0, psz, seh.e_phoff) == (ssize_t)psz) {
+						size_t nload = 0;
+						int hd = 0;
+						for (size_t k = 0; k < seh.e_phnum; k++) {
+							Phdr *sph = (void *)((char *)sph0 + k * seh.e_phentsize);
+							if (sph->p_type == PT_LOAD) nload++;
+							else if (sph->p_type == PT_DYNAMIC) hd = 1;
+						}
+						if (nload > 0 && !hd) is_stat = 1;
+					}
+					free(sph0);
+				}
+			}
+			close(fd);
+			if (is_stat) {
+				dprintf(1, "\tstatically linked\n");
+				_exit(0);
+			}
 			dprintf(2, "%s: %s: Not a valid dynamic program\n", ldname, argv[0]);
 			_exit(1);
 		}
@@ -2896,10 +2995,11 @@ void __dls3(size_t *sp, size_t *auxv)
 		 * linker had ldd not taken its place. */
 		if (ldd_mode) {
 			for (i=0; i<app.phnum; i++) {
-				if (app.phdr[i].p_type == PT_INTERP)
+				if (app.phdr[i].p_type == PT_INTERP) {
 					ldso.name = laddr(&app, app.phdr[i].p_vaddr);
+					has_interp = 1;
+				}
 			}
-			dprintf(1, "\t%s (%p)\n", ldso.name, ldso.base);
 		}
 	}
 	if (app.tls.size) {
@@ -2923,6 +3023,23 @@ void __dls3(size_t *sp, size_t *auxv)
 		tls_offset = GAP_ABOVE_TP;
 #endif
 	decode_dyn(&app);
+	if (ldd_mode && !kernel_mapped) {
+		if (!has_interp) {
+			int has_needed = 0;
+			for (i=0; app.dynv[i]; i+=2) {
+				if (app.dynv[i] == DT_NEEDED) {
+					has_needed = 1;
+					break;
+				}
+			}
+			if (!has_needed && !env_preload) {
+				dprintf(1, "\tstatically linked\n");
+				_exit(0);
+			}
+		} else {
+			dprintf(1, "\t%s (%p)\n", ldso.name, ldso.base);
+		}
+	}
 	if (DL_FDPIC) {
 		makefuncdescs(&app);
 		if (!app.loadmap) {
@@ -2979,7 +3096,12 @@ void __dls3(size_t *sp, size_t *auxv)
 		vdso.prev = dso_ns[0].tail;
 		dso_ns[0].tail->next = &vdso;
 		dso_ns[0].tail = &vdso;
+		if (ldd_mode) {
+			const char *vdso_name = vdso.soname ? vdso.soname : "linux-vdso.so.1";
+			dprintf(1, "\t%s (%p)\n", vdso_name, (void *)vdso_base);
+		}
 	}
+	if (ldd_mode) _exit(0);
 
 	for (struct dso *p = &app; p; p = p->next)
 		check_verneed(p);
