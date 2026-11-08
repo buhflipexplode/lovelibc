@@ -4,13 +4,14 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <ctype.h>
+#include <locale.h>
 
-static unsigned long long strtox(const char *s, char **p, int base, unsigned long long lim)
+static unsigned long long strtox(const char *s, char **p, int base, unsigned long long lim, int c23)
 {
 	FILE f;
 	sh_fromstring(&f, s);
 	shlim(&f, 0);
-	unsigned long long y = __intscan(&f, base, 1, lim);
+	unsigned long long y = c23 ? __intscan_c23(&f, base, 1, lim) : __intscan(&f, base, 1, lim);
 	if (p) {
 		size_t cnt = shcnt(&f);
 		*p = (char *)s + cnt;
@@ -20,22 +21,22 @@ static unsigned long long strtox(const char *s, char **p, int base, unsigned lon
 
 unsigned long long strtoull(const char *restrict s, char **restrict p, int base)
 {
-	return strtox(s, p, base, ULLONG_MAX);
+	return strtox(s, p, base, ULLONG_MAX, 0);
 }
 
 long long strtoll(const char *restrict s, char **restrict p, int base)
 {
-	return strtox(s, p, base, LLONG_MIN);
+	return strtox(s, p, base, LLONG_MIN, 0);
 }
 
 unsigned long strtoul(const char *restrict s, char **restrict p, int base)
 {
-	return strtox(s, p, base, ULONG_MAX);
+	return strtox(s, p, base, ULONG_MAX, 0);
 }
 
 long strtol(const char *restrict s, char **restrict p, int base)
 {
-	return strtox(s, p, base, 0UL+LONG_MIN);
+	return strtox(s, p, base, 0UL+LONG_MIN, 0);
 }
 
 intmax_t strtoimax(const char *restrict s, char **restrict p, int base)
@@ -46,6 +47,56 @@ intmax_t strtoimax(const char *restrict s, char **restrict p, int base)
 uintmax_t strtoumax(const char *restrict s, char **restrict p, int base)
 {
 	return strtoull(s, p, base);
+}
+
+unsigned long long __isoc23_strtoull(const char *restrict s, char **restrict p, int base)
+{
+	return strtox(s, p, base, ULLONG_MAX, 1);
+}
+
+long long __isoc23_strtoll(const char *restrict s, char **restrict p, int base)
+{
+	return strtox(s, p, base, LLONG_MIN, 1);
+}
+
+unsigned long __isoc23_strtoul(const char *restrict s, char **restrict p, int base)
+{
+	return strtox(s, p, base, ULONG_MAX, 1);
+}
+
+long __isoc23_strtol(const char *restrict s, char **restrict p, int base)
+{
+	return strtox(s, p, base, 0UL+LONG_MIN, 1);
+}
+
+intmax_t __isoc23_strtoimax(const char *restrict s, char **restrict p, int base)
+{
+	return __isoc23_strtoll(s, p, base);
+}
+
+uintmax_t __isoc23_strtoumax(const char *restrict s, char **restrict p, int base)
+{
+	return __isoc23_strtoull(s, p, base);
+}
+
+unsigned long long __isoc23_strtoull_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return __isoc23_strtoull(s, p, base);
+}
+
+long long __isoc23_strtoll_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return __isoc23_strtoll(s, p, base);
+}
+
+unsigned long __isoc23_strtoul_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return __isoc23_strtoul(s, p, base);
+}
+
+long __isoc23_strtol_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return __isoc23_strtol(s, p, base);
 }
 
 weak_alias(strtol, __strtol_internal);

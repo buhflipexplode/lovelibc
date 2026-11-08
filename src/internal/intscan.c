@@ -23,7 +23,7 @@ static const unsigned char table[] = { -1,
 -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
 };
 
-unsigned long long __intscan(FILE *f, unsigned base, int pok, unsigned long long lim)
+static unsigned long long intscan_impl(FILE *f, unsigned base, int pok, unsigned long long lim, int c23)
 {
 	const unsigned char *val = table+1;
 	int c, neg=0;
@@ -38,9 +38,9 @@ unsigned long long __intscan(FILE *f, unsigned base, int pok, unsigned long long
 		neg = -(c=='-');
 		c = shgetc(f);
 	}
-	if ((base == 0 || base == 16) && c=='0') {
+	if ((base == 0 || base == 16 || (c23 && base == 2)) && c=='0') {
 		c = shgetc(f);
-		if ((c|32)=='x') {
+		if ((base == 0 || base == 16) && (c|32)=='x') {
 			c = shgetc(f);
 			if (val[c]>=16) {
 				shunget(f);
@@ -49,6 +49,15 @@ unsigned long long __intscan(FILE *f, unsigned base, int pok, unsigned long long
 				return 0;
 			}
 			base = 16;
+		} else if (c23 && (base == 0 || base == 2) && (c|32)=='b') {
+			c = shgetc(f);
+			if (val[c]>=2) {
+				shunget(f);
+				if (pok) shunget(f);
+				else shlim(f, 0);
+				return 0;
+			}
+			base = 2;
 		} else if (base == 0) {
 			base = 8;
 		}
@@ -97,4 +106,14 @@ done:
 		}
 	}
 	return (y^neg)-neg;
+}
+
+unsigned long long __intscan(FILE *f, unsigned base, int pok, unsigned long long lim)
+{
+	return intscan_impl(f, base, pok, lim, 0);
+}
+
+unsigned long long __intscan_c23(FILE *f, unsigned base, int pok, unsigned long long lim)
+{
+	return intscan_impl(f, base, pok, lim, 1);
 }

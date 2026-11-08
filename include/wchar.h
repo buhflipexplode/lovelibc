@@ -456,6 +456,28 @@ __fortify_inline wchar_t *wcpncpy(wchar_t *__restrict const __d __fortify_pos1, 
 #endif
 #endif
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+long __isoc23_wcstol(const wchar_t *__restrict, wchar_t **__restrict, int);
+unsigned long __isoc23_wcstoul(const wchar_t *__restrict, wchar_t **__restrict, int);
+long long __isoc23_wcstoll(const wchar_t *__restrict, wchar_t **__restrict, int);
+unsigned long long __isoc23_wcstoull(const wchar_t *__restrict, wchar_t **__restrict, int);
+__REDIR(wcstol, __isoc23_wcstol);
+__REDIR(wcstoul, __isoc23_wcstoul);
+__REDIR(wcstoll, __isoc23_wcstoll);
+__REDIR(wcstoull, __isoc23_wcstoull);
+#ifdef _GNU_SOURCE
+long __isoc23_wcstol_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t);
+unsigned long __isoc23_wcstoul_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t);
+long long __isoc23_wcstoll_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t);
+unsigned long long __isoc23_wcstoull_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t);
+long wcstol_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t) __asm__("__isoc23_wcstol_l");
+unsigned long wcstoul_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t) __asm__("__isoc23_wcstoul_l");
+long long wcstoll_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t) __asm__("__isoc23_wcstoll_l");
+unsigned long long wcstoull_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t) __asm__("__isoc23_wcstoull_l");
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif

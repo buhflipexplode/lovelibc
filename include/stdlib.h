@@ -214,6 +214,32 @@ int strfromf(char *__restrict, size_t, const char *__restrict, float);
 int strfroml(char *__restrict, size_t, const char *__restrict, long double);
 #endif
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+long __isoc23_strtol(const char *__restrict, char **__restrict, int);
+unsigned long __isoc23_strtoul(const char *__restrict, char **__restrict, int);
+long long __isoc23_strtoll(const char *__restrict, char **__restrict, int);
+unsigned long long __isoc23_strtoull(const char *__restrict, char **__restrict, int);
+__REDIR(strtol, __isoc23_strtol);
+__REDIR(strtoul, __isoc23_strtoul);
+__REDIR(strtoll, __isoc23_strtoll);
+__REDIR(strtoull, __isoc23_strtoull);
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+long long strtoq(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtoll");
+unsigned long long strtouq(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtoull");
+#endif
+#ifdef _GNU_SOURCE
+long __isoc23_strtol_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
+unsigned long __isoc23_strtoul_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
+long long __isoc23_strtoll_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
+unsigned long long __isoc23_strtoull_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
+long strtol_l(const char *__restrict, char **__restrict, int, struct __locale_struct *) __asm__("__isoc23_strtol_l");
+unsigned long strtoul_l(const char *__restrict, char **__restrict, int, struct __locale_struct *) __asm__("__isoc23_strtoul_l");
+long long strtoll_l(const char *__restrict, char **__restrict, int, struct __locale_struct *) __asm__("__isoc23_strtoll_l");
+unsigned long long strtoull_l(const char *__restrict, char **__restrict, int, struct __locale_struct *) __asm__("__isoc23_strtoull_l");
+#endif
+#endif
+
 #ifdef __FORTIFY_LEVEL
 int __wctomb_chk(char *, wchar_t, size_t);
 size_t __mbstowcs_chk(wchar_t *__restrict, const char *__restrict, size_t, size_t);

@@ -221,6 +221,18 @@ uintmax_t wcstoumax(const wchar_t *__restrict, wchar_t **__restrict, int);
 #define SCNuPTR __PRIPTR "u"
 #define SCNxPTR __PRIPTR "x"
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+intmax_t __isoc23_strtoimax(const char *__restrict, char **__restrict, int);
+uintmax_t __isoc23_strtoumax(const char *__restrict, char **__restrict, int);
+intmax_t __isoc23_wcstoimax(const wchar_t *__restrict, wchar_t **__restrict, int);
+uintmax_t __isoc23_wcstoumax(const wchar_t *__restrict, wchar_t **__restrict, int);
+__REDIR(strtoimax, __isoc23_strtoimax);
+__REDIR(strtoumax, __isoc23_strtoumax);
+__REDIR(wcstoimax, __isoc23_wcstoimax);
+__REDIR(wcstoumax, __isoc23_wcstoumax);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
