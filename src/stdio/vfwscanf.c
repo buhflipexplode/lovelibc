@@ -83,7 +83,9 @@ static int in_set(const wchar_t *set, int c)
 	((f)->rend && (c)<128U ? *--(f)->rpos : ungetwc((c),(f)))
 #endif
 
-int vfwscanf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
+int __isoc23_fscanf(FILE *restrict, const char *restrict, ...);
+
+static int vfwscanf_impl(FILE *restrict f, const wchar_t *restrict fmt, va_list ap, int c23)
 {
 	int width;
 	int size;
@@ -179,6 +181,10 @@ int vfwscanf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
 		case 's': case 'c': case '[':
 		case 'S': case 'C':
 		case 'p': case 'n':
+			p--;
+			break;
+		case 'b':
+			if (!c23) goto fmt_fail;
 			p--;
 			break;
 		default:
@@ -297,6 +303,8 @@ int vfwscanf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
 			}
 			break;
 
+		case 'b':
+			if (!c23) goto fmt_fail;
 		case 'd': case 'i': case 'o': case 'u': case 'x':
 		case 'a': case 'e': case 'f': case 'g':
 		case 'A': case 'E': case 'F': case 'G': case 'X':
@@ -305,7 +313,8 @@ int vfwscanf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
 			snprintf(tmp, sizeof tmp, "%.*s%.0d%s%c%%lln",
 				1+!dest, "%*", width, size_pfx[size+2], t);
 			cnt = 0;
-			if (fscanf(f, tmp, dest?dest:&cnt, &cnt) == -1)
+			if ((c23 ? __isoc23_fscanf(f, tmp, dest?dest:&cnt, &cnt)
+				 : fscanf(f, tmp, dest?dest:&cnt, &cnt)) == -1)
 				goto input_fail;
 			else if (!cnt)
 				goto match_fail;
@@ -330,6 +339,16 @@ match_fail:
 	}
 	FUNLOCK(f);
 	return matches;
+}
+
+int vfwscanf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
+{
+	return vfwscanf_impl(f, fmt, ap, 0);
+}
+
+int __isoc23_vfwscanf(FILE *restrict f, const wchar_t *restrict fmt, va_list ap)
+{
+	return vfwscanf_impl(f, fmt, ap, 1);
 }
 
 weak_alias(vfwscanf,__isoc99_vfwscanf);

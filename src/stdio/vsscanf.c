@@ -25,3 +25,14 @@ int vsscanf(const char *restrict s, const char *restrict fmt, va_list ap)
 }
 
 weak_alias(vsscanf,__isoc99_vsscanf);
+
+int __isoc23_vfscanf(FILE *restrict, const char *restrict, va_list);
+
+int __isoc23_vsscanf(const char *restrict s, const char *restrict fmt, va_list ap)
+{
+	FILE f = {
+		.buf = (void *)s, .cookie = (void *)s,
+		.read = string_read, .lock = -1
+	};
+	return __isoc23_vfscanf(&f, fmt, ap);
+}

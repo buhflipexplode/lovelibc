@@ -53,7 +53,7 @@ static void *arg_n(va_list ap, unsigned int n)
 	return p;
 }
 
-int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap)
+static int vfscanf_impl(FILE *restrict f, const char *restrict fmt, va_list ap, int c23)
 {
 	int width;
 	int size;
@@ -156,6 +156,10 @@ int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap)
 		case 's': case 'c': case '[':
 		case 'S': case 'C':
 		case 'p': case 'n':
+			p--;
+			break;
+		case 'b':
+			if (!c23) goto fmt_fail;
 			p--;
 			break;
 		default:
@@ -292,10 +296,15 @@ int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap)
 		case 'u':
 			base = 10;
 			goto int_common;
+		case 'b':
+			if (!c23) goto fmt_fail;
+			base = 2;
+			goto int_common;
 		case 'i':
 			base = 0;
 		int_common:
-			x = __intscan(f, base, 0, ULLONG_MAX);
+			x = c23 ? __intscan_c23(f, base, 0, ULLONG_MAX)
+				: __intscan(f, base, 0, ULLONG_MAX);
 			if (!shcnt(f)) goto match_fail;
 			if (t=='p' && dest) *(void **)dest = (void *)(uintptr_t)x;
 			else store_int(dest, size, x);
@@ -336,6 +345,16 @@ match_fail:
 	}
 	FUNLOCK(f);
 	return matches;
+}
+
+int vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap)
+{
+	return vfscanf_impl(f, fmt, ap, 0);
+}
+
+int __isoc23_vfscanf(FILE *restrict f, const char *restrict fmt, va_list ap)
+{
+	return vfscanf_impl(f, fmt, ap, 1);
 }
 
 weak_alias(vfscanf,__isoc99_vfscanf);

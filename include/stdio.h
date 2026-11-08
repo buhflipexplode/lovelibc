@@ -458,6 +458,22 @@ __fortify_inline char *fgets_unlocked(char *__restrict const __s __fortify_pos1,
 #endif
 #endif
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+int __isoc23_scanf(const char *__restrict, ...);
+int __isoc23_fscanf(FILE *__restrict, const char *__restrict, ...);
+int __isoc23_sscanf(const char *__restrict, const char *__restrict, ...);
+int __isoc23_vscanf(const char *__restrict, __isoc_va_list);
+int __isoc23_vfscanf(FILE *__restrict, const char *__restrict, __isoc_va_list);
+int __isoc23_vsscanf(const char *__restrict, const char *__restrict, __isoc_va_list);
+__REDIR(scanf, __isoc23_scanf);
+__REDIR(fscanf, __isoc23_fscanf);
+__REDIR(sscanf, __isoc23_sscanf);
+__REDIR(vscanf, __isoc23_vscanf);
+__REDIR(vfscanf, __isoc23_vfscanf);
+__REDIR(vsscanf, __isoc23_vsscanf);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

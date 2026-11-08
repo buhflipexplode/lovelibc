@@ -13,3 +13,15 @@ int wscanf(const wchar_t *restrict fmt, ...)
 }
 
 weak_alias(wscanf,__isoc99_wscanf);
+
+int __isoc23_vwscanf(const wchar_t *restrict, va_list);
+
+int __isoc23_wscanf(const wchar_t *restrict fmt, ...)
+{
+	int ret;
+	va_list ap;
+	va_start(ap, fmt);
+	ret = __isoc23_vwscanf(fmt, ap);
+	va_end(ap);
+	return ret;
+}

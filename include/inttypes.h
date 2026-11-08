@@ -223,6 +223,24 @@ uintmax_t wcstoumax(const wchar_t *__restrict, wchar_t **__restrict, int);
 
 #if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
 	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#define SCNb8   "hhb"
+#define SCNb16  "hb"
+#define SCNb32  "b"
+#define SCNb64  __PRI64 "b"
+
+#define SCNbLEAST8  "hhb"
+#define SCNbLEAST16 "hb"
+#define SCNbLEAST32 "b"
+#define SCNbLEAST64 __PRI64 "b"
+
+#define SCNbFAST8  "hhb"
+#define SCNbFAST16 "b"
+#define SCNbFAST32 "b"
+#define SCNbFAST64 __PRI64 "b"
+
+#define SCNbMAX __PRI64 "b"
+#define SCNbPTR __PRIPTR "b"
+
 intmax_t __isoc23_strtoimax(const char *__restrict, char **__restrict, int);
 uintmax_t __isoc23_strtoumax(const char *__restrict, char **__restrict, int);
 intmax_t __isoc23_wcstoimax(const wchar_t *__restrict, wchar_t **__restrict, int);

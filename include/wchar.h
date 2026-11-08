@@ -476,6 +476,18 @@ unsigned long wcstoul_l(const wchar_t *__restrict, wchar_t **__restrict, int, lo
 long long wcstoll_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t) __asm__("__isoc23_wcstoll_l");
 unsigned long long wcstoull_l(const wchar_t *__restrict, wchar_t **__restrict, int, locale_t) __asm__("__isoc23_wcstoull_l");
 #endif
+int __isoc23_wscanf(const wchar_t *__restrict, ...);
+int __isoc23_fwscanf(FILE *__restrict, const wchar_t *__restrict, ...);
+int __isoc23_swscanf(const wchar_t *__restrict, const wchar_t *__restrict, ...);
+int __isoc23_vwscanf(const wchar_t *__restrict, __isoc_va_list);
+int __isoc23_vfwscanf(FILE *__restrict, const wchar_t *__restrict, __isoc_va_list);
+int __isoc23_vswscanf(const wchar_t *__restrict, const wchar_t *__restrict, __isoc_va_list);
+__REDIR(wscanf, __isoc23_wscanf);
+__REDIR(fwscanf, __isoc23_fwscanf);
+__REDIR(swscanf, __isoc23_swscanf);
+__REDIR(vwscanf, __isoc23_vwscanf);
+__REDIR(vfwscanf, __isoc23_vfwscanf);
+__REDIR(vswscanf, __isoc23_vswscanf);
 #endif
 
 #ifdef __cplusplus

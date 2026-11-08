@@ -36,3 +36,16 @@ int vswscanf(const wchar_t *restrict s, const wchar_t *restrict fmt, va_list ap)
 }
 
 weak_alias(vswscanf,__isoc99_vswscanf);
+
+int __isoc23_vfwscanf(FILE *restrict, const wchar_t *restrict, va_list);
+
+int __isoc23_vswscanf(const wchar_t *restrict s, const wchar_t *restrict fmt, va_list ap)
+{
+	unsigned char buf[256];
+	FILE f = {
+		.buf = buf, .buf_size = sizeof buf,
+		.cookie = (void *)s,
+		.read = wstring_read, .lock = -1
+	};
+	return __isoc23_vfwscanf(&f, fmt, ap);
+}
