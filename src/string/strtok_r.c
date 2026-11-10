@@ -10,3 +10,5 @@ char *strtok_r(char *restrict s, const char *restrict sep, char **restrict p)
 	else *p = 0;
 	return s;
 }
+
+weak_alias(strtok_r, __strtok_r);

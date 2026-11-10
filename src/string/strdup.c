@@ -8,3 +8,5 @@ char *strdup(const char *s)
 	if (!d) return NULL;
 	return memcpy(d, s, l+1);
 }
+
+weak_alias(strdup, __strdup);

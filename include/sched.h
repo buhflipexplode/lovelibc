@@ -85,6 +85,8 @@ void (free)(void *);
 
 typedef struct cpu_set_t { unsigned long __bits[128/sizeof(long)]; } cpu_set_t;
 int __sched_cpucount(size_t, const cpu_set_t *);
+cpu_set_t *__sched_cpualloc(size_t);
+void __sched_cpufree(cpu_set_t *);
 int sched_getcpu(void);
 int sched_getaffinity(pid_t, size_t, cpu_set_t *);
 int sched_setaffinity(pid_t, size_t, const cpu_set_t *);
@@ -120,8 +122,8 @@ __CPU_op_func_S(XOR, ^)
 
 #define CPU_ALLOC_SIZE(n) (sizeof(long) * ( (n)/(8*sizeof(long)) \
 	+ ((n)%(8*sizeof(long)) + 8*sizeof(long)-1)/(8*sizeof(long)) ) )
-#define CPU_ALLOC(n) ((cpu_set_t *)(calloc)(1,CPU_ALLOC_SIZE(n)))
-#define CPU_FREE(set) (free)(set)
+#define CPU_ALLOC(n) __sched_cpualloc(n)
+#define CPU_FREE(set) __sched_cpufree(set)
 
 #define CPU_SETSIZE 1024
 
