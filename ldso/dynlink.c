@@ -116,6 +116,11 @@ struct dso {
 	char static_tls;
 	char ver_checked;
 	char has_runpath;
+	char nodelete;
+	char is_interpose;
+	char in_syms;
+	char tmp_syms;
+	size_t flags, flags1;
 	const char *soname;
 	struct dso *deep_scope;
 	Lmid_t nsid;
@@ -195,6 +200,7 @@ static const char default_sys_path[] = "/lib:/usr/local/lib:/usr/lib";
 static unsigned long long gencnt;
 static int runtime;
 static int ldd_mode;
+static int env_bind_now;
 static int ldso_fail;
 static int noload;
 static int shutting_down;
@@ -1224,25 +1230,10 @@ static int path_open(const char *name, const char *s, char *buf, size_t buf_size
 	}
 }
 
-static int fixup_rpath(struct dso *p, char *buf, size_t buf_size)
+static int resolve_dso_origin(struct dso *p, const char **out_orig, size_t *out_len, char *buf, size_t buf_size)
 {
-	size_t n, l;
-	const char *s, *t, *origin;
-	char *d;
-	if (p->rpath || !p->rpath_orig) return 0;
-	if (!strchr(p->rpath_orig, '$')) {
-		p->rpath = p->rpath_orig;
-		return 0;
-	}
-	n = 0;
-	s = p->rpath_orig;
-	while ((t=strchr(s, '$'))) {
-		if (strncmp(t, "$ORIGIN", 7) && strncmp(t, "${ORIGIN}", 9))
-			return 0;
-		s = t+1;
-		n++;
-	}
-	if (n > SSIZE_MAX/PATH_MAX) return 0;
+	const char *origin, *t;
+	size_t l;
 
 	if (p->kernel_mapped) {
 		/* $ORIGIN searches cannot be performed for the main program
@@ -1253,8 +1244,8 @@ static int fixup_rpath(struct dso *p, char *buf, size_t buf_size)
 		 * (either system paths or a call to dlopen). */
 		if (libc.secure)
 			return 0;
-		l = readlink("/proc/self/exe", buf, buf_size);
-		if (l == -1) switch (errno) {
+		ssize_t r = readlink("/proc/self/exe", buf, buf_size);
+		if (r == -1) switch (errno) {
 		case ENOENT:
 		case ENOTDIR:
 		case EACCES:
@@ -1262,9 +1253,9 @@ static int fixup_rpath(struct dso *p, char *buf, size_t buf_size)
 		default:
 			return -1;
 		}
-		if (l >= buf_size)
+		if ((size_t)r >= buf_size)
 			return 0;
-		buf[l] = 0;
+		buf[r] = 0;
 		origin = buf;
 	} else {
 		origin = p->name;
@@ -1283,11 +1274,38 @@ static int fixup_rpath(struct dso *p, char *buf, size_t buf_size)
 	/* Disallow non-absolute origins for suid/sgid/AT_SECURE. */
 	if (libc.secure && *origin != '/')
 		return 0;
-	p->rpath = malloc(strlen(p->rpath_orig) + n*l + 1);
-	if (!p->rpath) return -1;
+	*out_orig = origin;
+	*out_len = l;
+	return 1;
+}
 
-	d = p->rpath;
-	s = p->rpath_orig;
+static int expand_origin_str(struct dso *p, const char *src, char **heap_out, char *stack_out, size_t stack_sz, char *tmp_buf, size_t tmp_sz)
+{
+	size_t n = 0, l = 0, need;
+	const char *s = src, *t, *origin;
+	char *d;
+
+	while ((t=strchr(s, '$'))) {
+		if (strncmp(t, "$ORIGIN", 7) && strncmp(t, "${ORIGIN}", 9))
+			return 0;
+		s = t+1;
+		n++;
+	}
+	if (!n || n > SSIZE_MAX/PATH_MAX)
+		return 0;
+	int ok = resolve_dso_origin(p, &origin, &l, tmp_buf, tmp_sz);
+	if (ok <= 0)
+		return ok;
+	need = strlen(src) + n*l + 1;
+	if (heap_out) {
+		d = malloc(need);
+		if (!d) return -1;
+		*heap_out = d;
+	} else {
+		if (need > stack_sz) return 0;
+		d = stack_out;
+	}
+	s = src;
 	while ((t=strchr(s, '$'))) {
 		memcpy(d, s, t-s);
 		d += t-s;
@@ -1298,7 +1316,17 @@ static int fixup_rpath(struct dso *p, char *buf, size_t buf_size)
 		s = t + 7 + 2*(t[1]=='{');
 	}
 	strcpy(d, s);
-	return 0;
+	return 1;
+}
+
+static int fixup_rpath(struct dso *p, char *buf, size_t buf_size)
+{
+	if (p->rpath || !p->rpath_orig) return 0;
+	if (!strchr(p->rpath_orig, '$')) {
+		p->rpath = p->rpath_orig;
+		return 0;
+	}
+	return expand_origin_str(p, p->rpath_orig, &p->rpath, 0, 0, buf, buf_size) < 0 ? -1 : 0;
 }
 
 static const char *ver_str(const struct dso *p, uint32_t off)
@@ -1332,6 +1360,11 @@ static void decode_dyn(struct dso *p)
 	}
 	if (dyn[0]&(1<<DT_PLTGOT))
 		p->got = laddr(p, dyn[DT_PLTGOT]);
+	p->flags = (dyn[0]&(1<<DT_FLAGS)) ? dyn[DT_FLAGS] : 0;
+	p->flags1 = 0;
+	search_vec(p->dynv, &p->flags1, DT_FLAGS_1);
+	if (p->flags1 & DF_1_INTERPOSE)
+		p->is_interpose = 1;
 	if (search_vec(p->dynv, dyn, DT_GNU_HASH))
 		p->ghashtab = laddr(p, *dyn);
 	if (search_vec(p->dynv, dyn, DT_VERSYM))
@@ -2003,9 +2036,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 			}
 		}
 		if (strlen(name) > NAME_MAX) return 0;
-		size_t nb_flags1 = 0;
-		if (needed_by && needed_by->dynv)
-			search_vec(needed_by->dynv, &nb_flags1, DT_FLAGS_1);
+		size_t nb_flags1 = needed_by ? needed_by->flags1 : 0;
 		fd = -1;
 		if (needed_by && !needed_by->has_runpath) {
 			for (p=needed_by; fd == -1 && p; p=p->needed_by) {
@@ -2063,6 +2094,16 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	    find_sym(&temp_dso, "stdin", 1).sym) {
 		unmap_library(&temp_dso);
 		return load_library("libc.so", needed_by, nsid);
+	}
+	if (runtime && (temp_dso.flags1 & DF_1_NOOPEN)) {
+		unmap_library(&temp_dso);
+		error("Cannot dynamically open shared library %s (DF_1_NOOPEN)", pathname);
+		longjmp(*rtld_fail, 1);
+	}
+	if (runtime && (temp_dso.flags1 & DF_1_PIE)) {
+		unmap_library(&temp_dso);
+		error("Cannot dynamically load position-independent executable %s (DF_1_PIE)", pathname);
+		longjmp(*rtld_fail, 1);
 	}
 	/* Past this point, if we haven't reached runtime yet, ldso has
 	 * committed either to use the mapped library or to abort execution.
@@ -2219,6 +2260,10 @@ static void load_direct_deps(struct dso *p)
 	for (i=0; p->dynv[i]; i+=2) {
 		if (p->dynv[i] != DT_NEEDED) continue;
 		const char *depname = p->strings + p->dynv[i+1];
+		char dep_exp[PATH_MAX], orig_tmp[PATH_MAX];
+		if (strchr(depname, '$')
+		    && expand_origin_str(p, depname, 0, dep_exp, sizeof dep_exp, orig_tmp, sizeof orig_tmp) > 0)
+			depname = dep_exp;
 		struct dso *dep = load_library(depname, p, p->nsid);
 		if (!dep) {
 			if (ldd_mode) {
@@ -2305,44 +2350,31 @@ static void load_preload(char *s)
 		for (z=s; *z && !isspace(*z) && *z!=':'; z++);
 		tmp = *z;
 		*z = 0;
-		load_library(s, 0, LM_ID_BASE);
+		struct dso *p = load_library(s, 0, LM_ID_BASE);
+		if (p && p != &ldso)
+			p->is_interpose = 1;
 		*z = tmp;
 	}
 }
 
-static void add_syms(struct dso_ns *ns, struct dso *p)
+static void rebuild_syms(struct dso_ns *ns)
 {
-	if (p == &ldso && ns != &dso_ns[LM_ID_BASE])
-		return;
-	if (!ns->syms_head) {
-		if (!p->syms_next)
-			ns->syms_head = ns->syms_tail = p;
-		return;
-	}
-	if (!p->syms_next && ns->syms_tail != p) {
-		ns->syms_tail->syms_next = p;
-		ns->syms_tail = p;
-	}
-}
-
-static void revert_syms(struct dso_ns *ns, struct dso *old_tail)
-{
-	struct dso *p, *next;
-	/* Chop off the tail of the list of dsos that participate in
-	 * the global symbol table, reverting them to RTLD_LOCAL. */
-	if (!old_tail) {
-		for (p = ns->syms_head; p; p = next) {
-			next = p->syms_next;
-			p->syms_next = 0;
-		}
-		ns->syms_head = ns->syms_tail = 0;
-		return;
-	}
-	for (p=old_tail; p; p=next) {
-		next = p->syms_next;
+	struct dso *p;
+	ns->syms_head = ns->syms_tail = 0;
+	for (p = ns->head; p; p = p->next)
 		p->syms_next = 0;
+	for (int pass = 0; pass < 2; pass++) {
+		int want_interpose = (pass == 0);
+		for (p = ns->head; p; p = p->next) {
+			if (!p->in_syms || !!p->is_interpose != want_interpose)
+				continue;
+			if (!ns->syms_head) ns->syms_head = ns->syms_tail = p;
+			else {
+				ns->syms_tail->syms_next = p;
+				ns->syms_tail = p;
+			}
+		}
 	}
-	ns->syms_tail = old_tail;
 }
 
 static void do_mips_relocs(struct dso *p, size_t *got, int pass, int *has_ifunc)
@@ -2576,6 +2608,17 @@ static struct dso **queue_ctors(struct dso *dso)
 	}
 	queue[qpos] = 0;
 	for (i=0; i<qpos; i++) queue[i]->mark = 0;
+	size_t ins = 0;
+	for (i=0; i<qpos; i++) {
+		if (queue[i]->flags1 & DF_1_INITFIRST) {
+			if (i != ins) {
+				struct dso *tmp = queue[i];
+				memmove(queue + ins + 1, queue + ins, (i - ins) * sizeof *queue);
+				queue[ins] = tmp;
+			}
+			ins++;
+		}
+	}
 	for (i=0; i<qpos; i++)
 		if (queue[i]->ctor_visitor && queue[i]->ctor_visitor->tid < 0) {
 			error("State of %s is inconsistent due to multithreaded fork\n",
@@ -2858,6 +2901,8 @@ void __dls3(size_t *sp, size_t *auxv)
 
 	const char *trace_env = getenv("LD_TRACE_LOADED_OBJECTS");
 	if (trace_env && *trace_env) ldd_mode = 1;
+	const char *bind_now_env = getenv("LD_BIND_NOW");
+	if (bind_now_env && *bind_now_env) env_bind_now = 1;
 
 	/* Activate error handler function */
 	error = error_impl;
@@ -3071,8 +3116,12 @@ void __dls3(size_t *sp, size_t *auxv)
 	ldso.ver_checked = 1;
 	if (env_preload) load_preload(env_preload);
  	load_deps(&app);
-	for (struct dso *p=dso_ns[0].head; p; p=p->next)
-		add_syms(&dso_ns[0], p);
+	for (struct dso *p=dso_ns[0].head; p; p=p->next) {
+		p->in_syms = 1;
+		if (p->flags1 & DF_1_NODELETE)
+			p->nodelete = 1;
+	}
+	rebuild_syms(&dso_ns[0]);
 
 	/* Attach to vdso, if provided by the kernel, last so that it does
 	 * not become part of the global namespace.  */
@@ -3202,10 +3251,9 @@ void __dls3(size_t *sp, size_t *auxv)
 
 static void prepare_lazy(struct dso *p)
 {
-	size_t dyn[DYN_CNT], n, flags1=0;
+	size_t dyn[DYN_CNT], n;
 	decode_vec(p->dynv, dyn, DYN_CNT);
-	search_vec(p->dynv, &flags1, DT_FLAGS_1);
-	if (dyn[DT_BIND_NOW] || (dyn[DT_FLAGS] & DF_BIND_NOW) || (flags1 & DF_1_NOW))
+	if (env_bind_now || dyn[DT_BIND_NOW] || (p->flags & DF_BIND_NOW) || (p->flags1 & DF_1_NOW))
 		return;
 	n = dyn[DT_RELSZ]/2 + dyn[DT_RELASZ]/3 + dyn[DT_PLTRELSZ]/2 + 1;
 	if (NEED_MIPS_GOT_RELOCS) {
@@ -3226,7 +3274,7 @@ static void *addr2dso(size_t a);
 
 static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detect, void *ra)
 {
-	struct dso *volatile p, *orig_tail, *orig_syms_tail, *orig_lazy_head, *next;
+	struct dso *volatile p, *orig_tail, *orig_lazy_head, *next;
 	struct dso_ns *volatile ns = 0;
 	struct tls_module *orig_tls_tail;
 	size_t orig_tls_cnt, orig_tls_offset, orig_tls_align;
@@ -3291,15 +3339,26 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 	orig_tls_align = tls_align;
 	orig_static_tls_offset = static_tls_offset;
 	orig_lazy_head = lazy_head;
-	orig_syms_tail = ns->syms_tail;
 	orig_tail = ns->tail;
 	noload = mode & RTLD_NOLOAD;
 
 	rtld_fail = &jb;
 	if (setjmp(*rtld_fail)) {
 		/* Clean up anything new that was (partially) loaded */
-		revert_syms(ns, orig_syms_tail);
+		for (p = ns->head; p; p = p->next) {
+			if (p->tmp_syms) {
+				p->in_syms = 0;
+				p->tmp_syms = 0;
+			}
+		}
 		struct dso *first_new = orig_tail ? orig_tail->next : ns->head;
+		ns->tail = orig_tail;
+		if (orig_tail) orig_tail->next = 0;
+		else {
+			ns->head = 0;
+			ns->active = 0;
+		}
+		rebuild_syms(ns);
 		for (p=first_new; p; p=next) {
 			next = p->next;
 			while (p->td_index) {
@@ -3326,12 +3385,6 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 		tls_align = orig_tls_align;
 		static_tls_offset = orig_static_tls_offset;
 		lazy_head = orig_lazy_head;
-		ns->tail = orig_tail;
-		if (orig_tail) orig_tail->next = 0;
-		else {
-			ns->head = 0;
-			ns->active = 0;
-		}
 		p = 0;
 		goto end;
 	} else {
@@ -3369,22 +3422,38 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 			if (!p->deps[i]->relocated)
 				prepare_lazy(p->deps[i]);
 	}
-	if (!p->relocated || (mode & RTLD_GLOBAL) || (nsid > 0 && was_empty)) {
-		/* Make new symbols global, at least temporarily, so we can do
-		 * relocations. If not RTLD_GLOBAL, this is reverted below. */
-		add_syms(ns, p);
-		for (i=0; p->deps[i]; i++)
-			add_syms(ns, p->deps[i]);
+	if (!p->relocated || (mode & RTLD_GLOBAL) || (nsid > 0 && was_empty) || (p->flags1 & DF_1_GLOBAL)) {
+		/* Make new symbols visible in namespace scope temporarily
+		 * during relocation; non-global entries are reverted below. */
+		if ((p != &ldso || nsid == LM_ID_BASE) && !p->in_syms) {
+			p->in_syms = 1;
+			p->tmp_syms = 1;
+		}
+		for (i=0; p->deps[i]; i++) {
+			struct dso *dep = p->deps[i];
+			if (dep == &ldso && nsid != LM_ID_BASE) continue;
+			if (!dep->in_syms) {
+				dep->in_syms = 1;
+				dep->tmp_syms = 1;
+			}
+		}
+		rebuild_syms(ns);
 	}
 	if (!p->relocated) {
 		reloc_all(p);
 	}
 
-	/* If RTLD_GLOBAL was not specified, undo any new additions
-	 * to the global symbol table. This is a nop if the library was
-	 * previously loaded and already global. */
-	if (!(mode & RTLD_GLOBAL) && !(nsid > 0 && was_empty))
-		revert_syms(ns, orig_syms_tail);
+	/* Revert RTLD_LOCAL additions unless promoted by RTLD_GLOBAL,
+	 * DF_1_GLOBAL, or initial secondary-namespace root scope. */
+	for (struct dso *q = ns->head; q; q = q->next) {
+		if (q->tmp_syms) {
+			q->tmp_syms = 0;
+			if (!(mode & RTLD_GLOBAL) && !(q->flags1 & DF_1_GLOBAL)
+			    && !(nsid > 0 && was_empty))
+				q->in_syms = 0;
+		}
+	}
+	rebuild_syms(ns);
 
 	/* Processing of deferred lazy relocations must not happen until
 	 * the new libraries are committed; otherwise we could end up with
@@ -3394,6 +3463,12 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 	update_tls_size();
 	if (tls_cnt != orig_tls_cnt)
 		install_new_tls();
+	if ((mode & RTLD_NODELETE) || (p->flags1 & DF_1_NODELETE))
+		p->nodelete = 1;
+	for (struct dso *q = first_new; q; q = q->next) {
+		if (q->flags1 & DF_1_NODELETE)
+			q->nodelete = 1;
+	}
 	if (ns->head) ns->active = 1;
 	orig_tail = ns->tail;
 end:
