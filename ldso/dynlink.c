@@ -208,6 +208,220 @@ static jmp_buf *rtld_fail;
 static pthread_rwlock_t lock;
 static struct debug debug;
 #define STATIC_TLS_SURPLUS 1664
+#define STATIC_TLS_SURPLUS_MAX (16U * 1024U * 1024U)
+#define KNOWN_DF1_MASK (DF_1_NOW|DF_1_GLOBAL|DF_1_GROUP|DF_1_NODELETE|DF_1_LOADFLTR|DF_1_INITFIRST|DF_1_NOOPEN|DF_1_ORIGIN|DF_1_DIRECT|DF_1_INTERPOSE|DF_1_NODEFLIB|DF_1_PIE)
+
+enum {
+	D_LIBS     = 1U << 0,
+	D_FILES    = 1U << 1,
+	D_SYMBOLS  = 1U << 2,
+	D_BINDINGS = 1U << 3,
+	D_VERSIONS = 1U << 4,
+	D_RELOC    = 1U << 5,
+	D_SCOPES   = 1U << 6,
+	D_TLS      = 1U << 7,
+	D_ALL      = 0xffU
+};
+
+static unsigned ld_debug_mask;
+static int ld_debug_fd = 2;
+static size_t static_tls_surplus = STATIC_TLS_SURPLUS;
+static const char *tls_surplus_note = "default";
+
+static void ld_write_all(int fd, const char *p, size_t n)
+{
+	while (n > 0) {
+		long r = __syscall(SYS_write, fd, p, n);
+		if (r == -EINTR) continue;
+		if (r <= 0) break;
+		p += r;
+		n -= (size_t)r;
+	}
+}
+
+static void ld_dbg_vfmt(int fd, const char *fmt, va_list ap)
+{
+	int saved_errno = errno;
+	char line[512];
+	long pid = __syscall(SYS_getpid);
+	int pfx = snprintf(line, sizeof line, "%ld:\t", pid);
+	if (pfx < 0) {
+		errno = saved_errno;
+		return;
+	}
+	size_t pos = (size_t)pfx;
+	if (pos >= sizeof line - 2) pos = sizeof line - 2;
+	int n = vsnprintf(line + pos, sizeof line - pos - 1, fmt, ap);
+	if (n > 0) {
+		pos += (size_t)n;
+		if (pos > sizeof line - 1) pos = sizeof line - 1;
+	}
+	if (!pos || line[pos - 1] != '\n')
+		line[pos++] = '\n';
+	ld_write_all(fd, line, pos);
+	errno = saved_errno;
+}
+
+static void ld_dbg(unsigned cat, const char *fmt, ...)
+{
+	if (!(ld_debug_mask & cat)) return;
+	va_list ap;
+	va_start(ap, fmt);
+	ld_dbg_vfmt(ld_debug_fd, fmt, ap);
+	va_end(ap);
+}
+
+static void ld_dbg_warn(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	ld_dbg_vfmt(ld_debug_fd, fmt, ap);
+	va_end(ap);
+}
+
+static void scrub_secure_env(char **envp)
+{
+	size_t r, w = 0;
+	if (!envp) return;
+	for (r = 0; envp[r]; r++) {
+		const char *e = envp[r];
+		if (!strncmp(e, "LD_DEBUG=", 9) || !strncmp(e, "LD_DEBUG_OUTPUT=", 16))
+			continue;
+		envp[w++] = envp[r];
+	}
+	envp[w] = 0;
+}
+
+static void parse_ld_debug(const char *s, const char *out_path)
+{
+	static const struct { const char *name; unsigned bit; } cats[] = {
+		{ "libs", D_LIBS },
+		{ "files", D_FILES },
+		{ "symbols", D_SYMBOLS },
+		{ "bindings", D_BINDINGS },
+		{ "versions", D_VERSIONS },
+		{ "reloc", D_RELOC },
+		{ "scopes", D_SCOPES },
+		{ "tls", D_TLS },
+		{ "all", D_ALL },
+	};
+	char bad_toks[4][48];
+	size_t nbad = 0;
+	int want_help = 0;
+	unsigned mask = 0;
+
+	if (!s || !*s) return;
+	for (const char *p = s; *p; ) {
+		while (*p == ',' || *p == ':' || *p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+		if (!*p) break;
+		const char *start = p;
+		while (*p && *p != ',' && *p != ':' && *p != ' ' && *p != '\t' && *p != '\n')
+			p++;
+		size_t len = (size_t)(p - start);
+		int neg = 0;
+		if (len && *start == '-') {
+			neg = 1;
+			start++;
+			len--;
+		}
+		if (!len) continue;
+		if (len == 4 && !memcmp(start, "help", 4)) {
+			if (!neg) want_help = 1;
+			continue;
+		}
+		unsigned bit = 0;
+		for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
+			if (strlen(cats[i].name) == len && !memcmp(start, cats[i].name, len)) {
+				bit = cats[i].bit;
+				break;
+			}
+		}
+		if (bit) {
+			if (neg) mask &= ~bit;
+			else mask |= bit;
+		} else if (nbad < 4) {
+			size_t cp = len < sizeof bad_toks[0] - 1 ? len : sizeof bad_toks[0] - 1;
+			memcpy(bad_toks[nbad], start, cp);
+			bad_toks[nbad][cp] = 0;
+			nbad++;
+		}
+	}
+	if (want_help) {
+		static const char help_msg[] =
+			"Valid options for the LD_DEBUG environment variable are:\n\n"
+			"  libs        display library search paths\n"
+			"  files       display progress for input file\n"
+			"  symbols     display symbol table processing\n"
+			"  bindings    display information about symbol binding\n"
+			"  versions    display version dependencies\n"
+			"  reloc       display relocation processing\n"
+			"  scopes      display scope information\n"
+			"  tls         display TLS layout and DTV updates\n"
+			"  all         all previous options combined\n"
+			"  help        display this help message and exit\n\n"
+			"Prefix an option with '-' to disable it. To direct debug output\n"
+			"to a file instead of stderr, set LD_DEBUG_OUTPUT=<path> (<path>.<pid>).\n";
+		ld_write_all(1, help_msg, sizeof help_msg - 1);
+		_exit(0);
+	}
+	ld_debug_mask = mask;
+	if (mask && out_path && *out_path) {
+		char opath[PATH_MAX];
+		long pid = __syscall(SYS_getpid);
+		int n = snprintf(opath, sizeof opath, "%s.%ld", out_path, pid);
+		if (n > 0 && (size_t)n < sizeof opath) {
+			int fd = open(opath, O_WRONLY|O_APPEND|O_CREAT|O_NOFOLLOW|O_CLOEXEC, 0666);
+			if (fd >= 0) ld_debug_fd = fd;
+		}
+	}
+	for (size_t i = 0; i < nbad; i++)
+		ld_dbg_warn("warning: unrecognized LD_DEBUG option '%s'; try LD_DEBUG=help", bad_toks[i]);
+}
+
+static void parse_tls_surplus(void)
+{
+	if (libc.secure) {
+		tls_surplus_note = "ignored (AT_SECURE)";
+		return;
+	}
+	const char *s = getenv("LOVELIBC_TLS_SURPLUS");
+	if (!s || !*s) {
+		tls_surplus_note = "default";
+		return;
+	}
+	if (*s < '0' || *s > '9') {
+		tls_surplus_note = "invalid (using default)";
+		return;
+	}
+	size_t val = 0;
+	int clamped_max = 0;
+	for (const char *p = s; *p; p++) {
+		if (*p < '0' || *p > '9') {
+			tls_surplus_note = "invalid (using default)";
+			return;
+		}
+		unsigned d = (unsigned)(*p - '0');
+		if (val > (STATIC_TLS_SURPLUS_MAX - d) / 10) {
+			val = STATIC_TLS_SURPLUS_MAX;
+			clamped_max = 1;
+		} else {
+			val = val * 10 + d;
+		}
+	}
+	if (val < STATIC_TLS_SURPLUS) {
+		val = STATIC_TLS_SURPLUS;
+		tls_surplus_note = "clamped-min";
+	} else if (clamped_max || val > STATIC_TLS_SURPLUS_MAX) {
+		val = STATIC_TLS_SURPLUS_MAX;
+		tls_surplus_note = "clamped-max";
+	} else {
+		tls_surplus_note = "applied";
+	}
+	val = (val + 15) & ~(size_t)15;
+	if (val > STATIC_TLS_SURPLUS_MAX) val = STATIC_TLS_SURPLUS_MAX;
+	static_tls_surplus = val;
+}
 
 static struct tls_module *tls_tail;
 static size_t tls_cnt, tls_offset, tls_align = MIN_TLS_ALIGN;
@@ -443,7 +657,13 @@ static Sym *gnu_lookup(uint32_t h1, uint32_t *hashtab, struct dso *dso, const ch
 		    && !strcmp(s, dso->strings + dso->syms[i].st_name)
 		    && sym_matches_elf(dso->syms+i, need_def)) {
 			int m = symver_classify(dso, i, dso->syms+i, req);
-			if (m == 2) return dso->syms+i;
+			if (ld_debug_mask & D_VERSIONS) {
+			if (req->mode == SYMVER_EXACT || req->mode == SYMVER_DLVSYM)
+				ld_dbg(D_VERSIONS, "versioned lookup %s (%s) in %s: %s",
+					s, req->name ? req->name : "", dso->name,
+					m == 2 ? "match" : (m == 1 ? "fallback" : "miss"));
+		}
+		if (m == 2) return dso->syms+i;
 			if (m == 1) {
 				if (!fallback) fallback = dso->syms+i;
 				nfallback++;
@@ -673,6 +893,8 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 			struct symver_req req = { .mode = SYMVER_UNVER };
 			sym = syms + sym_index;
 			name = strings + sym->st_name;
+			if (ld_debug_mask & D_SYMBOLS)
+				ld_dbg(D_SYMBOLS, "symbol=%s; lookup in scope of %s", name, dso->name);
 			if (dso->versym) {
 				uint16_t raw = dso->versym[sym_index];
 				uint16_t ndx = raw & VERSYM_VERSION;
@@ -747,6 +969,8 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 				if (runtime) longjmp(*rtld_fail, 1);
 				continue;
 			}
+			if (ld_debug_mask & D_RELOC)
+				ld_dbg(D_RELOC, "IFUNC resolve %s in %s -> %p", name, dso->name, impl);
 			sym_val = (size_t)impl;
 			tls_val = 0;
 			goto apply_reloc;
@@ -754,6 +978,10 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 
 		sym_val = def.sym ? (size_t)laddr(def.dso, def.sym->st_value) : 0;
 		tls_val = def.sym ? def.sym->st_value : 0;
+		if ((ld_debug_mask & D_BINDINGS) && def.sym && sym_index) {
+			ld_dbg(D_BINDINGS, "binding file %s to %s: symbol `%s' (%p)",
+				dso->name, def.dso->name, name, (void *)sym_val);
+		}
 
 		if ((type == REL_TPOFF || type == REL_TPOFF_NEG)
 		    && (def.sym || !sym_index) && !def.dso->static_tls) {
@@ -1596,6 +1824,8 @@ static void check_verneed(struct dso *p)
 	p->ver_checked = 1;
 	if (!p->verneed || (p->has_verneednum && p->verneednum == 0) || !p->strings)
 		return;
+	if (ld_debug_mask & D_VERSIONS)
+		ld_dbg(D_VERSIONS, "checking version needs for %s", p->name);
 
 	const Verneed *vn = p->verneed;
 	for (size_t i = 0; !p->has_verneednum || i < p->verneednum; i++) {
@@ -2043,25 +2273,46 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 				if (p->has_runpath) continue;
 				if (fixup_rpath(p, buf, sizeof buf) < 0)
 					fd = -2; /* Inhibit further search. */
-				else if (p->rpath)
+				else if (p->rpath) {
+					if (ld_debug_mask & D_LIBS)
+						ld_dbg(D_LIBS, "find library=%s; searching rpath=%s (from %s)", name, p->rpath, p->name);
 					fd = path_open(name, p->rpath, buf, sizeof buf);
+				}
 			}
 		}
-		if (fd == -1 && env_path)
+		if (fd == -1 && env_path) {
+			if (ld_debug_mask & D_LIBS)
+				ld_dbg(D_LIBS, "find library=%s; searching LD_LIBRARY_PATH=%s", name, env_path);
 			fd = path_open(name, env_path, buf, sizeof buf);
+		}
 		if (fd == -1 && needed_by && needed_by->has_runpath) {
 			if (fixup_rpath(needed_by, buf, sizeof buf) < 0)
 				fd = -2; /* Inhibit further search. */
-			else if (needed_by->rpath)
+			else if (needed_by->rpath) {
+				if (ld_debug_mask & D_LIBS)
+					ld_dbg(D_LIBS, "find library=%s; searching runpath=%s (from %s)", name, needed_by->rpath, needed_by->name);
 				fd = path_open(name, needed_by->rpath, buf, sizeof buf);
+			}
 		}
-		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB))
+		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
+			if (ld_debug_mask & D_LIBS)
+				ld_dbg(D_LIBS, "find library=%s; trying cache=/etc/ld.so.cache", name);
 			fd = cache_open(name, buf, sizeof buf);
+		}
 		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
 			ensure_sys_path();
+			if (ld_debug_mask & D_LIBS)
+				ld_dbg(D_LIBS, "find library=%s; searching sys_path=%s", name, sys_path);
 			fd = path_open(name, sys_path, buf, sizeof buf);
-			if (fd == -1 && sys_path_custom)
+			if (fd == -1 && sys_path_custom) {
+				if (ld_debug_mask & D_LIBS)
+					ld_dbg(D_LIBS, "find library=%s; searching default_sys_path=%s", name, default_sys_path);
 				fd = path_open(name, default_sys_path, buf, sizeof buf);
+			}
+		}
+		if (ld_debug_mask & D_LIBS) {
+			if (fd >= 0) ld_dbg(D_LIBS, "found library=%s at %s", name, buf);
+			else ld_dbg(D_LIBS, "failed to find library=%s", name);
 		}
 		pathname = buf;
 	}
@@ -2189,6 +2440,10 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 		if (tls_tail) tls_tail->next = &p->tls;
 		else libc.tls_head = &p->tls;
 		tls_tail = &p->tls;
+		if (ld_debug_mask & D_TLS)
+			ld_dbg(D_TLS, "TLS module %s: modid=%zu static=%d size=%zu align=%zu offset=%zu static_used=%zu/%zu",
+				p->name, p->tls_id, (int)p->static_tls, p->tls.size,
+				p->tls.align, p->tls.offset, static_tls_offset, static_tls_limit);
 	}
 
 	p->nsid = nsid;
@@ -2203,6 +2458,13 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	parse_versions(p);
 
 	if (DL_FDPIC) makefuncdescs(p);
+	if (ld_debug_mask & D_FILES) {
+		ld_dbg(D_FILES, "file=%s; generated link map base=%p nsid=%ld",
+			p->name, p->base, (long)p->nsid);
+		if (p->flags1 & ~KNOWN_DF1_MASK)
+			ld_dbg(D_FILES, "file=%s; unhandled DT_FLAGS_1=0x%zx",
+				p->name, p->flags1 & ~KNOWN_DF1_MASK);
+	}
 
 	if (ldd_mode) {
 		if (pathname == name)
@@ -2375,6 +2637,10 @@ static void rebuild_syms(struct dso_ns *ns)
 			}
 		}
 	}
+	if (ld_debug_mask & D_SCOPES)
+		ld_dbg(D_SCOPES, "scope update: head=%s tail=%s",
+			ns->syms_head ? ns->syms_head->name : "(null)",
+			ns->syms_tail ? ns->syms_tail->name : "(null)");
 }
 
 static void do_mips_relocs(struct dso *p, size_t *got, int pass, int *has_ifunc)
@@ -2428,6 +2694,8 @@ static void reloc_one(struct dso *p)
 
 	if (p->relocated || p->mark) return;
 	p->mark = 1;
+	if (ld_debug_mask & D_RELOC)
+		ld_dbg(D_RELOC, "relocation processing: %s", p->name);
 
 	if (dso_ns[0].head != &ldso && p->deps) {
 		for (size_t i = 0; p->deps[i]; i++)
@@ -2526,6 +2794,8 @@ void __libc_exit_fini()
 			pthread_cond_wait(&ctor_cond, &init_fini_lock);
 		if (!p->constructed) continue;
 		decode_vec(p->dynv, dyn, DYN_CNT);
+		if (ld_debug_mask & D_FILES)
+			ld_dbg(D_FILES, "calling fini: %s", p->name);
 		if (dyn[0] & (1<<DT_FINI_ARRAY)) {
 			size_t n = dyn[DT_FINI_ARRAYSZ]/sizeof(size_t);
 			size_t *fn = (size_t *)laddr(p, dyn[DT_FINI_ARRAY])+n;
@@ -2645,6 +2915,8 @@ static void do_init_fini(struct dso **queue)
 		p->ctor_visitor = self;
 		
 		decode_vec(p->dynv, dyn, DYN_CNT);
+		if (ld_debug_mask & D_FILES)
+			ld_dbg(D_FILES, "calling fini: %s", p->name);
 		if (dyn[0] & ((1<<DT_FINI) | (1<<DT_FINI_ARRAY))) {
 			p->fini_next = fini_head;
 			fini_head = p;
@@ -2653,11 +2925,16 @@ static void do_init_fini(struct dso **queue)
 		pthread_mutex_unlock(&init_fini_lock);
 
 #ifndef NO_LEGACY_INITFINI
-		if ((dyn[0] & (1<<DT_INIT)) && dyn[DT_INIT])
+		if ((dyn[0] & (1<<DT_INIT)) && dyn[DT_INIT]) {
+			if (ld_debug_mask & D_FILES)
+				ld_dbg(D_FILES, "calling init: %s", p->name);
 			fpaddr(p, dyn[DT_INIT])();
+		}
 #endif
 		if (dyn[0] & (1<<DT_INIT_ARRAY)) {
 			size_t n = dyn[DT_INIT_ARRAYSZ]/sizeof(size_t);
+			if (n && (ld_debug_mask & D_FILES))
+				ld_dbg(D_FILES, "calling init_array (%zu): %s", n, p->name);
 			size_t *fn = laddr(p, dyn[DT_INIT_ARRAY]);
 			while (n--) ((void (*)(void))*fn++)();
 		}
@@ -2764,6 +3041,8 @@ static void install_new_tls(void)
 
 	__tl_unlock();
 	__restore_sigs(&set);
+	if (ld_debug_mask & D_TLS)
+		ld_dbg(D_TLS, "installed DTV update: old_cnt=%zu new_cnt=%zu", old_cnt, tls_cnt);
 }
 
 /* Stage 1 of the dynamic linker is defined in dlstart.c. It calls the
@@ -2897,7 +3176,11 @@ void __dls3(size_t *sp, size_t *auxv)
 	if (!libc.secure) {
 		env_path = getenv("LD_LIBRARY_PATH");
 		env_preload = getenv("LD_PRELOAD");
+		parse_ld_debug(getenv("LD_DEBUG"), getenv("LD_DEBUG_OUTPUT"));
+	} else {
+		scrub_secure_env(envp);
 	}
+	parse_tls_surplus();
 
 	const char *trace_env = getenv("LD_TRACE_LOADED_OBJECTS");
 	if (trace_env && *trace_env) ldd_mode = 1;
@@ -3182,8 +3465,14 @@ void __dls3(size_t *sp, size_t *auxv)
 	tls_align = MAXP2(tls_align, norm_tls_align(2 * sizeof(void *)));
 	tls_align = MAXP2(tls_align, norm_tls_align(__alignof__(struct { long long __ll; long double __ld; })));
 	static_tls_offset = tls_offset;
-	static_tls_limit = static_tls_offset + STATIC_TLS_SURPLUS;
+	static_tls_limit = (static_tls_surplus <= SIZE_MAX - static_tls_offset)
+		? static_tls_offset + static_tls_surplus
+		: SIZE_MAX;
 	update_tls_size();
+	if (ld_debug_mask & D_TLS)
+		ld_dbg(D_TLS, "initial TLS: static_offset=%zu surplus=%zu (%s) limit=%zu tls_size=%zu",
+			static_tls_offset, static_tls_surplus, tls_surplus_note,
+			static_tls_limit, libc.tls_size);
 	void *initial_tls = builtin_tls;
 	if (libc.tls_size > sizeof builtin_tls || tls_align > MIN_TLS_ALIGN) {
 		initial_tls = calloc(libc.tls_size, 1);
@@ -3578,6 +3867,9 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 		req.name = v;
 		req.hash = sysv_hash(v);
 	}
+	if (ld_debug_mask & D_SYMBOLS)
+		ld_dbg(D_SYMBOLS, "dlsym lookup=%s ver=%s handle=%p",
+			s, has_ver ? v : "(none)", (void *)p);
 	if (p == dso_ns[0].head) {
 		def = find_sym_ns(LM_ID_BASE, s, 0, &req);
 	} else if (p == RTLD_DEFAULT) {
@@ -3618,7 +3910,10 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 	if (def.sym->st_shndx != SHN_UNDEF
 	    && (def.sym->st_info&0xf) == STT_GNU_IFUNC && !ldd_mode)
 		*is_ifunc = 1;
-	return laddr(def.dso, def.sym->st_value);
+	void *resolved = laddr(def.dso, def.sym->st_value);
+	if (ld_debug_mask & D_BINDINGS)
+		ld_dbg(D_BINDINGS, "dlsym bound `%s' to %s (%p)", s, def.dso->name, resolved);
+	return resolved;
 }
 
 static int do_dladdr(const void *addr_arg, Dl_info *info, void **extra_info, int flags)
