@@ -110,6 +110,30 @@ void __unregister_atfork(void *dso)
 	__restore_sigs(&set);
 }
 
+void __unregister_atfork_range(size_t start, size_t len)
+{
+	sigset_t set;
+	struct atfork_funcs *p, *next;
+
+	if (!len) return;
+
+	__block_app_sigs(&set);
+	LOCK(lock);
+	for (p = head; p; p = next) {
+		next = p->next;
+		if (((size_t)(uintptr_t)p->dso - start < len
+		     || (size_t)(uintptr_t)p->prepare - start < len
+		     || (size_t)(uintptr_t)p->parent - start < len
+		     || (size_t)(uintptr_t)p->child - start < len)
+		    && !__atomic_load_n(&p->removed, __ATOMIC_RELAXED)) {
+			__atomic_store_n(&p->removed, 1, __ATOMIC_RELEASE);
+			if (!--p->refcnt) unlink_and_free(p);
+		}
+	}
+	UNLOCK(lock);
+	__restore_sigs(&set);
+}
+
 int __register_atfork(void (*prepare)(void), void (*parent)(void), void (*child)(void), void *dso_handle)
 {
 	sigset_t set;

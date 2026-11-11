@@ -17,6 +17,7 @@ static struct fl
 	struct fl *next;
 	void (*f[COUNT])(void *);
 	void *a[COUNT];
+	void *dso[COUNT];
 } builtin, *head;
 
 static int finished_atexit;
@@ -31,6 +32,8 @@ void __funcs_on_exit()
 	for (; head; head=head->next, slot=COUNT) while(slot-->0) {
 		func = head->f[slot];
 		arg = head->a[slot];
+		if (!func) continue;
+		head->f[slot] = 0;
 		UNLOCK(lock);
 		func(arg);
 		LOCK(lock);
@@ -45,11 +48,54 @@ static void dummy_unregister(void *dso)
 {
 }
 
+static void dummy_unregister_range(size_t start, size_t len)
+{
+}
+
 weak_alias(dummy_unregister, __unregister_atfork);
+weak_alias(dummy_unregister_range, __unregister_atfork_range);
+
+static void cxa_finalize_match(void *dso, size_t start, size_t len)
+{
+	struct fl *fl;
+	int idx;
+restart:
+	LOCK(lock);
+	for (fl = head, idx = slot; fl; fl = fl->next, idx = COUNT) {
+		while (idx-- > 0) {
+			void (*func)(void *) = fl->f[idx];
+			if (!func) continue;
+			int match = dso
+				? (fl->dso[idx] == dso)
+				: (((size_t)(uintptr_t)fl->dso[idx] - start < len)
+				   || ((size_t)(uintptr_t)func - start < len));
+			if (!match) continue;
+			void *arg = fl->a[idx];
+			fl->f[idx] = 0;
+			fl->a[idx] = 0;
+			fl->dso[idx] = 0;
+			UNLOCK(lock);
+			func(arg);
+			goto restart;
+		}
+	}
+	UNLOCK(lock);
+}
 
 void __cxa_finalize(void *dso)
 {
-	if (dso) __unregister_atfork(dso);
+	if (dso) {
+		cxa_finalize_match(dso, 0, 0);
+		__unregister_atfork(dso);
+	}
+}
+
+void __cxa_finalize_range(size_t start, size_t len)
+{
+	if (len) {
+		cxa_finalize_match(0, start, len);
+		__unregister_atfork_range(start, len);
+	}
 }
 
 int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
@@ -81,6 +127,7 @@ int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
 	/* Append function to the list. */
 	head->f[slot] = func;
 	head->a[slot] = arg;
+	head->dso[slot] = dso;
 	slot++;
 
 	UNLOCK(lock);

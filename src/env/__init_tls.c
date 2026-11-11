@@ -51,8 +51,8 @@ void *__copy_tls(unsigned char *mem)
 	mem += sizeof(struct pthread);
 
 	for (i=1, p=libc.tls_head; p; i++, p=p->next) {
-		dtv[i] = (uintptr_t)(mem + p->offset) + DTP_OFFSET;
-		memcpy(mem + p->offset, p->image, p->len);
+		dtv[i] = p->size ? (uintptr_t)(mem + p->offset) + DTP_OFFSET : 0;
+		if (p->len) memcpy(mem + p->offset, p->image, p->len);
 	}
 #else
 	dtv = (uintptr_t *)mem;
@@ -62,8 +62,8 @@ void *__copy_tls(unsigned char *mem)
 	td = (pthread_t)mem;
 
 	for (i=1, p=libc.tls_head; p; i++, p=p->next) {
-		dtv[i] = (uintptr_t)(mem - p->offset) + DTP_OFFSET;
-		memcpy(mem - p->offset, p->image, p->len);
+		dtv[i] = p->size ? (uintptr_t)(mem - p->offset) + DTP_OFFSET : 0;
+		if (p->len) memcpy(mem - p->offset, p->image, p->len);
 	}
 #endif
 	dtv[0] = libc.tls_cnt;

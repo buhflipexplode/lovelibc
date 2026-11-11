@@ -1,7 +1,10 @@
 #include <dlfcn.h>
 #include "dynlink.h"
 
-int dlclose(void *p)
+static int stub_dlclose(void *p)
 {
-	return __dl_invalid_handle(p);
+	__dl_invalid_handle(p);
+	return -1;
 }
+
+weak_alias(stub_dlclose, dlclose);

@@ -23,6 +23,7 @@
 #include "pthread_impl.h"
 #include "fork_impl.h"
 #include "libc.h"
+#include "lock.h"
 #include "dynlink.h"
 #include "ifunc.h"
 
@@ -120,7 +121,13 @@ struct dso {
 	char is_interpose;
 	char in_syms;
 	char tmp_syms;
+	char unloading;
+	unsigned long unload_gen;
 	size_t flags, flags1;
+	size_t direct_opencount;
+	struct dso **sym_deps;
+	size_t nsym_deps, cap_sym_deps;
+	unsigned char *tls_runtime_buf;
 	const char *soname;
 	struct dso *deep_scope;
 	Lmid_t nsid;
@@ -197,7 +204,8 @@ static const char default_sys_path[] =
 #else
 static const char default_sys_path[] = "/lib:/usr/local/lib:/usr/lib";
 #endif
-static unsigned long long gencnt;
+static unsigned long long gencnt, gencnt_subs;
+static unsigned long cur_unload_gen;
 static int runtime;
 static int ldd_mode;
 static int env_bind_now;
@@ -423,9 +431,74 @@ static void parse_tls_surplus(void)
 	static_tls_surplus = val;
 }
 
+struct tls_slot {
+	struct tls_module mod;
+	size_t id;
+	size_t alloc_size;
+	size_t alloc_align;
+	unsigned long gen;
+	int in_use;
+	struct dso *owner;
+	struct tls_slot *next;
+};
+
+static struct tls_slot app_tls_slot;
+static struct tls_slot *tls_slots_head, *tls_slots_tail;
 static struct tls_module *tls_tail;
-static size_t tls_cnt, tls_offset, tls_align = MIN_TLS_ALIGN;
+static size_t tls_cnt, tls_offset, tls_align = MIN_TLS_ALIGN, dtv_installed_cnt;
 static size_t static_tls_offset, static_tls_limit;
+static volatile int sym_deps_lock[1];
+
+static void add_sym_dep(struct dso *user, struct dso *provider)
+{
+	if (!user || !provider || user == provider || !user->runtime_loaded
+	    || user->nsid != provider->nsid
+	    || !provider->runtime_loaded || provider->nodelete)
+		return;
+	LOCK(sym_deps_lock);
+	for (size_t i = 0; i < user->nsym_deps; i++) {
+		if (user->sym_deps[i] == provider) {
+			UNLOCK(sym_deps_lock);
+			return;
+		}
+	}
+	if (user->nsym_deps == user->cap_sym_deps) {
+		size_t ncap = user->cap_sym_deps ? user->cap_sym_deps * 2 : 4;
+		struct dso **tmp = realloc(user->sym_deps, ncap * sizeof *tmp);
+		if (!tmp) {
+			UNLOCK(sym_deps_lock);
+			return;
+		}
+		user->sym_deps = tmp;
+		user->cap_sym_deps = ncap;
+	}
+	user->sym_deps[user->nsym_deps++] = provider;
+	UNLOCK(sym_deps_lock);
+}
+
+static struct tls_slot *find_tls_slot(size_t id)
+{
+	for (struct tls_slot *s = tls_slots_head; s; s = s->next)
+		if (s->id == id) return s;
+	return 0;
+}
+
+static void release_tls_slot(size_t id, size_t min_offset)
+{
+	struct tls_slot *s = find_tls_slot(id);
+	if (!s) return;
+	s->in_use = 0;
+	s->gen++;
+	s->owner = 0;
+	s->mod.image = 0;
+	s->mod.len = 0;
+	s->mod.size = 0;
+	if (min_offset && s->mod.offset > min_offset) {
+		s->mod.offset = 0;
+		s->alloc_size = 0;
+		s->alloc_align = 0;
+	}
+}
 
 static size_t norm_tls_align(size_t a)
 {
@@ -978,6 +1051,8 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 
 		sym_val = def.sym ? (size_t)laddr(def.dso, def.sym->st_value) : 0;
 		tls_val = def.sym ? def.sym->st_value : 0;
+		if (runtime && sym_index && def.sym && def.dso && def.dso != dso)
+			add_sym_dep(dso, def.dso);
 		if ((ld_debug_mask & D_BINDINGS) && def.sym && sym_index) {
 			ld_dbg(D_BINDINGS, "binding file %s to %s: symbol `%s' (%p)",
 				dso->name, def.dso->name, name, (void *)sym_val);
@@ -2261,7 +2336,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	} else {
 		/* Search for the name to see if it's already loaded */
 		for (p = (nsid == 0 && ns->head) ? ns->head->next : ns->head; p; p = p->next) {
-			if (p->shortname && !strcmp(p->shortname, name)) {
+			if (!p->unloading && p->shortname && !strcmp(p->shortname, name)) {
 				return p;
 			}
 		}
@@ -2322,7 +2397,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 		return 0;
 	}
 	for (p = (nsid == 0 && ns->head) ? ns->head->next : ns->head; p; p = p->next) {
-		if (p->dev == st.st_dev && p->ino == st.st_ino) {
+		if (!p->unloading && p->dev == st.st_dev && p->ino == st.st_ino) {
 			/* If this library was previously loaded with a
 			 * pathname but a search found the same inode,
 			 * setup its shortname so it can be found by name. */
@@ -2367,13 +2442,6 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	 * extended DTV capable of storing an additional slot for
 	 * the newly-loaded DSO. */
 	alloc_size = sizeof *p + strlen(pathname) + 1;
-	if (runtime && temp_dso.tls.image) {
-		size_t per_th = temp_dso.tls.size + temp_dso.tls.align
-			+ sizeof(void *) * (tls_cnt+3);
-		n_th = libc.threads_minus_1 + 1;
-		if (n_th > SSIZE_MAX / per_th) alloc_size = SIZE_MAX;
-		else alloc_size += n_th * per_th;
-	}
 	p = calloc(1, alloc_size);
 	if (!p) {
 		unmap_library(&temp_dso);
@@ -2390,7 +2458,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	if (pathname != name) p->shortname = strrchr(p->name, '/')+1;
 	if (p->tls.image) {
 		size_t flags = 0;
-		p->tls_id = ++tls_cnt;
+		struct tls_slot *ts = 0;
 		if (!runtime) {
 			p->static_tls = 1;
 		} else {
@@ -2419,27 +2487,95 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 #endif
 			}
 		}
-		if (!p->static_tls || !runtime) {
-			tls_align = MAXP2(tls_align, p->tls.align);
-			if (runtime && tls_offset < static_tls_limit)
-				tls_offset = static_tls_limit;
-#ifdef TLS_ABOVE_TP
-			p->tls.offset = tls_offset + ( (p->tls.align-1) &
-				(-tls_offset + (uintptr_t)p->tls.image) );
-			tls_offset = p->tls.offset + p->tls.size;
-#else
-			tls_offset += p->tls.size + p->tls.align - 1;
-			tls_offset -= (tls_offset + (uintptr_t)p->tls.image)
-				& (p->tls.align-1);
-			p->tls.offset = tls_offset;
-#endif
+		if (runtime && !p->static_tls) {
+			n_th = libc.threads_minus_1 + 1;
+			size_t per_th = p->tls.size + p->tls.align;
+			if (per_th && (size_t)n_th > SIZE_MAX / per_th) {
+				unmap_library(p);
+				free(p);
+				return 0;
+			}
+			if (per_th) {
+				p->tls_runtime_buf = calloc((size_t)n_th, per_th);
+				if (!p->tls_runtime_buf) {
+					unmap_library(p);
+					free(p);
+					return 0;
+				}
+			}
+			for (struct tls_slot *s = tls_slots_head; s; s = s->next) {
+				if (!s->in_use && s != &app_tls_slot) {
+					ts = s;
+					break;
+				}
+			}
 		}
-		p->new_dtv = (void *)(-sizeof(size_t) &
-			(uintptr_t)(p->name+strlen(p->name)+sizeof(size_t)));
-		p->new_tls = (void *)(p->new_dtv + n_th*(tls_cnt+1));
-		if (tls_tail) tls_tail->next = &p->tls;
-		else libc.tls_head = &p->tls;
-		tls_tail = &p->tls;
+		if (ts) {
+			p->tls_id = ts->id;
+			ts->in_use = 1;
+			ts->owner = p;
+			ts->mod.image = p->tls.image;
+			ts->mod.len = p->tls.len;
+			ts->mod.size = p->tls.size;
+			ts->mod.align = p->tls.align;
+			if (p->tls.size <= ts->alloc_size && p->tls.align <= ts->alloc_align) {
+				p->tls.offset = ts->mod.offset;
+			} else {
+				tls_align = MAXP2(tls_align, p->tls.align);
+				if (tls_offset < static_tls_limit)
+					tls_offset = static_tls_limit;
+#ifdef TLS_ABOVE_TP
+				p->tls.offset = tls_offset + ((p->tls.align-1) &
+					(-tls_offset + (uintptr_t)p->tls.image));
+				tls_offset = p->tls.offset + p->tls.size;
+#else
+				tls_offset += p->tls.size + p->tls.align - 1;
+				tls_offset -= (tls_offset + (uintptr_t)p->tls.image)
+					& (p->tls.align-1);
+				p->tls.offset = tls_offset;
+#endif
+				ts->mod.offset = p->tls.offset;
+				ts->alloc_size = p->tls.size;
+				ts->alloc_align = p->tls.align;
+			}
+		} else {
+			ts = calloc(1, sizeof *ts);
+			if (!ts) {
+				free(p->tls_runtime_buf);
+				unmap_library(p);
+				free(p);
+				return 0;
+			}
+			p->tls_id = ++tls_cnt;
+			if (!p->static_tls || !runtime) {
+				tls_align = MAXP2(tls_align, p->tls.align);
+				if (runtime && tls_offset < static_tls_limit)
+					tls_offset = static_tls_limit;
+#ifdef TLS_ABOVE_TP
+				p->tls.offset = tls_offset + ((p->tls.align-1) &
+					(-tls_offset + (uintptr_t)p->tls.image));
+				tls_offset = p->tls.offset + p->tls.size;
+#else
+				tls_offset += p->tls.size + p->tls.align - 1;
+				tls_offset -= (tls_offset + (uintptr_t)p->tls.image)
+					& (p->tls.align-1);
+				p->tls.offset = tls_offset;
+#endif
+			}
+			ts->mod = p->tls;
+			ts->mod.next = 0;
+			ts->id = p->tls_id;
+			ts->alloc_size = p->tls.size;
+			ts->alloc_align = p->tls.align;
+			ts->in_use = 1;
+			ts->owner = p;
+			if (tls_slots_tail) tls_slots_tail->next = ts;
+			else tls_slots_head = ts;
+			tls_slots_tail = ts;
+			if (tls_tail) tls_tail->next = &ts->mod;
+			else libc.tls_head = &ts->mod;
+			tls_tail = &ts->mod;
+		}
 		if (ld_debug_mask & D_TLS)
 			ld_dbg(D_TLS, "TLS module %s: modid=%zu static=%d size=%zu align=%zu offset=%zu static_used=%zu/%zu",
 				p->name, p->tls_id, (int)p->static_tls, p->tls.size,
@@ -2982,61 +3118,50 @@ static void update_tls_size()
 	tls_align);
 }
 
-static void install_new_tls(void)
+static void install_new_tls(uintptr_t *newdtv_slab)
 {
 	sigset_t set;
 	pthread_t self = __pthread_self(), td;
-	struct dso *dtv_provider = container_of(tls_tail, struct dso, tls);
-	uintptr_t (*newdtv)[tls_cnt+1] = (void *)dtv_provider->new_dtv;
-	struct dso *p;
-	size_t i, j;
-	size_t old_cnt = self->dtv[0];
-	size_t rem = tls_cnt - old_cnt;
+	size_t i, old_cnt = dtv_installed_cnt;
 
 	__block_app_sigs(&set);
 	__tl_lock();
-	/* Copy existing dtv contents from all existing threads. */
-	for (i=0, td=self; !i || td!=self; i++, td=td->next) {
-		memcpy(newdtv+i, td->dtv,
-			(old_cnt+1)*sizeof(uintptr_t));
-		newdtv[i][0] = tls_cnt;
-	}
-	/* Install new dtls into the enlarged, uninstalled dtv copies. */
-	for (int n = 0; n < DL_NS_MAX && rem; n++) {
-		for (p = dso_ns[n].head; p && rem; p = p->next) {
-			if (p->tls_id <= old_cnt) continue;
-			if (p->static_tls) {
-				for (j=0, td=self; !j || td!=self; j++, td=td->next) {
-					unsigned char *slot = static_tls_slot(td, p);
-					init_tls_slot(slot, &p->tls);
-					newdtv[j][p->tls_id] = (uintptr_t)slot + DTP_OFFSET;
-				}
-			} else {
-				unsigned char *mem = p->new_tls;
-				for (j=0; j<i; j++) {
-					unsigned char *new = mem;
-					new += ((uintptr_t)p->tls.image - (uintptr_t)mem)
-						& (p->tls.align-1);
-					init_tls_slot(new, &p->tls);
-					newdtv[j][p->tls_id] =
-						(uintptr_t)new + DTP_OFFSET;
-					mem += p->tls.size + p->tls.align;
-				}
+	for (i = 0, td = self; !i || td != self; i++, td = td->next) {
+		size_t cur_cnt = td->dtv ? (size_t)td->dtv[0] : 0;
+		uintptr_t *dtv = td->dtv;
+		if (newdtv_slab && cur_cnt < tls_cnt) {
+			dtv = newdtv_slab + i * (tls_cnt + 1);
+			if (td->dtv)
+				memcpy(dtv, td->dtv, (cur_cnt + 1) * sizeof(uintptr_t));
+			dtv[0] = tls_cnt;
+		}
+		for (struct tls_slot *s = tls_slots_head; s; s = s->next) {
+			if (!s->in_use || !s->owner || !dtv || dtv[s->id]) continue;
+			struct dso *owner = s->owner;
+			if (owner->static_tls) {
+				unsigned char *slot = static_tls_slot(td, owner);
+				init_tls_slot(slot, &owner->tls);
+				dtv[s->id] = (uintptr_t)slot + DTP_OFFSET;
+			} else if (owner->tls_runtime_buf) {
+				size_t stride = owner->tls.size + owner->tls.align;
+				unsigned char *mem = owner->tls_runtime_buf + i * stride;
+				unsigned char *aligned = mem + (((uintptr_t)owner->tls.image - (uintptr_t)mem) & (owner->tls.align - 1));
+				init_tls_slot(aligned, &owner->tls);
+				dtv[s->id] = (uintptr_t)aligned + DTP_OFFSET;
 			}
-			rem--;
 		}
 	}
 
-	/* Broadcast barrier to ensure contents of new dtv is visible
-	 * if the new dtv pointer is. The __membarrier function has a
-	 * fallback emulation using signals for kernels that lack the
-	 * feature at the syscall level. */
-
+	/* Broadcast barrier to ensure initialized TLS contents and DTV slots
+	 * are visible before publishing enlarged DTV pointers. */
 	__membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0);
 
-	/* Install new dtv for each thread. */
-	for (j=0, td=self; !j || td!=self; j++, td=td->next) {
-		td->dtv = newdtv[j];
+	if (newdtv_slab) {
+		for (i = 0, td = self; !i || td != self; i++, td = td->next) {
+			if (!td->dtv || (size_t)td->dtv[0] < tls_cnt)
+				td->dtv = newdtv_slab + i * (tls_cnt + 1);
+		}
+		dtv_installed_cnt = tls_cnt;
 	}
 
 	__tl_unlock();
@@ -3331,7 +3456,6 @@ void __dls3(size_t *sp, size_t *auxv)
 		}
 	}
 	if (app.tls.size) {
-		libc.tls_head = tls_tail = &app.tls;
 		app.tls_id = tls_cnt = 1;
 		app.static_tls = 1;
 #ifdef TLS_ABOVE_TP
@@ -3344,6 +3468,15 @@ void __dls3(size_t *sp, size_t *auxv)
 			+ ( -((uintptr_t)app.tls.image + app.tls.size)
 			& (app.tls.align-1) );
 #endif
+		app_tls_slot.mod = app.tls;
+		app_tls_slot.mod.next = 0;
+		app_tls_slot.id = 1;
+		app_tls_slot.alloc_size = app.tls.size;
+		app_tls_slot.alloc_align = app.tls.align;
+		app_tls_slot.in_use = 1;
+		app_tls_slot.owner = &app;
+		libc.tls_head = tls_tail = &app_tls_slot.mod;
+		tls_slots_head = tls_slots_tail = &app_tls_slot;
 		tls_align = MAXP2(tls_align, app.tls.align);
 	}
 #ifdef TLS_ABOVE_TP
@@ -3401,8 +3534,7 @@ void __dls3(size_t *sp, size_t *auxv)
  	load_deps(&app);
 	for (struct dso *p=dso_ns[0].head; p; p=p->next) {
 		p->in_syms = 1;
-		if (p->flags1 & DF_1_NODELETE)
-			p->nodelete = 1;
+		p->nodelete = 1;
 	}
 	rebuild_syms(&dso_ns[0]);
 
@@ -3469,6 +3601,7 @@ void __dls3(size_t *sp, size_t *auxv)
 		? static_tls_offset + static_tls_surplus
 		: SIZE_MAX;
 	update_tls_size();
+	dtv_installed_cnt = tls_cnt;
 	if (ld_debug_mask & D_TLS)
 		ld_dbg(D_TLS, "initial TLS: static_offset=%zu surplus=%zu (%s) limit=%zu tls_size=%zu",
 			static_tls_offset, static_tls_surplus, tls_surplus_note,
@@ -3650,11 +3783,15 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 		rebuild_syms(ns);
 		for (p=first_new; p; p=next) {
 			next = p->next;
+			if (p->tls_id > 0 && p->tls_id <= orig_tls_cnt)
+				release_tls_slot(p->tls_id, orig_tls_offset);
 			while (p->td_index) {
 				void *tmp = p->td_index->next;
 				free(p->td_index);
 				p->td_index = tmp;
 			}
+			free(p->tls_runtime_buf);
+			free(p->sym_deps);
 			free(p->funcdescs);
 			if (p->rpath != p->rpath_orig)
 				free(p->rpath);
@@ -3666,9 +3803,24 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 		}
 		free(ctor_queue);
 		ctor_queue = 0;
-		if (!orig_tls_tail) libc.tls_head = 0;
-		tls_tail = orig_tls_tail;
-		if (tls_tail) tls_tail->next = 0;
+		if (!orig_tls_tail) {
+			for (struct tls_slot *s = tls_slots_head, *sn; s; s = sn) {
+				sn = s->next;
+				if (s != &app_tls_slot) free(s);
+			}
+			tls_slots_head = tls_slots_tail = 0;
+			libc.tls_head = tls_tail = 0;
+		} else {
+			struct tls_slot *last = container_of(orig_tls_tail, struct tls_slot, mod);
+			for (struct tls_slot *s = last->next, *sn; s; s = sn) {
+				sn = s->next;
+				if (s != &app_tls_slot) free(s);
+			}
+			last->next = 0;
+			tls_slots_tail = last;
+			tls_tail = orig_tls_tail;
+			tls_tail->next = 0;
+		}
 		tls_cnt = orig_tls_cnt;
 		tls_offset = orig_tls_offset;
 		tls_align = orig_tls_align;
@@ -3749,13 +3901,32 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 	 * relocations resolved to symbol definitions that get removed. */
 	redo_lazy_relocs();
 
+	int need_tls_install = 0;
+	for (struct dso *q = first_new; q; q = q->next) {
+		if (q->tls_id > 0) {
+			need_tls_install = 1;
+			break;
+		}
+	}
 	update_tls_size();
-	if (tls_cnt != orig_tls_cnt)
-		install_new_tls();
-	if ((mode & RTLD_NODELETE) || (p->flags1 & DF_1_NODELETE))
+	if (need_tls_install) {
+		uintptr_t *newdtv_slab = 0;
+		if (tls_cnt > dtv_installed_cnt) {
+			size_t nth = (size_t)libc.threads_minus_1 + 1;
+			newdtv_slab = calloc(nth * (tls_cnt + 1), sizeof(uintptr_t));
+			if (!newdtv_slab) {
+				error("Out of memory allocating DTV");
+				longjmp(*rtld_fail, 1);
+			}
+		}
+		install_new_tls(newdtv_slab);
+	}
+	p->direct_opencount++;
+	if ((mode & RTLD_NODELETE) || (p->flags1 & DF_1_NODELETE)
+	    || (p->tls.image && p->static_tls))
 		p->nodelete = 1;
 	for (struct dso *q = first_new; q; q = q->next) {
-		if (q->flags1 & DF_1_NODELETE)
+		if ((q->flags1 & DF_1_NODELETE) || (q->tls.image && q->static_tls))
 			q->nodelete = 1;
 	}
 	if (ns->head) ns->active = 1;
@@ -3802,9 +3973,279 @@ void *dlmopen(Lmid_t nsid, const char *file, int mode)
 	return dlopen_ns(nsid, file, mode, 0, 0);
 }
 
+static void dlclose_dfs_order(struct dso *q, struct dso **out, size_t *out_cnt)
+{
+	if (!q || q->mark || !q->unloading) return;
+	q->mark = 1;
+	if (q->deps) {
+		for (size_t i = 0; i < q->ndeps_direct; i++)
+			dlclose_dfs_order(q->deps[i], out, out_cnt);
+	}
+	for (size_t i = 0; i < q->nsym_deps; i++)
+		dlclose_dfs_order(q->sym_deps[i], out, out_cnt);
+	out[(*out_cnt)++] = q;
+}
+
+static void dlclose_fini_dso(struct dso *p)
+{
+	size_t dyn[DYN_CNT];
+	decode_vec(p->dynv, dyn, DYN_CNT);
+	if (dyn[0] & (1<<DT_FINI_ARRAY)) {
+		size_t n = dyn[DT_FINI_ARRAYSZ]/sizeof(size_t);
+		size_t *fn = (size_t *)laddr(p, dyn[DT_FINI_ARRAY])+n;
+		if (n && (ld_debug_mask & D_FILES))
+			ld_dbg(D_FILES, "calling fini_array (%zu): %s", n, p->name);
+		while (n--) ((void (*)(void))*--fn)();
+	}
+#ifndef NO_LEGACY_INITFINI
+	if ((dyn[0] & (1<<DT_FINI)) && dyn[DT_FINI]) {
+		if (ld_debug_mask & D_FILES)
+			ld_dbg(D_FILES, "calling fini: %s", p->name);
+		fpaddr(p, dyn[DT_FINI])();
+	}
+#endif
+	if (p->map && p->map_len)
+		__cxa_finalize_range((uintptr_t)p->map, p->map_len);
+}
+
+int dlclose(void *h)
+{
+	int cs;
+	struct dso *target, *q;
+	struct dso_ns *ns;
+	size_t total = 0, nunload = 0, i;
+	struct dso **work = 0, **batch = 0;
+	unsigned long my_gen = 0;
+
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
+	pthread_rwlock_wrlock(&lock);
+	__inhibit_ptc();
+
+	if (__dl_invalid_handle(h)) {
+		__release_ptc();
+		pthread_rwlock_unlock(&lock);
+		pthread_setcancelstate(cs, 0);
+		return -1;
+	}
+	target = h;
+	if (target->unloading && target->direct_opencount == 0 && !target->nodelete) {
+		error("Library handle %p is already being unloaded", h);
+		__release_ptc();
+		pthread_rwlock_unlock(&lock);
+		pthread_setcancelstate(cs, 0);
+		return -1;
+	}
+	if (target->direct_opencount > 0)
+		target->direct_opencount--;
+	if (target->direct_opencount > 0 || target->nodelete || target->unloading || !target->runtime_loaded)
+		goto out_ok;
+
+	ns = &dso_ns[target->nsid];
+	for (q = ns->head; q; q = q->next) {
+		q->mark = 0;
+		total++;
+	}
+	if (!total) goto out_ok;
+
+	work = calloc(total, sizeof *work);
+	if (!work) goto out_ok;
+	size_t qhead = 0, qtail = 0;
+	for (q = ns->head; q; q = q->next) {
+		int rooted = !q->runtime_loaded || q->nodelete || q->direct_opencount > 0
+			|| (!q->unloading && q->map && q->map_len
+			    && __has_tls_dtors_in_range((uintptr_t)q->map, q->map_len));
+		if (rooted) {
+			q->mark = 1;
+			work[qtail++] = q;
+		}
+	}
+	while (qhead < qtail) {
+		struct dso *cur = work[qhead++];
+		if (cur->deps) {
+			for (i = 0; i < cur->ndeps_direct; i++) {
+				struct dso *dep = cur->deps[i];
+				if (dep && dep->nsid == target->nsid && !dep->mark) {
+					dep->mark = 1;
+					work[qtail++] = dep;
+				}
+			}
+		}
+		for (i = 0; i < cur->nsym_deps; i++) {
+			struct dso *sdep = cur->sym_deps[i];
+			if (sdep && sdep->nsid == target->nsid && !sdep->mark) {
+				sdep->mark = 1;
+				work[qtail++] = sdep;
+			}
+		}
+	}
+	for (q = ns->head; q; q = q->next) {
+		if (!q->mark && !q->unloading && q->runtime_loaded && !q->nodelete)
+			nunload++;
+	}
+	if (!nunload) {
+		for (q = ns->head; q; q = q->next) q->mark = 0;
+		free(work);
+		goto out_ok;
+	}
+
+	my_gen = ++cur_unload_gen;
+	batch = calloc(nunload, sizeof *batch);
+	if (!batch) {
+		for (q = ns->head; q; q = q->next) q->mark = 0;
+		free(work);
+		goto out_ok;
+	}
+	for (q = ns->head; q; q = q->next) {
+		if (!q->mark && !q->unloading && q->runtime_loaded && !q->nodelete) {
+			q->unloading = 1;
+			q->unload_gen = my_gen;
+		}
+		q->mark = 0;
+	}
+	size_t post_cnt = 0;
+	for (q = ns->head; q; q = q->next) {
+		if (q->unloading && q->unload_gen == my_gen && q != target)
+			dlclose_dfs_order(q, work, &post_cnt);
+	}
+	if (target->unloading && target->unload_gen == my_gen)
+		dlclose_dfs_order(target, work, &post_cnt);
+	for (i = 0; i < post_cnt; i++) {
+		batch[i] = work[post_cnt - 1 - i];
+		batch[i]->mark = 0;
+	}
+	free(work);
+	/* Stable partition: normal objects destruct before DF_1_INITFIRST objects. */
+	size_t ins = 0;
+	for (i = 0; i < post_cnt; i++) {
+		if (!(batch[i]->flags1 & DF_1_INITFIRST)) {
+			if (i != ins) {
+				struct dso *tmp = batch[i];
+				memmove(batch + ins + 1, batch + ins, (i - ins) * sizeof *batch);
+				batch[ins] = tmp;
+			}
+			ins++;
+		}
+	}
+	pthread_mutex_lock(&init_fini_lock);
+	for (i = 0; i < post_cnt; i++) {
+		int do_fini = batch[i]->constructed;
+		batch[i]->constructed = 0;
+		if (!do_fini) continue;
+		while (batch[i]->ctor_visitor && batch[i]->ctor_visitor != __pthread_self())
+			pthread_cond_wait(&ctor_cond, &init_fini_lock);
+		batch[i]->ctor_visitor = __pthread_self();
+		pthread_mutex_unlock(&init_fini_lock);
+		__release_ptc();
+		pthread_rwlock_unlock(&lock);
+		dlclose_fini_dso(batch[i]);
+		pthread_rwlock_wrlock(&lock);
+		__inhibit_ptc();
+		pthread_mutex_lock(&init_fini_lock);
+		batch[i]->ctor_visitor = 0;
+		pthread_cond_broadcast(&ctor_cond);
+	}
+	struct dso **fp = &fini_head;
+	while (*fp) {
+		if ((*fp)->unload_gen == my_gen) *fp = (*fp)->fini_next;
+		else fp = &(*fp)->fini_next;
+	}
+	pthread_mutex_unlock(&init_fini_lock);
+
+	debug.state = RT_DELETE;
+	_dl_debug_state();
+
+	struct dso **lp = &lazy_head;
+	while (*lp) {
+		if ((*lp)->unload_gen == my_gen) *lp = (*lp)->lazy_next;
+		else lp = &(*lp)->lazy_next;
+	}
+	ns = &dso_ns[target->nsid];
+	for (q = ns->head; q; q = q->next) {
+		if (q->unload_gen == my_gen)
+			q->in_syms = 0;
+	}
+	for (q = ns->head; q;) {
+		struct dso *qn = q->next;
+		if (q->unload_gen == my_gen) {
+			if (q->prev) q->prev->next = q->next;
+			else ns->head = q->next;
+			if (q->next) q->next->prev = q->prev;
+			else ns->tail = q->prev;
+		}
+		q = qn;
+	}
+	if (!ns->head) ns->active = 0;
+	rebuild_syms(ns);
+
+	int has_tls = 0;
+	for (i = 0; i < post_cnt; i++) {
+		if (batch[i]->tls_id > 0 && !batch[i]->static_tls) {
+			has_tls = 1;
+			break;
+		}
+	}
+	if (has_tls) {
+		sigset_t set;
+		pthread_t self = __pthread_self(), td;
+		__block_app_sigs(&set);
+		__tl_lock();
+		for (i = 0; i < post_cnt; i++) {
+			size_t tid = batch[i]->tls_id;
+			if (!tid || batch[i]->static_tls) continue;
+			size_t j = 0;
+			for (td = self; !j || td != self; j++, td = td->next) {
+				if (td->dtv && (size_t)td->dtv[0] >= tid)
+					td->dtv[tid] = 0;
+			}
+			release_tls_slot(tid, 0);
+		}
+		__tl_unlock();
+		__restore_sigs(&set);
+		for (i = 0; i < post_cnt; i++) {
+			if (batch[i]->tls_id > 0 && !batch[i]->static_tls && (ld_debug_mask & D_TLS))
+				ld_dbg(D_TLS, "reclaimed TLS module %s: modid=%zu", batch[i]->name, batch[i]->tls_id);
+			free(batch[i]->tls_runtime_buf);
+		}
+	}
+
+	for (i = 0; i < post_cnt; i++) {
+		q = batch[i];
+		if (ld_debug_mask & D_FILES)
+			ld_dbg(D_FILES, "closing file=%s", q->name);
+		while (q->td_index) {
+			void *tmp = q->td_index->next;
+			free(q->td_index);
+			q->td_index = tmp;
+		}
+		free(q->sym_deps);
+		free(q->funcdescs);
+		if (q->rpath != q->rpath_orig)
+			free(q->rpath);
+		free(q->origin);
+		free(q->verinfo);
+		free(q->deps);
+		unmap_library(q);
+		free(q);
+	}
+	free(batch);
+	gencnt_subs++;
+	debug.state = RT_CONSISTENT;
+	_dl_debug_state();
+
+out_ok:
+	__release_ptc();
+	pthread_rwlock_unlock(&lock);
+	pthread_setcancelstate(cs, 0);
+	return 0;
+}
+
 hidden int __dl_invalid_handle(void *h)
 {
 	struct dso *p;
+	if (!h) {
+		error("Invalid library handle %p", h);
+		return 1;
+	}
 	for (int n = 0; n < DL_NS_MAX; n++)
 		for (p=dso_ns[n].head; p; p=p->next)
 			if (h==p) return 0;
@@ -3903,8 +4344,13 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 			error("Symbol not found: %s", s);
 		return 0;
 	}
-	if ((def.sym->st_info&0xf) == STT_TLS)
+	if ((def.sym->st_info&0xf) == STT_TLS) {
+		if (runtime && ra && (p == RTLD_DEFAULT || p == RTLD_NEXT) && def.dso && def.dso->runtime_loaded)
+			add_sym_dep(addr2dso((size_t)ra), def.dso);
 		return __tls_get_addr((tls_mod_off_t []){def.dso->tls_id, def.sym->st_value-DTP_OFFSET});
+	}
+	if (runtime && ra && (p == RTLD_DEFAULT || p == RTLD_NEXT) && def.dso && def.dso->runtime_loaded)
+		add_sym_dep(addr2dso((size_t)ra), def.dso);
 	if (DL_FDPIC && (def.sym->st_info&0xf) == STT_FUNC)
 		return def.dso->funcdescs + (def.sym - def.dso->syms);
 	if (def.sym->st_shndx != SHN_UNDEF
@@ -4270,7 +4716,7 @@ int dl_iterate_phdr(int(*callback)(struct dl_phdr_info *info, size_t size, void 
 		info.dlpi_phdr      = current->phdr;
 		info.dlpi_phnum     = current->phnum;
 		info.dlpi_adds      = gencnt;
-		info.dlpi_subs      = 0;
+		info.dlpi_subs      = gencnt_subs;
 		info.dlpi_tls_modid = current->tls_id;
 		info.dlpi_tls_data = !current->tls_id ? 0 :
 			__tls_get_addr((tls_mod_off_t[]){current->tls_id,0});

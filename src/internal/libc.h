@@ -47,6 +47,9 @@ hidden void __funcs_on_quick_exit(void);
 hidden void __libc_exit_fini(void);
 hidden void __fork_handler(int, void *[2]);
 hidden void __unregister_atfork(void *);
+hidden void __unregister_atfork_range(size_t, size_t);
+hidden void __cxa_finalize_range(size_t, size_t);
+hidden int __has_tls_dtors_in_range(size_t, size_t);
 
 extern hidden size_t __hwcap;
 extern hidden size_t __hwcap2, __hwcap3, __hwcap4;
