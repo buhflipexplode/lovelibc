@@ -40,7 +40,10 @@ int dlinfo(void *, int, void *);
 #define __NEED_size_t
 #include <bits/alltypes.h>
 
+#ifndef __DEFINED_Lmid_t
 typedef long int Lmid_t;
+#define __DEFINED_Lmid_t
+#endif
 #define LM_ID_BASE 0
 #define LM_ID_NEWLM (-1)
 

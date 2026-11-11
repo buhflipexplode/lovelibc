@@ -5,9 +5,13 @@
 extern "C" {
 #endif
 
+#include <features.h>
 #include <elf.h>
 #define __NEED_size_t
 #define __NEED_uint32_t
+#ifdef _GNU_SOURCE
+#define __NEED_uintptr_t
+#endif
 #include <bits/alltypes.h>
 
 #if UINTPTR_MAX > 0xffffffff
@@ -45,6 +49,46 @@ struct r_debug {
 };
 
 int dl_iterate_phdr(int (*)(struct dl_phdr_info *, size_t, void *), void *);
+
+#ifdef _GNU_SOURCE
+#ifndef __DEFINED_Lmid_t
+typedef long int Lmid_t;
+#define __DEFINED_Lmid_t
+#endif
+
+#ifndef LAV_CURRENT
+#define LAV_CURRENT 2
+#endif
+
+#define LA_ACT_CONSISTENT 0
+#define LA_ACT_ADD        1
+#define LA_ACT_DELETE     2
+
+#define LA_SER_ORIG       0x01
+#define LA_SER_LIBPATH    0x02
+#define LA_SER_RUNPATH    0x04
+#define LA_SER_CONFIG     0x08
+#define LA_SER_DEFAULT    0x40
+#define LA_SER_SECURE     0x80
+
+#define LA_FLG_BINDTO     0x01
+#define LA_FLG_BINDFROM   0x02
+
+#define LA_SYMB_NOPLTENTER 0x01
+#define LA_SYMB_NOPLTEXIT  0x02
+#define LA_SYMB_STRUCTCALL 0x04
+#define LA_SYMB_DLSYM      0x08
+#define LA_SYMB_ALTVALUE   0x10
+
+unsigned int la_version(unsigned int);
+void la_activity(uintptr_t *, unsigned int);
+char *la_objsearch(const char *, uintptr_t *, unsigned int);
+unsigned int la_objopen(struct link_map *, Lmid_t, uintptr_t *);
+void la_preinit(uintptr_t *);
+uintptr_t la_symbind32(Elf32_Sym *, unsigned int, uintptr_t *, uintptr_t *, unsigned int *, const char *);
+uintptr_t la_symbind64(Elf64_Sym *, unsigned int, uintptr_t *, uintptr_t *, unsigned int *, const char *);
+unsigned int la_objclose(uintptr_t *);
+#endif
 
 #ifdef __cplusplus
 }

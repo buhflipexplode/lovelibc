@@ -75,6 +75,10 @@ struct verinfo {
 	uint16_t is_def;
 };
 
+#define DL_NS_MAX 16
+#define AUDIT_NS_MAX 16
+#define TOTAL_NS_MAX (DL_NS_MAX + AUDIT_NS_MAX)
+
 struct dso {
 #if DL_FDPIC
 	struct fdpic_loadmap *loadmap;
@@ -129,6 +133,7 @@ struct dso {
 	size_t nsym_deps, cap_sym_deps;
 	unsigned char *tls_runtime_buf;
 	const char *soname;
+	const char *dt_audit, *dt_depaudit;
 	struct dso *deep_scope;
 	Lmid_t nsid;
 	struct dso **deps, *needed_by;
@@ -144,6 +149,9 @@ struct dso {
 	struct td_index *td_index;
 	struct dso *fini_next;
 	char *shortname;
+	uintptr_t audit_cookie[AUDIT_NS_MAX];
+	uint32_t audit_flags[AUDIT_NS_MAX];
+	uint32_t audit_opened_mask;
 #if DL_FDPIC
 	unsigned char *base;
 #else
@@ -174,7 +182,6 @@ static struct builtin_tls {
 #define ADDEND_LIMIT 4096
 static size_t *saved_addends, *apply_addends_to;
 
-#define DL_NS_MAX 16
 struct dso_ns {
 	int active;
 	int reserved;
@@ -184,8 +191,28 @@ struct dso_ns {
 	struct dso *syms_tail;
 };
 
+struct audit_mod {
+	int active;
+	Lmid_t nsid;
+	struct dso *dso;
+	unsigned int version;
+	uintptr_t ns_cookie[DL_NS_MAX];
+	unsigned int (*la_version)(unsigned int);
+	void (*la_activity)(uintptr_t *, unsigned int);
+	char *(*la_objsearch)(const char *, uintptr_t *, unsigned int);
+	unsigned int (*la_objopen)(struct link_map *, Lmid_t, uintptr_t *);
+	void (*la_preinit)(uintptr_t *);
+	uintptr_t (*la_symbind32)(Elf32_Sym *, unsigned int, uintptr_t *, uintptr_t *, unsigned int *, const char *);
+	uintptr_t (*la_symbind64)(Elf64_Sym *, unsigned int, uintptr_t *, uintptr_t *, unsigned int *, const char *);
+	unsigned int (*la_objclose)(uintptr_t *);
+};
+
 static struct dso ldso;
-static struct dso_ns dso_ns[DL_NS_MAX];
+static struct dso_ns dso_ns[TOTAL_NS_MAX];
+static struct audit_mod auditors[AUDIT_NS_MAX];
+static size_t nauditors;
+static volatile pthread_t audit_wrlock_owner;
+static int initial_tls_ready;
 static struct dso *app_dso, *fini_head, *lazy_head;
 static char *env_path, *sys_path;
 static int sys_path_custom;
@@ -208,6 +235,17 @@ static unsigned long long gencnt, gencnt_subs;
 static unsigned long cur_unload_gen;
 static int runtime;
 static int ldd_mode;
+
+static int dynlink_rdlock(void);
+static void dynlink_unlock(int);
+static size_t audit_symbind(struct dso *, struct dso *, Sym *, size_t, const char *, unsigned int);
+static const char *audit_objsearch(struct dso *, const char *, unsigned int, char *, size_t);
+static void audit_activity(Lmid_t, unsigned int);
+static void audit_objopen_dso(struct dso *);
+static void audit_objclose_dso(struct dso *);
+static void audit_load_dso_auditors(struct dso *);
+static void audit_preinit(void);
+static void load_audit_list(const char *, struct dso *, int);
 static int env_bind_now;
 static int ldso_fail;
 static int noload;
@@ -215,6 +253,19 @@ static int shutting_down;
 static jmp_buf *rtld_fail;
 static pthread_rwlock_t lock;
 static struct debug debug;
+
+static int dynlink_rdlock(void)
+{
+	if (audit_wrlock_owner && audit_wrlock_owner == __pthread_self())
+		return 0;
+	pthread_rwlock_rdlock(&lock);
+	return 1;
+}
+
+static void dynlink_unlock(int locked)
+{
+	if (locked) pthread_rwlock_unlock(&lock);
+}
 #define STATIC_TLS_SURPLUS 1664
 #define STATIC_TLS_SURPLUS_MAX (16U * 1024U * 1024U)
 #define KNOWN_DF1_MASK (DF_1_NOW|DF_1_GLOBAL|DF_1_GROUP|DF_1_NODELETE|DF_1_LOADFLTR|DF_1_INITFIRST|DF_1_NOOPEN|DF_1_ORIGIN|DF_1_DIRECT|DF_1_INTERPOSE|DF_1_NODEFLIB|DF_1_PIE)
@@ -293,7 +344,8 @@ static void scrub_secure_env(char **envp)
 	if (!envp) return;
 	for (r = 0; envp[r]; r++) {
 		const char *e = envp[r];
-		if (!strncmp(e, "LD_DEBUG=", 9) || !strncmp(e, "LD_DEBUG_OUTPUT=", 16))
+		if (!strncmp(e, "LD_DEBUG=", 9) || !strncmp(e, "LD_DEBUG_OUTPUT=", 16)
+		    || !strncmp(e, "LD_AUDIT=", 9))
 			continue;
 		envp[w++] = envp[r];
 	}
@@ -892,6 +944,57 @@ nomatch:
 	return (struct symdef){ 0 };
 }
 
+static size_t audit_symbind(struct dso *ref, struct dso *def_dso, Sym *def_sym,
+	size_t sym_val, const char *name, unsigned int initial_flags)
+{
+	if (!nauditors || !def_dso || !def_sym) return sym_val;
+	if ((ref && ref->nsid >= DL_NS_MAX) || def_dso->nsid >= DL_NS_MAX)
+		return sym_val;
+	pthread_t self = __pthread_self();
+	if (self->audit_depth) return sym_val;
+
+	int is_dlsym = (initial_flags & LA_SYMB_DLSYM) != 0;
+	Sym sym_copy = *def_sym;
+	sym_copy.st_value = sym_val;
+	unsigned int ndx = (unsigned int)(def_sym - def_dso->syms);
+	unsigned int flags = initial_flags;
+	uintptr_t dummy_ref_cook = 0;
+
+	for (size_t i = 0; i < nauditors; i++) {
+		if (!auditors[i].active) continue;
+#if UINTPTR_MAX > 0xffffffff
+		if (!auditors[i].la_symbind64) continue;
+#else
+		if (!auditors[i].la_symbind32) continue;
+#endif
+		unsigned int ref_flg = ref ? ref->audit_flags[i] : 0;
+		unsigned int def_flg = def_dso->audit_flags[i];
+		if (is_dlsym) {
+			if (!(ref_flg & LA_FLG_BINDFROM) && !(def_flg & LA_FLG_BINDTO))
+				continue;
+		} else {
+			if (!ref || !(ref_flg & LA_FLG_BINDFROM) || !(def_flg & LA_FLG_BINDTO))
+				continue;
+		}
+		uintptr_t *refcook = ref ? &ref->audit_cookie[i] : &dummy_ref_cook;
+		uintptr_t *defcook = &def_dso->audit_cookie[i];
+		self->audit_depth++;
+#if UINTPTR_MAX > 0xffffffff
+		uintptr_t ret = auditors[i].la_symbind64(
+			(Elf64_Sym *)&sym_copy, ndx, refcook, defcook, &flags, name);
+#else
+		uintptr_t ret = auditors[i].la_symbind32(
+			(Elf32_Sym *)&sym_copy, ndx, refcook, defcook, &flags, name);
+#endif
+		self->audit_depth--;
+		if (ret != sym_copy.st_value) {
+			flags |= LA_SYMB_ALTVALUE;
+			sym_copy.st_value = ret;
+		}
+	}
+	return (size_t)sym_copy.st_value;
+}
+
 static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stride, int pass, int *has_ifunc)
 {
 	unsigned char *base = dso->base;
@@ -1045,6 +1148,8 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 			if (ld_debug_mask & D_RELOC)
 				ld_dbg(D_RELOC, "IFUNC resolve %s in %s -> %p", name, dso->name, impl);
 			sym_val = (size_t)impl;
+			if (sym_index && def.sym && def.dso)
+				sym_val = audit_symbind(dso, def.dso, def.sym, sym_val, name, 0);
 			tls_val = 0;
 			goto apply_reloc;
 		}
@@ -1053,6 +1158,11 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 		tls_val = def.sym ? def.sym->st_value : 0;
 		if (runtime && sym_index && def.sym && def.dso && def.dso != dso)
 			add_sym_dep(dso, def.dso);
+		if (sym_index && def.sym && def.dso
+		    && type != REL_DTPMOD && type != REL_DTPOFF
+		    && type != REL_TPOFF && type != REL_TPOFF_NEG
+		    && type != REL_TLSDESC)
+			sym_val = audit_symbind(dso, def.dso, def.sym, sym_val, name, 0);
 		if ((ld_debug_mask & D_BINDINGS) && def.sym && sym_index) {
 			ld_dbg(D_BINDINGS, "binding file %s to %s: symbol `%s' (%p)",
 				dso->name, def.dso->name, name, (void *)sym_val);
@@ -1668,6 +1778,11 @@ static void decode_dyn(struct dso *p)
 	search_vec(p->dynv, &p->flags1, DT_FLAGS_1);
 	if (p->flags1 & DF_1_INTERPOSE)
 		p->is_interpose = 1;
+	size_t aud_val = 0;
+	if (search_vec(p->dynv, &aud_val, DT_AUDIT))
+		p->dt_audit = ver_str(p, aud_val);
+	if (search_vec(p->dynv, &aud_val, DT_DEPAUDIT))
+		p->dt_depaudit = ver_str(p, aud_val);
 	if (search_vec(p->dynv, dyn, DT_GNU_HASH))
 		p->ghashtab = laddr(p, *dyn);
 	if (search_vec(p->dynv, dyn, DT_VERSYM))
@@ -2277,6 +2392,57 @@ static int cache_open(const char *name, char *buf, size_t buf_size)
 	return -1;
 }
 
+static int audit_tier_path_open(struct dso *needed_by, Lmid_t nsid,
+	const char *name, unsigned int ser_flag, const char *search_path,
+	char *buf, size_t buf_sz)
+{
+	if (nauditors > 0 && nsid < DL_NS_MAX && !__pthread_self()->audit_depth) {
+		char aud_buf[PATH_MAX];
+		unsigned sec = libc.secure ? LA_SER_SECURE : 0;
+		const char *cand = audit_objsearch(needed_by, name, ser_flag | sec, aud_buf, sizeof aud_buf);
+		if (!cand) return -1;
+		if (strchr(cand, '/')) {
+			int fd = open(cand, O_RDONLY|O_CLOEXEC);
+			if (fd >= 0) {
+				size_t len = strlen(cand);
+				if (len >= buf_sz) {
+					close(fd);
+					return -1;
+				}
+				memcpy(buf, cand, len + 1);
+			}
+			return fd;
+		}
+		return path_open(cand, search_path, buf, buf_sz);
+	}
+	return path_open(name, search_path, buf, buf_sz);
+}
+
+static int audit_tier_cache_open(struct dso *needed_by, Lmid_t nsid,
+	const char *name, char *buf, size_t buf_sz)
+{
+	if (nauditors > 0 && nsid < DL_NS_MAX && !__pthread_self()->audit_depth) {
+		char aud_buf[PATH_MAX];
+		unsigned sec = libc.secure ? LA_SER_SECURE : 0;
+		const char *cand = audit_objsearch(needed_by, name, LA_SER_CONFIG | sec, aud_buf, sizeof aud_buf);
+		if (!cand) return -1;
+		if (strchr(cand, '/')) {
+			int fd = open(cand, O_RDONLY|O_CLOEXEC);
+			if (fd >= 0) {
+				size_t len = strlen(cand);
+				if (len >= buf_sz) {
+					close(fd);
+					return -1;
+				}
+				memcpy(buf, cand, len + 1);
+			}
+			return fd;
+		}
+		return cache_open(cand, buf, buf_sz);
+	}
+	return cache_open(name, buf, buf_sz);
+}
+
 static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t nsid)
 {
 	struct dso_ns *ns = &dso_ns[nsid];
@@ -2327,8 +2493,17 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 			ns->tail->next = &ldso;
 			ldso.prev = ns->tail;
 			ns->tail = &ldso;
+			audit_objopen_dso(&ldso);
 		}
 		return &ldso;
+	}
+	char orig_aud_buf[PATH_MAX];
+	if (nauditors > 0 && nsid < DL_NS_MAX && !__pthread_self()->audit_depth) {
+		unsigned sec = libc.secure ? LA_SER_SECURE : 0;
+		const char *cand = audit_objsearch(needed_by, name, LA_SER_ORIG | sec,
+			orig_aud_buf, sizeof orig_aud_buf);
+		if (!cand) return 0;
+		name = cand;
 	}
 	if (strchr(name, '/')) {
 		pathname = name;
@@ -2351,14 +2526,14 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 				else if (p->rpath) {
 					if (ld_debug_mask & D_LIBS)
 						ld_dbg(D_LIBS, "find library=%s; searching rpath=%s (from %s)", name, p->rpath, p->name);
-					fd = path_open(name, p->rpath, buf, sizeof buf);
+					fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_RUNPATH, p->rpath, buf, sizeof buf);
 				}
 			}
 		}
 		if (fd == -1 && env_path) {
 			if (ld_debug_mask & D_LIBS)
 				ld_dbg(D_LIBS, "find library=%s; searching LD_LIBRARY_PATH=%s", name, env_path);
-			fd = path_open(name, env_path, buf, sizeof buf);
+			fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_LIBPATH, env_path, buf, sizeof buf);
 		}
 		if (fd == -1 && needed_by && needed_by->has_runpath) {
 			if (fixup_rpath(needed_by, buf, sizeof buf) < 0)
@@ -2366,23 +2541,23 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 			else if (needed_by->rpath) {
 				if (ld_debug_mask & D_LIBS)
 					ld_dbg(D_LIBS, "find library=%s; searching runpath=%s (from %s)", name, needed_by->rpath, needed_by->name);
-				fd = path_open(name, needed_by->rpath, buf, sizeof buf);
+				fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_RUNPATH, needed_by->rpath, buf, sizeof buf);
 			}
 		}
 		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
 			if (ld_debug_mask & D_LIBS)
 				ld_dbg(D_LIBS, "find library=%s; trying cache=/etc/ld.so.cache", name);
-			fd = cache_open(name, buf, sizeof buf);
+			fd = audit_tier_cache_open(needed_by, nsid, name, buf, sizeof buf);
 		}
 		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
 			ensure_sys_path();
 			if (ld_debug_mask & D_LIBS)
 				ld_dbg(D_LIBS, "find library=%s; searching sys_path=%s", name, sys_path);
-			fd = path_open(name, sys_path, buf, sizeof buf);
+			fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_DEFAULT, sys_path, buf, sizeof buf);
 			if (fd == -1 && sys_path_custom) {
 				if (ld_debug_mask & D_LIBS)
 					ld_dbg(D_LIBS, "find library=%s; searching default_sys_path=%s", name, default_sys_path);
-				fd = path_open(name, default_sys_path, buf, sizeof buf);
+				fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_DEFAULT, default_sys_path, buf, sizeof buf);
 			}
 		}
 		if (ld_debug_mask & D_LIBS) {
@@ -2434,7 +2609,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	/* Past this point, if we haven't reached runtime yet, ldso has
 	 * committed either to use the mapped library or to abort execution.
 	 * Unmapping is not possible, so we can safely reclaim gaps. */
-	if (!runtime) reclaim_gaps(&temp_dso);
+	if (!runtime && nsid < DL_NS_MAX) reclaim_gaps(&temp_dso);
 
 	/* Allocate storage for the new DSO. When there is TLS, this
 	 * storage must include a reservation for all pre-existing
@@ -2607,6 +2782,9 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 			dprintf(1, "\t%s (%p)\n", name, p->base);
 		else
 			dprintf(1, "\t%s => %s (%p)\n", name, pathname, p->base);
+	} else if (nsid < DL_NS_MAX && !ns->reserved) {
+		audit_load_dso_auditors(p);
+		audit_objopen_dso(p);
 	}
 
 	return p;
@@ -2819,6 +2997,7 @@ static void init_tls_slot(unsigned char *dst, const struct tls_module *tls)
 
 static void refresh_static_tls(struct dso *p)
 {
+	if (!initial_tls_ready) return;
 	if ((!runtime || p->static_tls) && p->tls.size)
 		init_tls_slot(static_tls_slot(__pthread_self(), p), &p->tls);
 }
@@ -2834,8 +3013,10 @@ static void reloc_one(struct dso *p)
 		ld_dbg(D_RELOC, "relocation processing: %s", p->name);
 
 	if (dso_ns[0].head != &ldso && p->deps) {
-		for (size_t i = 0; p->deps[i]; i++)
+		for (size_t i = 0; p->deps[i]; i++) {
+			if (p->nsid > 0 && p->deps[i] == &ldso) continue;
 			reloc_one(p->deps[i]);
+		}
 	}
 
 	decode_vec(p->dynv, dyn, DYN_CNT);
@@ -2941,6 +3122,17 @@ void __libc_exit_fini()
 		if ((dyn[0] & (1<<DT_FINI)) && dyn[DT_FINI])
 			fpaddr(p, dyn[DT_FINI])();
 #endif
+	}
+	pthread_mutex_unlock(&init_fini_lock);
+	if (nauditors > 0) {
+		for (int ns = 0; ns < DL_NS_MAX; ns++) {
+			if (!dso_ns[ns].active || dso_ns[ns].reserved || !dso_ns[ns].head)
+				continue;
+			audit_activity(ns, LA_ACT_DELETE);
+			for (struct dso *q = dso_ns[ns].head; q; q = q->next)
+				audit_objclose_dso(q);
+			audit_activity(ns, LA_ACT_CONSISTENT);
+		}
 	}
 }
 
@@ -3170,6 +3362,405 @@ static void install_new_tls(uintptr_t *newdtv_slab)
 		ld_dbg(D_TLS, "installed DTV update: old_cnt=%zu new_cnt=%zu", old_cnt, tls_cnt);
 }
 
+static uintptr_t *audit_ns_cookie(size_t aud_idx, Lmid_t nsid)
+{
+	if (nsid >= 0 && nsid < DL_NS_MAX && dso_ns[nsid].head)
+		return &dso_ns[nsid].head->audit_cookie[aud_idx];
+	if (nsid == LM_ID_BASE && app_dso)
+		return &app_dso->audit_cookie[aud_idx];
+	return &auditors[aud_idx].ns_cookie[nsid];
+}
+
+static void audit_activity_one(size_t i, Lmid_t nsid, unsigned int flag)
+{
+	if (!auditors[i].active || !auditors[i].la_activity) return;
+	if (nsid < 0 || nsid >= DL_NS_MAX || dso_ns[nsid].reserved) return;
+	pthread_t self = __pthread_self();
+	if (self->audit_depth) return;
+	uintptr_t *cookie = audit_ns_cookie(i, nsid);
+	if (!*cookie && dso_ns[nsid].head)
+		*cookie = (uintptr_t)dso_ns[nsid].head;
+	self->audit_depth++;
+	auditors[i].la_activity(cookie, flag);
+	self->audit_depth--;
+}
+
+static void audit_activity(Lmid_t nsid, unsigned int flag)
+{
+	if (!nauditors || nsid < 0 || nsid >= DL_NS_MAX || dso_ns[nsid].reserved)
+		return;
+	if (__pthread_self()->audit_depth) return;
+	for (size_t i = 0; i < nauditors; i++)
+		audit_activity_one(i, nsid, flag);
+}
+
+static const char *audit_objsearch(struct dso *needed_by, const char *name,
+	unsigned int ser_flag, char *out_buf, size_t out_sz)
+{
+	if (!nauditors || !name || !out_buf || !out_sz) return name;
+	pthread_t self = __pthread_self();
+	if (self->audit_depth) return name;
+
+	const char *cur = name;
+	for (size_t i = 0; i < nauditors; i++) {
+		if (!auditors[i].active || !auditors[i].la_objsearch) continue;
+		uintptr_t *cookie = needed_by ? &needed_by->audit_cookie[i]
+			: audit_ns_cookie(i, LM_ID_BASE);
+		self->audit_depth++;
+		char *ret = auditors[i].la_objsearch(cur, cookie, ser_flag);
+		self->audit_depth--;
+		if (!ret) return 0;
+		if (ret != cur) {
+			size_t len = strnlen(ret, out_sz);
+			if (len >= out_sz) return 0;
+			memcpy(out_buf, ret, len + 1);
+			cur = out_buf;
+		}
+	}
+	return cur;
+}
+
+static void audit_objopen_one(size_t i, struct dso *p)
+{
+	if (!auditors[i].active) return;
+	if (!p || p->nsid < 0 || p->nsid >= DL_NS_MAX || dso_ns[p->nsid].reserved)
+		return;
+	if (p->audit_opened_mask & (1U << i)) return;
+	pthread_t self = __pthread_self();
+	if (self->audit_depth) return;
+
+	p->audit_opened_mask |= (1U << i);
+	if (!p->audit_cookie[i])
+		p->audit_cookie[i] = (uintptr_t)p;
+	if (auditors[i].la_objopen) {
+		self->audit_depth++;
+		unsigned int flg = auditors[i].la_objopen((struct link_map *)p, p->nsid, &p->audit_cookie[i]);
+		self->audit_depth--;
+		p->audit_flags[i] = flg & (LA_FLG_BINDTO | LA_FLG_BINDFROM);
+	}
+}
+
+static void audit_objopen_dso(struct dso *p)
+{
+	if (!nauditors || !p || p->nsid < 0 || p->nsid >= DL_NS_MAX || dso_ns[p->nsid].reserved)
+		return;
+	if (__pthread_self()->audit_depth) return;
+	for (size_t i = 0; i < nauditors; i++)
+		audit_objopen_one(i, p);
+}
+
+static void audit_objclose_dso(struct dso *p)
+{
+	if (!nauditors || !p || p->nsid < 0 || p->nsid >= DL_NS_MAX || dso_ns[p->nsid].reserved)
+		return;
+	if (!p->audit_opened_mask) return;
+	pthread_t self = __pthread_self();
+	if (self->audit_depth) return;
+	for (size_t i = 0; i < nauditors; i++) {
+		if (!auditors[i].active || !(p->audit_opened_mask & (1U << i)))
+			continue;
+		p->audit_opened_mask &= ~(1U << i);
+		if (auditors[i].la_objclose) {
+			self->audit_depth++;
+			auditors[i].la_objclose(&p->audit_cookie[i]);
+			self->audit_depth--;
+		}
+	}
+}
+
+static void audit_preinit(void)
+{
+	if (!nauditors || !app_dso) return;
+	pthread_t self = __pthread_self();
+	if (self->audit_depth) return;
+	for (size_t i = 0; i < nauditors; i++) {
+		if (!auditors[i].active || !auditors[i].la_preinit) continue;
+		self->audit_depth++;
+		auditors[i].la_preinit(&app_dso->audit_cookie[i]);
+		self->audit_depth--;
+	}
+}
+
+static void *aud_sym_addr(struct dso *aud, const char *name)
+{
+	struct symdef def = find_sym_single(aud, name, 1, 0);
+	if (!def.sym) return 0;
+	if (DL_FDPIC && (def.sym->st_info & 0xf) == STT_FUNC)
+		return aud->funcdescs + (def.sym - aud->syms);
+	return laddr(aud, def.sym->st_value);
+}
+
+static void audit_cleanup_ns(Lmid_t aud_nsid, size_t orig_tls_cnt, size_t orig_tls_offset,
+	struct tls_module *orig_tls_tail, size_t orig_tls_align,
+	size_t orig_static_tls_offset, struct dso *orig_lazy_head)
+{
+	struct dso_ns *ans = &dso_ns[aud_nsid];
+	struct dso *p, *next;
+
+	for (struct dso **lp = &lazy_head; *lp;) {
+		if ((*lp)->nsid == aud_nsid) *lp = (*lp)->lazy_next;
+		else lp = &(*lp)->lazy_next;
+	}
+	for (p = ans->head; p; p = next) {
+		next = p->next;
+		if (p->tls_id > 0 && p->tls_id <= orig_tls_cnt)
+			release_tls_slot(p->tls_id, orig_tls_offset);
+		while (p->td_index) {
+			void *tmp = p->td_index->next;
+			free(p->td_index);
+			p->td_index = tmp;
+		}
+		free(p->tls_runtime_buf);
+		free(p->sym_deps);
+		free(p->funcdescs);
+		if (p->rpath != p->rpath_orig)
+			free(p->rpath);
+		free(p->origin);
+		free(p->verinfo);
+		free(p->deps);
+		unmap_library(p);
+		free(p);
+	}
+	if (!orig_tls_tail) {
+		for (struct tls_slot *s = tls_slots_head, *sn; s; s = sn) {
+			sn = s->next;
+			if (s != &app_tls_slot) free(s);
+		}
+		tls_slots_head = tls_slots_tail = 0;
+		libc.tls_head = tls_tail = 0;
+	} else {
+		struct tls_slot *last = container_of(orig_tls_tail, struct tls_slot, mod);
+		for (struct tls_slot *s = last->next, *sn; s; s = sn) {
+			sn = s->next;
+			if (s != &app_tls_slot) free(s);
+		}
+		last->next = 0;
+		tls_slots_tail = last;
+		tls_tail = orig_tls_tail;
+		tls_tail->next = 0;
+	}
+	tls_cnt = orig_tls_cnt;
+	tls_offset = orig_tls_offset;
+	tls_align = orig_tls_align;
+	static_tls_offset = orig_static_tls_offset;
+	if (!orig_lazy_head) lazy_head = 0;
+	*ans = (struct dso_ns){0};
+}
+
+static void load_audit_module(const char *name, struct dso *req_by, int is_dt_audit)
+{
+	if (!name || !*name) return;
+	if (libc.secure && is_dt_audit && strchr(name, '/')) {
+		ld_dbg_warn("object '%s' rejected in DT_AUDIT/DT_DEPAUDIT under secure execution", name);
+		return;
+	}
+	if (nauditors >= AUDIT_NS_MAX) {
+		ld_dbg_warn("audit module limit exceeded; ignoring '%s'", name);
+		return;
+	}
+
+	pthread_t self = __pthread_self();
+	self->audit_depth++;
+
+	int saved_ldso_fail = ldso_fail;
+	jmp_buf *saved_rtld_fail = rtld_fail;
+	jmp_buf aud_jb;
+	ldso_fail = 0;
+
+	Lmid_t aud_nsid = DL_NS_MAX + (Lmid_t)nauditors;
+	struct dso_ns *volatile ans = &dso_ns[aud_nsid];
+	struct tls_module *orig_tls_tail = tls_tail;
+	size_t orig_tls_cnt = tls_cnt;
+	size_t orig_tls_offset = tls_offset;
+	size_t orig_tls_align = tls_align;
+	size_t orig_static_tls_offset = static_tls_offset;
+	struct dso *orig_lazy_head = lazy_head;
+	*ans = (struct dso_ns){ .active = 1, .reserved = 1 };
+
+	rtld_fail = &aud_jb;
+	if (setjmp(aud_jb)) {
+		audit_cleanup_ns(aud_nsid, orig_tls_cnt, orig_tls_offset,
+			orig_tls_tail, orig_tls_align, orig_static_tls_offset, orig_lazy_head);
+		ld_dbg_warn("object '%s' cannot be loaded as audit interface; ignored", name);
+		rtld_fail = saved_rtld_fail;
+		ldso_fail = saved_ldso_fail;
+		self->audit_depth--;
+		return;
+	}
+
+	struct dso *nb = (!libc.secure && req_by) ? req_by : 0;
+	struct dso *aud = load_library(name, nb, aud_nsid);
+	if (!aud || aud == &ldso) {
+		audit_cleanup_ns(aud_nsid, orig_tls_cnt, orig_tls_offset,
+			orig_tls_tail, orig_tls_align, orig_static_tls_offset, orig_lazy_head);
+		ld_dbg_warn("object '%s' cannot be loaded as audit interface; ignored", name);
+		rtld_fail = saved_rtld_fail;
+		ldso_fail = saved_ldso_fail;
+		self->audit_depth--;
+		return;
+	}
+
+	for (size_t k = 0; k < nauditors; k++) {
+		if (auditors[k].active && auditors[k].dso
+		    && auditors[k].dso->dev == aud->dev && auditors[k].dso->ino == aud->ino) {
+			audit_cleanup_ns(aud_nsid, orig_tls_cnt, orig_tls_offset,
+				orig_tls_tail, orig_tls_align, orig_static_tls_offset, orig_lazy_head);
+			rtld_fail = saved_rtld_fail;
+			ldso_fail = saved_ldso_fail;
+			self->audit_depth--;
+			return;
+		}
+	}
+
+	load_deps(aud);
+	extend_bfs_deps(aud);
+	for (struct dso *q = ans->head; q; q = q->next) {
+		q->in_syms = 1;
+		q->nodelete = 1;
+		check_verneed(q);
+	}
+	rebuild_syms(ans);
+
+	if (ldso_fail) {
+		audit_cleanup_ns(aud_nsid, orig_tls_cnt, orig_tls_offset,
+			orig_tls_tail, orig_tls_align, orig_static_tls_offset, orig_lazy_head);
+		ld_dbg_warn("object '%s' audit dependencies unresolved; ignored", name);
+		rtld_fail = saved_rtld_fail;
+		ldso_fail = saved_ldso_fail;
+		self->audit_depth--;
+		return;
+	}
+
+	unsigned int (*fn_ver)(unsigned int) =
+		(unsigned int (*)(unsigned int))aud_sym_addr(aud, "la_version");
+	if (!fn_ver) {
+		audit_cleanup_ns(aud_nsid, orig_tls_cnt, orig_tls_offset,
+			orig_tls_tail, orig_tls_align, orig_static_tls_offset, orig_lazy_head);
+		ld_dbg_warn("audit module '%s' does not define la_version; ignored", name);
+		rtld_fail = saved_rtld_fail;
+		ldso_fail = saved_ldso_fail;
+		self->audit_depth--;
+		return;
+	}
+
+	reloc_one(aud);
+	if (ldso_fail) {
+		audit_cleanup_ns(aud_nsid, orig_tls_cnt, orig_tls_offset,
+			orig_tls_tail, orig_tls_align, orig_static_tls_offset, orig_lazy_head);
+		ld_dbg_warn("audit module '%s' relocation failed; ignored", name);
+		rtld_fail = saved_rtld_fail;
+		ldso_fail = saved_ldso_fail;
+		self->audit_depth--;
+		return;
+	}
+
+	if (initial_tls_ready) {
+		int need_tls = 0;
+		for (struct dso *q = ans->head; q; q = q->next) {
+			if (q->tls_id > 0) {
+				need_tls = 1;
+				break;
+			}
+		}
+		update_tls_size();
+		if (need_tls) {
+			uintptr_t *slab = 0;
+			if (tls_cnt > dtv_installed_cnt) {
+				size_t nth = (size_t)libc.threads_minus_1 + 1;
+				slab = calloc(nth * (tls_cnt + 1), sizeof(uintptr_t));
+				if (!slab) longjmp(aud_jb, 1);
+			}
+			install_new_tls(slab);
+		}
+	}
+
+	struct dso **cq = queue_ctors(aud);
+	if (cq) {
+		do_init_fini(cq);
+		free(cq);
+	}
+
+	unsigned int ver = fn_ver(LAV_CURRENT);
+	if (ver == 0 || ver > LAV_CURRENT) {
+		ld_dbg_warn("audit module '%s' returned unsupported version %u (LAV_CURRENT=%u); ignored",
+			name, ver, (unsigned)LAV_CURRENT);
+		ans->active = 0;
+		ans->reserved = 0;
+		rtld_fail = saved_rtld_fail;
+		ldso_fail = saved_ldso_fail;
+		self->audit_depth--;
+		return;
+	}
+
+	size_t idx = nauditors++;
+	struct audit_mod *m = &auditors[idx];
+	memset(m, 0, sizeof *m);
+	m->active = 1;
+	m->nsid = aud_nsid;
+	m->dso = aud;
+	m->version = ver;
+	m->la_version = fn_ver;
+	m->la_activity = (void (*)(uintptr_t *, unsigned int))aud_sym_addr(aud, "la_activity");
+	m->la_objsearch = (char *(*)(const char *, uintptr_t *, unsigned int))aud_sym_addr(aud, "la_objsearch");
+	m->la_objopen = (unsigned int (*)(struct link_map *, Lmid_t, uintptr_t *))aud_sym_addr(aud, "la_objopen");
+	m->la_preinit = (void (*)(uintptr_t *))aud_sym_addr(aud, "la_preinit");
+	m->la_symbind32 = (uintptr_t (*)(Elf32_Sym *, unsigned int, uintptr_t *, uintptr_t *, unsigned int *, const char *))
+		aud_sym_addr(aud, "la_symbind32");
+	m->la_symbind64 = (uintptr_t (*)(Elf64_Sym *, unsigned int, uintptr_t *, uintptr_t *, unsigned int *, const char *))
+		aud_sym_addr(aud, "la_symbind64");
+	m->la_objclose = (unsigned int (*)(uintptr_t *))aud_sym_addr(aud, "la_objclose");
+
+	rtld_fail = saved_rtld_fail;
+	ldso_fail = saved_ldso_fail;
+	self->audit_depth--;
+
+	for (int ns = 0; ns < DL_NS_MAX; ns++) {
+		if (!dso_ns[ns].active || dso_ns[ns].reserved || !dso_ns[ns].head)
+			continue;
+		int any_existing = 0;
+		for (struct dso *q = dso_ns[ns].head; q; q = q->next) {
+			if (q != req_by && !q->unloading) {
+				any_existing = 1;
+				break;
+			}
+		}
+		int is_req_ns = (req_by && req_by->nsid == ns);
+		if (!any_existing && !is_req_ns) continue;
+		audit_activity_one(idx, ns, LA_ACT_ADD);
+		for (struct dso *q = dso_ns[ns].head; q; q = q->next) {
+			if (q != req_by && !q->unloading)
+				audit_objopen_one(idx, q);
+		}
+		if (runtime && !is_req_ns)
+			audit_activity_one(idx, ns, LA_ACT_CONSISTENT);
+	}
+}
+
+static void load_audit_list(const char *list, struct dso *req_by, int is_dt_audit)
+{
+	if (!list || !*list) return;
+	const char *seps = is_dt_audit ? ":" : ": \t\n";
+	char tok[PATH_MAX];
+	for (const char *p = list; *p;) {
+		p += strspn(p, seps);
+		size_t l = strcspn(p, seps);
+		if (!l) break;
+		if (l < sizeof tok) {
+			memcpy(tok, p, l);
+			tok[l] = 0;
+			load_audit_module(tok, req_by, is_dt_audit);
+		}
+		p += l;
+	}
+}
+
+static void audit_load_dso_auditors(struct dso *p)
+{
+	if (!p || ldd_mode) return;
+	if (p->dt_audit) load_audit_list(p->dt_audit, p, 1);
+	if (p->dt_depaudit) load_audit_list(p->dt_depaudit, p, 1);
+}
+
 /* Stage 1 of the dynamic linker is defined in dlstart.c. It calls the
  * following stage 2 and stage 3 functions via primitive symbolic lookup
  * since it does not have access to their addresses to begin with. */
@@ -3280,6 +3871,7 @@ void __dls3(size_t *sp, size_t *auxv)
 	size_t aux[AUX_CNT];
 	size_t i;
 	char *env_preload=0;
+	const char *env_audit=0;
 	char *replace_argv0=0;
 	size_t vdso_base;
 	int argc = *sp;
@@ -3301,11 +3893,13 @@ void __dls3(size_t *sp, size_t *auxv)
 	if (!libc.secure) {
 		env_path = getenv("LD_LIBRARY_PATH");
 		env_preload = getenv("LD_PRELOAD");
+		env_audit = getenv("LD_AUDIT");
 		parse_ld_debug(getenv("LD_DEBUG"), getenv("LD_DEBUG_OUTPUT"));
 	} else {
 		scrub_secure_env(envp);
 	}
 	parse_tls_surplus();
+	__init_ssp((void *)aux[AT_RANDOM]);
 
 	const char *trace_env = getenv("LD_TRACE_LOADED_OBJECTS");
 	if (trace_env && *trace_env) ldd_mode = 1;
@@ -3526,6 +4120,14 @@ void __dls3(size_t *sp, size_t *auxv)
 	parse_versions(&ldso);
 	parse_versions(&app);
 
+	if (!ldd_mode) {
+		if (env_audit) load_audit_list(env_audit, 0, 0);
+		if (app.dt_audit) load_audit_list(app.dt_audit, &app, 1);
+		if (app.dt_depaudit) load_audit_list(app.dt_depaudit, &app, 1);
+		audit_activity(LM_ID_BASE, LA_ACT_ADD);
+		audit_objopen_dso(&app);
+	}
+
 	/* Load preload/needed libraries, add symbols to global namespace. */
 	ldso.deps = (struct dso **)no_deps;
 	ldso.bfs_built = 1;
@@ -3560,6 +4162,7 @@ void __dls3(size_t *sp, size_t *auxv)
 		vdso.prev = dso_ns[0].tail;
 		dso_ns[0].tail->next = &vdso;
 		dso_ns[0].tail = &vdso;
+		if (!ldd_mode) audit_objopen_dso(&vdso);
 		if (ldd_mode) {
 			const char *vdso_name = vdso.soname ? vdso.soname : "linux-vdso.so.1";
 			dprintf(1, "\t%s (%p)\n", vdso_name, (void *)vdso_base);
@@ -3634,6 +4237,7 @@ void __dls3(size_t *sp, size_t *auxv)
 		libc.tls_size = tmp_tls_size;
 	}
 	__init_ssp((void *)aux[AT_RANDOM]);
+	initial_tls_ready = 1;
 
 	/* The main program must be relocated LAST since it may contain
 	 * copy relocations which depend on libraries' relocations. */
@@ -3662,6 +4266,9 @@ void __dls3(size_t *sp, size_t *auxv)
 	debug.base = ldso.base;
 	debug.state = RT_CONSISTENT;
 	_dl_debug_state();
+
+	audit_activity(LM_ID_BASE, LA_ACT_CONSISTENT);
+	audit_preinit();
 
 	if (replace_argv0) argv[0] = replace_argv0;
 
@@ -3704,23 +4311,33 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 	size_t i;
 	int cs;
 	jmp_buf jb;
+	jmp_buf *volatile saved_rtld_fail = rtld_fail;
 	struct dso **volatile ctor_queue = 0;
 	int volatile was_empty = 0;
+	int volatile add_notified = 0;
+	int volatile self_owns_wrlock = 0;
 
 	if (!caller_detect && nsid == LM_ID_BASE && !file)
 		return dso_ns[LM_ID_BASE].head;
 
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
-	pthread_rwlock_wrlock(&lock);
-	__inhibit_ptc();
+	self_owns_wrlock = (audit_wrlock_owner && audit_wrlock_owner == __pthread_self());
+	if (!self_owns_wrlock) {
+		pthread_rwlock_wrlock(&lock);
+		__inhibit_ptc();
+		audit_wrlock_owner = __pthread_self();
+	}
 
 	if (caller_detect) {
 		struct dso *caller = ra ? addr2dso((size_t)ra) : 0;
 		nsid = caller ? caller->nsid : LM_ID_BASE;
 		if (!file) {
 			p = dso_ns[nsid].head;
-			__release_ptc();
-			pthread_rwlock_unlock(&lock);
+			if (!self_owns_wrlock) {
+				audit_wrlock_owner = 0;
+				__release_ptc();
+				pthread_rwlock_unlock(&lock);
+			}
 			pthread_setcancelstate(cs, 0);
 			return p;
 		}
@@ -3748,7 +4365,8 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 		}
 		nsid = free_ns;
 	} else {
-		if (nsid < 0 || nsid >= DL_NS_MAX || !dso_ns[nsid].active || dso_ns[nsid].reserved) {
+		if (nsid < 0 || nsid >= TOTAL_NS_MAX || !dso_ns[nsid].active
+		    || (!caller_detect && (nsid >= DL_NS_MAX || dso_ns[nsid].reserved))) {
 			error("Invalid namespace %ld", (long)nsid);
 			goto end;
 		}
@@ -3774,6 +4392,18 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 			}
 		}
 		struct dso *first_new = orig_tail ? orig_tail->next : ns->head;
+		int any_opened = 0;
+		for (p = first_new; p; p = p->next) {
+			if (p->audit_opened_mask) {
+				any_opened = 1;
+				break;
+			}
+		}
+		if (any_opened && nsid < DL_NS_MAX) {
+			audit_activity(nsid, LA_ACT_DELETE);
+			for (p = first_new; p; p = p->next)
+				audit_objclose_dso(p);
+		}
 		ns->tail = orig_tail;
 		if (orig_tail) orig_tail->next = 0;
 		else {
@@ -3829,6 +4459,10 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 		p = 0;
 		goto end;
 	} else {
+		if (!noload && nsid < DL_NS_MAX && !dso_ns[nsid].reserved && nauditors > 0) {
+			audit_activity(nsid, LA_ACT_ADD);
+			add_notified = 1;
+		}
 		struct dso *nb = ns->head ? ns->head : dso_ns[0].head;
 		p = load_library(file, nb, nsid);
 	}
@@ -3932,11 +4566,18 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 	if (ns->head) ns->active = 1;
 	orig_tail = ns->tail;
 end:
+	rtld_fail = saved_rtld_fail;
 	debug.state = RT_CONSISTENT;
 	_dl_debug_state();
-	__release_ptc();
 	if (p) gencnt++;
-	pthread_rwlock_unlock(&lock);
+	if (!self_owns_wrlock) {
+		audit_wrlock_owner = 0;
+		__release_ptc();
+		pthread_rwlock_unlock(&lock);
+		if (add_notified || (p && !noload && nsid < DL_NS_MAX
+		    && !dso_ns[nsid].reserved && nauditors > 0))
+			audit_activity(nsid, LA_ACT_CONSISTENT);
+	}
 	if (ctor_queue) {
 		do_init_fini(ctor_queue);
 		free(ctor_queue);
@@ -4016,22 +4657,36 @@ int dlclose(void *h)
 	size_t total = 0, nunload = 0, i;
 	struct dso **work = 0, **batch = 0;
 	unsigned long my_gen = 0;
+	Lmid_t saved_nsid = -1;
+	int closed_batch = 0;
+	int self_owns_wrlock = 0;
 
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
-	pthread_rwlock_wrlock(&lock);
-	__inhibit_ptc();
+	self_owns_wrlock = (audit_wrlock_owner && audit_wrlock_owner == __pthread_self());
+	if (!self_owns_wrlock) {
+		pthread_rwlock_wrlock(&lock);
+		__inhibit_ptc();
+		audit_wrlock_owner = __pthread_self();
+	}
 
 	if (__dl_invalid_handle(h)) {
-		__release_ptc();
-		pthread_rwlock_unlock(&lock);
+		if (!self_owns_wrlock) {
+			audit_wrlock_owner = 0;
+			__release_ptc();
+			pthread_rwlock_unlock(&lock);
+		}
 		pthread_setcancelstate(cs, 0);
 		return -1;
 	}
 	target = h;
+	saved_nsid = target->nsid;
 	if (target->unloading && target->direct_opencount == 0 && !target->nodelete) {
 		error("Library handle %p is already being unloaded", h);
-		__release_ptc();
-		pthread_rwlock_unlock(&lock);
+		if (!self_owns_wrlock) {
+			audit_wrlock_owner = 0;
+			__release_ptc();
+			pthread_rwlock_unlock(&lock);
+		}
 		pthread_setcancelstate(cs, 0);
 		return -1;
 	}
@@ -4126,6 +4781,19 @@ int dlclose(void *h)
 			ins++;
 		}
 	}
+	if (nauditors > 0 && saved_nsid >= 0 && saved_nsid < DL_NS_MAX && !dso_ns[saved_nsid].reserved) {
+		if (!self_owns_wrlock) {
+			audit_wrlock_owner = 0;
+			__release_ptc();
+			pthread_rwlock_unlock(&lock);
+		}
+		audit_activity(saved_nsid, LA_ACT_DELETE);
+		if (!self_owns_wrlock) {
+			pthread_rwlock_wrlock(&lock);
+			__inhibit_ptc();
+			audit_wrlock_owner = __pthread_self();
+		}
+	}
 	pthread_mutex_lock(&init_fini_lock);
 	for (i = 0; i < post_cnt; i++) {
 		int do_fini = batch[i]->constructed;
@@ -4135,11 +4803,17 @@ int dlclose(void *h)
 			pthread_cond_wait(&ctor_cond, &init_fini_lock);
 		batch[i]->ctor_visitor = __pthread_self();
 		pthread_mutex_unlock(&init_fini_lock);
-		__release_ptc();
-		pthread_rwlock_unlock(&lock);
+		if (!self_owns_wrlock) {
+			audit_wrlock_owner = 0;
+			__release_ptc();
+			pthread_rwlock_unlock(&lock);
+		}
 		dlclose_fini_dso(batch[i]);
-		pthread_rwlock_wrlock(&lock);
-		__inhibit_ptc();
+		if (!self_owns_wrlock) {
+			pthread_rwlock_wrlock(&lock);
+			__inhibit_ptc();
+			audit_wrlock_owner = __pthread_self();
+		}
 		pthread_mutex_lock(&init_fini_lock);
 		batch[i]->ctor_visitor = 0;
 		pthread_cond_broadcast(&ctor_cond);
@@ -4151,6 +4825,12 @@ int dlclose(void *h)
 	}
 	pthread_mutex_unlock(&init_fini_lock);
 
+	if (nauditors > 0 && saved_nsid >= 0 && saved_nsid < DL_NS_MAX && !dso_ns[saved_nsid].reserved) {
+		for (i = 0; i < post_cnt; i++)
+			audit_objclose_dso(batch[i]);
+	}
+	closed_batch = 1;
+
 	debug.state = RT_DELETE;
 	_dl_debug_state();
 
@@ -4159,7 +4839,7 @@ int dlclose(void *h)
 		if ((*lp)->unload_gen == my_gen) *lp = (*lp)->lazy_next;
 		else lp = &(*lp)->lazy_next;
 	}
-	ns = &dso_ns[target->nsid];
+	ns = &dso_ns[saved_nsid];
 	for (q = ns->head; q; q = q->next) {
 		if (q->unload_gen == my_gen)
 			q->in_syms = 0;
@@ -4167,6 +4847,10 @@ int dlclose(void *h)
 	for (q = ns->head; q;) {
 		struct dso *qn = q->next;
 		if (q->unload_gen == my_gen) {
+			if (q == ns->head && saved_nsid >= 0 && saved_nsid < DL_NS_MAX) {
+				for (size_t k = 0; k < nauditors; k++)
+					auditors[k].ns_cookie[saved_nsid] = q->audit_cookie[k];
+			}
 			if (q->prev) q->prev->next = q->next;
 			else ns->head = q->next;
 			if (q->next) q->next->prev = q->prev;
@@ -4233,8 +4917,14 @@ int dlclose(void *h)
 	_dl_debug_state();
 
 out_ok:
-	__release_ptc();
-	pthread_rwlock_unlock(&lock);
+	if (!self_owns_wrlock) {
+		audit_wrlock_owner = 0;
+		__release_ptc();
+		pthread_rwlock_unlock(&lock);
+		if (closed_batch && nauditors > 0 && saved_nsid >= 0
+		    && saved_nsid < DL_NS_MAX && !dso_ns[saved_nsid].reserved)
+			audit_activity(saved_nsid, LA_ACT_CONSISTENT);
+	}
 	pthread_setcancelstate(cs, 0);
 	return 0;
 }
@@ -4246,7 +4936,7 @@ hidden int __dl_invalid_handle(void *h)
 		error("Invalid library handle %p", h);
 		return 1;
 	}
-	for (int n = 0; n < DL_NS_MAX; n++)
+	for (int n = 0; n < TOTAL_NS_MAX; n++)
 		for (p=dso_ns[n].head; p; p=p->next)
 			if (h==p) return 0;
 	error("Invalid library handle %p", (void *)h);
@@ -4257,14 +4947,14 @@ static void *addr2dso(size_t a)
 {
 	struct dso *p;
 	size_t i;
-	if (DL_FDPIC) for (int n = 0; n < DL_NS_MAX; n++) {
+	if (DL_FDPIC) for (int n = 0; n < TOTAL_NS_MAX; n++) {
 		for (p=dso_ns[n].head; p; p=p->next) {
 			i = count_syms(p);
 			if (a-(size_t)p->funcdescs < i*sizeof(*p->funcdescs))
 				return p;
 		}
 	}
-	for (int n = 0; n < DL_NS_MAX; n++) {
+	for (int n = 0; n < TOTAL_NS_MAX; n++) {
 		for (p=dso_ns[n].head; p; p=p->next) {
 			if (DL_FDPIC && p->loadmap) {
 				for (i=0; i<p->loadmap->nsegs; i++) {
@@ -4290,11 +4980,15 @@ static void *addr2dso(size_t a)
 	return 0;
 }
 
-static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, void *ra, int *is_ifunc)
+static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, void *ra,
+	int *is_ifunc, struct symdef *out_def, struct dso **out_caller)
 {
 	struct symver_req req = { .mode = SYMVER_DLSYM };
 	struct symdef def = {0};
+	struct dso *caller = 0;
 	*is_ifunc = 0;
+	if (out_def) *out_def = def;
+	if (out_caller) *out_caller = 0;
 	if (!s) {
 		error("Invalid symbol name (NULL)");
 		return 0;
@@ -4311,17 +5005,17 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 	if (ld_debug_mask & D_SYMBOLS)
 		ld_dbg(D_SYMBOLS, "dlsym lookup=%s ver=%s handle=%p",
 			s, has_ver ? v : "(none)", (void *)p);
+	if (ra && (nauditors > 0 || p == RTLD_DEFAULT || p == RTLD_NEXT))
+		caller = addr2dso((size_t)ra);
 	if (p == dso_ns[0].head) {
 		def = find_sym_ns(LM_ID_BASE, s, 0, &req);
 	} else if (p == RTLD_DEFAULT) {
-		struct dso *caller = ra ? addr2dso((size_t)ra) : 0;
 		Lmid_t nsid = caller ? caller->nsid : LM_ID_BASE;
 		if (caller && caller->deep_scope)
 			def = find_sym_ver(caller->deep_scope, s, 0, 1, &req);
 		if (!def.sym)
 			def = find_sym_ns(nsid, s, 0, &req);
 	} else if (p == RTLD_NEXT) {
-		struct dso *caller = ra ? addr2dso((size_t)ra) : 0;
 		Lmid_t nsid = caller ? caller->nsid : LM_ID_BASE;
 		if (caller && caller->deep_scope) {
 			def = find_sym_deep_next(caller->deep_scope, caller, s, &req);
@@ -4346,11 +5040,13 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 	}
 	if ((def.sym->st_info&0xf) == STT_TLS) {
 		if (runtime && ra && (p == RTLD_DEFAULT || p == RTLD_NEXT) && def.dso && def.dso->runtime_loaded)
-			add_sym_dep(addr2dso((size_t)ra), def.dso);
+			add_sym_dep(caller, def.dso);
 		return __tls_get_addr((tls_mod_off_t []){def.dso->tls_id, def.sym->st_value-DTP_OFFSET});
 	}
 	if (runtime && ra && (p == RTLD_DEFAULT || p == RTLD_NEXT) && def.dso && def.dso->runtime_loaded)
-		add_sym_dep(addr2dso((size_t)ra), def.dso);
+		add_sym_dep(caller, def.dso);
+	if (out_def) *out_def = def;
+	if (out_caller) *out_caller = caller;
 	if (DL_FDPIC && (def.sym->st_info&0xf) == STT_FUNC)
 		return def.dso->funcdescs + (def.sym - def.dso->syms);
 	if (def.sym->st_shndx != SHN_UNDEF
@@ -4373,10 +5069,10 @@ static int do_dladdr(const void *addr_arg, Dl_info *info, void **extra_info, int
 
 	if (!addr_arg) return 0;
 
-	pthread_rwlock_rdlock(&lock);
+	int locked = dynlink_rdlock();
 	p = addr2dso(addr);
 	if (!p) {
-		pthread_rwlock_unlock(&lock);
+		dynlink_unlock(locked);
 		return 0;
 	}
 
@@ -4441,7 +5137,7 @@ static int do_dladdr(const void *addr_arg, Dl_info *info, void **extra_info, int
 		*(struct link_map **)extra_info = (struct link_map *)p;
 	}
 
-	pthread_rwlock_unlock(&lock);
+	dynlink_unlock(locked);
 	return 1;
 }
 
@@ -4563,9 +5259,12 @@ hidden int __dlinfo(void *h, int req, void *res)
 	int rc = -1;
 	int need_wrlock = (req == RTLD_DI_SERINFO || req == RTLD_DI_SERINFOSIZE
 		|| req == RTLD_DI_ORIGIN || req == RTLD_DI_ORIGIN_PATH);
+	int self_owns = (audit_wrlock_owner && audit_wrlock_owner == __pthread_self());
 
-	if (need_wrlock) pthread_rwlock_wrlock(&lock);
-	else pthread_rwlock_rdlock(&lock);
+	if (!self_owns) {
+		if (need_wrlock) pthread_rwlock_wrlock(&lock);
+		else pthread_rwlock_rdlock(&lock);
+	}
 
 	if (__dl_invalid_handle(h)) goto out;
 	if (!res) {
@@ -4629,7 +5328,7 @@ hidden int __dlinfo(void *h, int req, void *res)
 
 	if (rc >= 0) __pthread_self()->dlerror_flag = 0;
 out:
-	pthread_rwlock_unlock(&lock);
+	if (!self_owns) pthread_rwlock_unlock(&lock);
 	return rc;
 }
 
@@ -4637,9 +5336,11 @@ static void *dlsym_common(void *restrict p, const char *restrict s, const char *
 {
 	void *res;
 	int is_ifunc;
-	pthread_rwlock_rdlock(&lock);
-	res = do_dlsym(p, s, v, has_ver, ra, &is_ifunc);
-	pthread_rwlock_unlock(&lock);
+	struct symdef def = {0};
+	struct dso *caller = 0;
+	int locked = dynlink_rdlock();
+	res = do_dlsym(p, s, v, has_ver, ra, &is_ifunc, &def, &caller);
+	dynlink_unlock(locked);
 	if (is_ifunc) {
 		if (!res) {
 			error("Error resolving IFUNC symbol %s: null resolver address", s);
@@ -4651,6 +5352,8 @@ static void *dlsym_common(void *restrict p, const char *restrict s, const char *
 			return 0;
 		}
 	}
+	if (res && def.sym && def.dso && nauditors > 0)
+		res = (void *)audit_symbind(caller, def.dso, def.sym, (size_t)res, s, LA_SYMB_DLSYM);
 	return res;
 }
 
@@ -4725,13 +5428,13 @@ int dl_iterate_phdr(int(*callback)(struct dl_phdr_info *info, size_t size, void 
 
 		if (ret != 0) break;
 
-		pthread_rwlock_rdlock(&lock);
+		int locked = dynlink_rdlock();
 		current = current->next;
 		while (!current && ++ns < DL_NS_MAX) {
-			if (dso_ns[ns].active)
+			if (dso_ns[ns].active && !dso_ns[ns].reserved)
 				current = dso_ns[ns].head;
 		}
-		pthread_rwlock_unlock(&lock);
+		dynlink_unlock(locked);
 	}
 	return ret;
 }
