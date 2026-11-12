@@ -15,6 +15,11 @@ static struct mapinfo free_group(struct meta *g)
 {
 	struct mapinfo mi = { 0 };
 	int sc = g->sizeclass;
+	if (sc >= 48) {
+		size_t mbytes = (size_t)g->maplen * 4096UL;
+		if (ctx.mmap_cur_cnt > 0) ctx.mmap_cur_cnt--;
+		ctx.mmap_cur_bytes = ctx.mmap_cur_bytes >= mbytes ? ctx.mmap_cur_bytes - mbytes : 0;
+	}
 	if (sc < 48) {
 		ctx.usage_by_class[sc] -= g->last_idx+1;
 	}
@@ -107,7 +112,10 @@ void free(void *p)
 	size_t stride = get_stride(g);
 	unsigned char *start = g->mem->storage + stride*idx;
 	unsigned char *end = start + stride - IB;
-	get_nominal_size(p, end);
+	size_t nominal = get_nominal_size(p, end);
+	int pbyte = __atomic_load_n(&ctx.perturb_byte, __ATOMIC_RELAXED);
+	if (pbyte && nominal)
+		memset(p, (unsigned char)pbyte, nominal);
 	uint32_t self = 1u<<idx, all = (2u<<g->last_idx)-1;
 	((unsigned char *)p)[-3] = 255;
 	// invalidate offset to group header, and cycle offset of

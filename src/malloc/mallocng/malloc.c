@@ -48,6 +48,7 @@ struct meta *alloc_meta(void)
 		ctx.pagesize = get_page_size();
 #endif
 		ctx.secret = get_random_secret();
+		ensure_tunings_init();
 		ctx.init_done = 1;
 	}
 	size_t pagesize = PGSZ;
@@ -305,7 +306,14 @@ void *malloc(size_t n)
 	int idx;
 	int ctr;
 
-	if (n >= MMAP_THRESHOLD) {
+	size_t mthresh = __atomic_load_n(&ctx.mmap_threshold, __ATOMIC_RELAXED);
+	int tun_init = __atomic_load_n(&ctx.tunings_init, __ATOMIC_RELAXED);
+	int mmax = tun_init ? __atomic_load_n(&ctx.mmap_max, __ATOMIC_RELAXED) : 65536;
+	size_t mcur = __atomic_load_n(&ctx.mmap_cur_cnt, __ATOMIC_RELAXED);
+	int force_mmap = (tun_init && n > 0 && mthresh < MMAP_THRESHOLD
+		&& n >= mthresh && mmax > 0 && mcur < (size_t)mmax);
+
+	if (n >= MMAP_THRESHOLD || force_mmap) {
 		size_t needed = n + IB + UNIT;
 		void *p = mmap(0, needed, PROT_READ|PROT_WRITE,
 			MAP_PRIVATE|MAP_ANON, -1, 0);
@@ -325,6 +333,12 @@ void *malloc(size_t n)
 		g->sizeclass = 63;
 		g->maplen = (needed+4095)/4096;
 		g->avail_mask = g->freed_mask = 0;
+		ctx.mmap_cur_cnt++;
+		ctx.mmap_cur_bytes += (size_t)g->maplen * 4096UL;
+		if (ctx.mmap_cur_cnt > ctx.mmap_max_cnt)
+			ctx.mmap_max_cnt = ctx.mmap_cur_cnt;
+		if (ctx.mmap_cur_bytes > ctx.mmap_max_bytes)
+			ctx.mmap_max_bytes = ctx.mmap_cur_bytes;
 		// use a global counter to cycle offset in
 		// individually-mmapped allocations.
 		ctx.mmap_counter++;
@@ -375,12 +389,18 @@ void *malloc(size_t n)
 
 success:
 	ctr = ctx.mmap_counter;
+	int pbyte = ctx.perturb_byte;
 	unlock();
-	return enframe(g, idx, n, ctr);
+	void *ret = enframe(g, idx, n, ctr);
+	if (pbyte && n)
+		memset(ret, (unsigned char)(pbyte ^ 0xff), n);
+	return ret;
 }
 
 int is_allzero(void *p)
 {
+	if (__atomic_load_n(&ctx.perturb_byte, __ATOMIC_RELAXED))
+		return 0;
 	struct meta *g = get_meta(p);
 	return g->sizeclass >= 48 ||
 		get_stride(g) < UNIT*size_classes[g->sizeclass];

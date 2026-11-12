@@ -55,6 +55,19 @@ struct malloc_context {
 	uint8_t unmap_seq[32], bounces[32];
 	uint8_t seq;
 	uintptr_t brk;
+	int perturb_byte;
+	int tunings_init;
+	size_t trim_threshold;
+	size_t top_pad;
+	size_t mmap_threshold;
+	int mmap_max;
+	int check_action;
+	size_t arena_test;
+	size_t arena_max;
+	size_t mxfast;
+	size_t mmap_cur_cnt, mmap_cur_bytes;
+	size_t mmap_max_cnt, mmap_max_bytes;
+	size_t total_system_max;
 };
 
 __attribute__((__visibility__("hidden")))
@@ -284,6 +297,21 @@ static inline void decay_bounces(int sc)
 static inline int is_bouncing(int sc)
 {
 	return (sc-7U < 32 && ctx.bounces[sc-7] >= 100);
+}
+
+static inline void ensure_tunings_init(void)
+{
+	if (!ctx.tunings_init) {
+		ctx.trim_threshold = 128 * 1024;
+		ctx.top_pad = 128 * 1024;
+		ctx.mmap_threshold = MMAP_THRESHOLD;
+		ctx.mmap_max = 65536;
+		ctx.check_action = 3;
+		ctx.arena_test = 8;
+		ctx.arena_max = 0;
+		ctx.mxfast = 64 * sizeof(size_t) / 4;
+		ctx.tunings_init = 1;
+	}
 }
 
 #endif
