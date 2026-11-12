@@ -14,3 +14,4 @@ int __strcasecmp_l(const char *l, const char *r, locale_t loc)
 }
 
 weak_alias(__strcasecmp_l, strcasecmp_l);
+weak_alias(strcasecmp, __strcasecmp);

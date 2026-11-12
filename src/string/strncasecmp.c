@@ -15,3 +15,4 @@ int __strncasecmp_l(const char *l, const char *r, size_t n, locale_t loc)
 }
 
 weak_alias(__strncasecmp_l, strncasecmp_l);
+weak_alias(strncasecmp, __strncasecmp);
