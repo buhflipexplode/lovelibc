@@ -62,3 +62,21 @@ long double wcstold(const wchar_t *restrict s, wchar_t **restrict p)
 {
 	return wcstox(s, p, 2);
 }
+
+float __wcstof_internal(const wchar_t *restrict nptr, wchar_t **restrict endptr, int group)
+{
+	(void)group;
+	return wcstof(nptr, endptr);
+}
+
+double __wcstod_internal(const wchar_t *restrict nptr, wchar_t **restrict endptr, int group)
+{
+	(void)group;
+	return wcstod(nptr, endptr);
+}
+
+long double __wcstold_internal(const wchar_t *restrict nptr, wchar_t **restrict endptr, int group)
+{
+	(void)group;
+	return wcstold(nptr, endptr);
+}

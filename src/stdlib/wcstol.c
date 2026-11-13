@@ -130,3 +130,27 @@ long __isoc23_wcstol_l(const wchar_t *restrict s, wchar_t **restrict p, int base
 {
 	return __isoc23_wcstol(s, p, base);
 }
+
+long int __wcstol_internal(const wchar_t *restrict nptr, wchar_t **restrict endptr, int base, int group)
+{
+	(void)group;
+	return wcstol(nptr, endptr, base);
+}
+
+unsigned long int __wcstoul_internal(const wchar_t *restrict nptr, wchar_t **restrict endptr, int base, int group)
+{
+	(void)group;
+	return wcstoul(nptr, endptr, base);
+}
+
+long long int __wcstoll_internal(const wchar_t *restrict nptr, wchar_t **restrict endptr, int base, int group)
+{
+	(void)group;
+	return wcstoll(nptr, endptr, base);
+}
+
+unsigned long long int __wcstoull_internal(const wchar_t *restrict nptr, wchar_t **restrict endptr, int base, int group)
+{
+	(void)group;
+	return wcstoull(nptr, endptr, base);
+}
