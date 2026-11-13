@@ -3234,6 +3234,8 @@ static void do_init_fini(struct dso **queue)
 	size_t dyn[DYN_CNT], i;
 	pthread_t self = __pthread_self();
 
+	if (!queue) return;
+
 	pthread_mutex_lock(&init_fini_lock);
 	for (i=0; (p=queue[i]); i++) {
 		while ((p->ctor_visitor && p->ctor_visitor!=self) || shutting_down)
@@ -3275,12 +3277,29 @@ static void do_init_fini(struct dso **queue)
 	pthread_mutex_unlock(&init_fini_lock);
 }
 
+static int dls_argc;
+static char **dls_argv;
+static int dls_preinit_done;
+
 void __libc_start_init(void)
 {
-	do_init_fini(main_ctor_queue);
-	if (!__malloc_replaced && main_ctor_queue != builtin_ctor_queue)
-		free(main_ctor_queue);
-	main_ctor_queue = 0;
+	if (!dls_preinit_done && app_dso) {
+		dls_preinit_done = 1;
+		size_t pre_v = 0, pre_sz = 0;
+		if (search_vec(app_dso->dynv, &pre_v, DT_PREINIT_ARRAY)
+		    && search_vec(app_dso->dynv, &pre_sz, DT_PREINIT_ARRAYSZ) && pre_sz) {
+			size_t n = pre_sz / sizeof(size_t);
+			size_t *fn = laddr(app_dso, pre_v);
+			while (n--)
+				((void (*)(int, char **, char **))*fn++)(dls_argc, dls_argv, __environ);
+		}
+	}
+	if (main_ctor_queue) {
+		do_init_fini(main_ctor_queue);
+		if (!__malloc_replaced && main_ctor_queue != builtin_ctor_queue)
+			free(main_ctor_queue);
+		main_ctor_queue = 0;
+	}
 }
 
 static void dl_debug_state(void)
@@ -4271,6 +4290,8 @@ void __dls3(size_t *sp, size_t *auxv)
 	audit_preinit();
 
 	if (replace_argv0) argv[0] = replace_argv0;
+	dls_argc = (int)(uintptr_t)argv[-1];
+	dls_argv = argv;
 
 	errno = 0;
 

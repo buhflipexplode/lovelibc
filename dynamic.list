@@ -54,4 +54,5 @@ argp_program_bug_address;
 argp_err_exit_status;
 
 __stack_chk_guard;
+__libc_stack_end;
 };
