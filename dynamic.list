@@ -55,4 +55,8 @@ argp_err_exit_status;
 
 __stack_chk_guard;
 __libc_stack_end;
+
+__rseq_offset;
+__rseq_size;
+__rseq_flags;
 };
