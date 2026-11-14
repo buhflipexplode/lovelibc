@@ -87,6 +87,7 @@ pid_t fork(void)
 		__pthread_key_atfork(!ret);
 		__ldso_atfork(!ret);
 	}
+	if (!ret) __rseq_fork_child();
 	__restore_sigs(&set);
 	__fork_handler(!ret, snap);
 	if (ret<0) errno = errno_save;

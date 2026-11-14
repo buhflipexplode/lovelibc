@@ -3325,6 +3325,7 @@ static void update_tls_size()
 		(1+tls_cnt) * sizeof(void *) +
 		total_tls +
 		sizeof(struct pthread) +
+		__rseq_tail +
 		tls_align * 2,
 	tls_align);
 }
@@ -4216,6 +4217,8 @@ void __dls3(size_t *sp, size_t *auxv)
 
 	/* Initial TLS must also be allocated before final relocations
 	 * might result in calloc being a call to application code. */
+	__rseq_init_layout(aux);
+	tls_align = MAXP2(tls_align, norm_tls_align(__rseq_align));
 	tls_align = MAXP2(tls_align, norm_tls_align(2 * sizeof(void *)));
 	tls_align = MAXP2(tls_align, norm_tls_align(__alignof__(struct { long long __ll; long double __ld; })));
 	static_tls_offset = tls_offset;
@@ -4229,7 +4232,7 @@ void __dls3(size_t *sp, size_t *auxv)
 			static_tls_offset, static_tls_surplus, tls_surplus_note,
 			static_tls_limit, libc.tls_size);
 	void *initial_tls = builtin_tls;
-	if (libc.tls_size > sizeof builtin_tls || tls_align > MIN_TLS_ALIGN) {
+	if (libc.tls_size > sizeof builtin_tls || tls_align > MIN_TLS_ALIGN || __rseq_tail > 0) {
 		initial_tls = calloc(libc.tls_size, 1);
 		if (!initial_tls) {
 			dprintf(2, "%s: Error getting %zu bytes thread-local storage: %m\n",
@@ -4256,6 +4259,7 @@ void __dls3(size_t *sp, size_t *auxv)
 		libc.tls_size = tmp_tls_size;
 	}
 	__init_ssp((void *)aux[AT_RANDOM]);
+	__rseq_register_main();
 	initial_tls_ready = 1;
 
 	/* The main program must be relocated LAST since it may contain

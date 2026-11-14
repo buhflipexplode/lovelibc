@@ -11,6 +11,8 @@
 
 volatile int __thread_list_lock;
 
+extern const ptrdiff_t __rseq_offset;
+
 int __init_tp(void *p)
 {
 	pthread_t td = p;
@@ -46,7 +48,8 @@ void *__copy_tls(unsigned char *mem)
 #ifdef TLS_ABOVE_TP
 	dtv = (uintptr_t*)(mem + libc.tls_size) - (libc.tls_cnt + 1);
 
-	mem += -((uintptr_t)mem + sizeof(struct pthread)) & (libc.tls_align-1);
+	mem += __rseq_tail;
+	mem += -((uintptr_t)mem + sizeof(struct pthread) + TP_OFFSET) & (libc.tls_align-1);
 	td = (pthread_t)mem;
 	mem += sizeof(struct pthread);
 
@@ -57,7 +60,7 @@ void *__copy_tls(unsigned char *mem)
 #else
 	dtv = (uintptr_t *)mem;
 
-	mem += libc.tls_size - sizeof(struct pthread);
+	mem += libc.tls_size - sizeof(struct pthread) - __rseq_tail;
 	mem -= (uintptr_t)mem & (libc.tls_align-1);
 	td = (pthread_t)mem;
 
@@ -66,6 +69,8 @@ void *__copy_tls(unsigned char *mem)
 		if (p->len) memcpy(mem - p->offset, p->image, p->len);
 	}
 #endif
+	if (__rseq_tls_reserve)
+		memset((char *)TP_ADJ(td) + __rseq_offset, 0, __rseq_tls_reserve);
 	dtv[0] = libc.tls_cnt;
 	td->dtv = dtv;
 	return td;
@@ -122,15 +127,20 @@ static void static_init_tls(size_t *aux)
 #endif
 	if (main_tls.align < MIN_TLS_ALIGN) main_tls.align = MIN_TLS_ALIGN;
 
+	__rseq_init_layout(aux);
+
 	libc.tls_align = main_tls.align;
+	if (libc.tls_align < __rseq_align)
+		libc.tls_align = __rseq_align;
 	libc.tls_size = 2*sizeof(void *) + sizeof(struct pthread)
+		+ __rseq_tail
 #ifdef TLS_ABOVE_TP
 		+ main_tls.offset
 #endif
-		+ main_tls.size + main_tls.align
+		+ main_tls.size + libc.tls_align
 		+ MIN_TLS_ALIGN-1 & -MIN_TLS_ALIGN;
 
-	if (libc.tls_size > sizeof builtin_tls) {
+	if (libc.tls_size > sizeof builtin_tls || libc.tls_align > MIN_TLS_ALIGN || __rseq_tail > 0) {
 #ifndef SYS_mmap2
 #define SYS_mmap2 SYS_mmap
 #endif
@@ -148,6 +158,7 @@ static void static_init_tls(size_t *aux)
 	/* Failure to initialize thread pointer is always fatal. */
 	if (__init_tp(__copy_tls(mem)) < 0)
 		a_crash();
+	__rseq_register_main();
 }
 
 weak_alias(static_init_tls, __init_tls);

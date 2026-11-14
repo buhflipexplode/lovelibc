@@ -152,6 +152,15 @@ hidden int __init_tp(void *);
 hidden void *__copy_tls(unsigned char *);
 hidden void __reset_tls();
 
+extern hidden size_t __rseq_align;
+extern hidden size_t __rseq_tail;
+extern hidden size_t __rseq_tls_reserve;
+hidden void __rseq_init_layout(size_t *);
+hidden void __rseq_register_main(void);
+hidden void __rseq_register_thread(void);
+hidden void __rseq_fork_child(void);
+hidden void __rseq_unregister_thread(void);
+
 hidden void __membarrier_init(void);
 hidden void __dl_thread_cleanup(void);
 hidden void __testcancel();
