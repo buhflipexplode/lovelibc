@@ -134,6 +134,7 @@ int munlockall (void);
 void *mremap (void *, size_t, size_t, int, ...);
 int remap_file_pages (void *, size_t, int, size_t, int);
 int memfd_create (const char *, unsigned);
+int memfd_secret (unsigned int);
 int mlock2 (const void *, size_t, unsigned);
 #endif
 
