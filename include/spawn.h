@@ -75,6 +75,14 @@ int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *, int, int);
 int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict, const char *__restrict);
 int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *, int);
 int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *, int);
+int pidfd_spawn(int *__restrict, const char *__restrict,
+	const posix_spawn_file_actions_t *__restrict,
+	const posix_spawnattr_t *__restrict,
+	char *const *__restrict, char *const *__restrict);
+int pidfd_spawnp(int *__restrict, const char *__restrict,
+	const posix_spawn_file_actions_t *__restrict,
+	const posix_spawnattr_t *__restrict,
+	char *const *__restrict, char *const *__restrict);
 #endif
 
 #ifdef __cplusplus

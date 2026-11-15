@@ -287,15 +287,17 @@ fail:
 }
 
 
-int posix_spawn(pid_t *restrict res, const char *restrict path,
-	const posix_spawn_file_actions_t *fa,
+hidden int __posix_spawnx(pid_t *restrict res, int *restrict pidfd,
+	const char *restrict path, const posix_spawn_file_actions_t *restrict fa,
 	const posix_spawnattr_t *restrict attr,
 	char *const argv[restrict], char *const envp[restrict])
 {
 	pid_t pid;
+	int pfd = -1;
 	char stack[1024+PATH_MAX];
 	int ec=0, cs;
 	struct args args;
+	int clone_flags = CLONE_VM|CLONE_VFORK|SIGCHLD;
 
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
 
@@ -316,8 +318,11 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
 		goto fail;
 	}
 
-	pid = __clone(child, stack+sizeof stack,
-		CLONE_VM|CLONE_VFORK|SIGCHLD, &args);
+	if (pidfd)
+		clone_flags |= CLONE_PIDFD;
+
+	pid = __clone(child, stack+sizeof stack, clone_flags,
+		&args, pidfd ? &pfd : 0, 0, 0);
 	close(args.p[1]);
 	UNLOCK(__abort_lock);
 
@@ -330,11 +335,24 @@ int posix_spawn(pid_t *restrict res, const char *restrict path,
 
 	close(args.p[0]);
 
-	if (!ec && res) *res = pid;
+	if (ec) {
+		if (pfd >= 0) __syscall(SYS_close, pfd);
+	} else {
+		if (res) *res = pid;
+		if (pidfd) *pidfd = pfd;
+	}
 
 fail:
 	pthread_sigmask(SIG_SETMASK, &args.oldmask, 0);
 	pthread_setcancelstate(cs, 0);
 
 	return ec;
+}
+
+int posix_spawn(pid_t *restrict res, const char *restrict path,
+	const posix_spawn_file_actions_t *fa,
+	const posix_spawnattr_t *restrict attr,
+	char *const argv[restrict], char *const envp[restrict])
+{
+	return __posix_spawnx(res, 0, path, fa, attr, argv, envp);
 }
