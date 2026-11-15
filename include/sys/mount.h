@@ -5,7 +5,12 @@
 extern "C" {
 #endif
 
+#include <fcntl.h>
 #include <sys/ioctl.h>
+
+#define __NEED_size_t
+#define __NEED_uint64_t
+#include <bits/alltypes.h>
 
 #define BLKROSET   _IO(0x12, 93)
 #define BLKROGET   _IO(0x12, 94)
@@ -56,7 +61,7 @@ extern "C" {
 
 #define MS_RMT_MASK (MS_RDONLY|MS_SYNCHRONOUS|MS_MANDLOCK|MS_I_VERSION|MS_LAZYTIME)
 
-#define MS_MGC_VAL 0xc0ed0000
+#define MS_MGC_VAL 0xC0ED0000
 #define MS_MGC_MSK 0xffff0000
 
 #define MNT_FORCE       1
@@ -64,9 +69,106 @@ extern "C" {
 #define MNT_EXPIRE      4
 #define UMOUNT_NOFOLLOW 8
 
+#if defined(__has_include)
+#if __has_include(<linux/mount.h>)
+#include <linux/mount.h>
+#endif
+#endif
+
+#ifndef OPEN_TREE_CLONE
+#define OPEN_TREE_CLONE 1
+#endif
+#ifndef OPEN_TREE_NAMESPACE
+#define OPEN_TREE_NAMESPACE (1 << 1)
+#endif
+#ifndef OPEN_TREE_CLOEXEC
+#define OPEN_TREE_CLOEXEC O_CLOEXEC
+#endif
+
+#ifndef MOVE_MOUNT_F_SYMLINKS
+#define MOVE_MOUNT_F_SYMLINKS   0x00000001
+#define MOVE_MOUNT_F_AUTOMOUNTS 0x00000002
+#define MOVE_MOUNT_F_EMPTY_PATH 0x00000004
+#define MOVE_MOUNT_T_SYMLINKS   0x00000010
+#define MOVE_MOUNT_T_AUTOMOUNTS 0x00000020
+#define MOVE_MOUNT_T_EMPTY_PATH 0x00000040
+#define MOVE_MOUNT_SET_GROUP    0x00000100
+#endif
+#ifndef MOVE_MOUNT_BENEATH
+#define MOVE_MOUNT_BENEATH      0x00000200
+#endif
+
+#ifndef FSOPEN_CLOEXEC
+#define FSOPEN_CLOEXEC 0x00000001
+enum fsconfig_command {
+	FSCONFIG_SET_FLAG = 0,
+	FSCONFIG_SET_STRING = 1,
+	FSCONFIG_SET_BINARY = 2,
+	FSCONFIG_SET_PATH = 3,
+	FSCONFIG_SET_PATH_EMPTY = 4,
+	FSCONFIG_SET_FD = 5,
+	FSCONFIG_CMD_CREATE = 6,
+	FSCONFIG_CMD_RECONFIGURE = 7,
+	FSCONFIG_CMD_CREATE_EXCL = 8
+};
+#endif
+
+#ifndef FSCONFIG_SET_FLAG
+#define FSCONFIG_SET_FLAG FSCONFIG_SET_FLAG
+#define FSCONFIG_SET_STRING FSCONFIG_SET_STRING
+#define FSCONFIG_SET_BINARY FSCONFIG_SET_BINARY
+#define FSCONFIG_SET_PATH FSCONFIG_SET_PATH
+#define FSCONFIG_SET_PATH_EMPTY FSCONFIG_SET_PATH_EMPTY
+#define FSCONFIG_SET_FD FSCONFIG_SET_FD
+#define FSCONFIG_CMD_CREATE FSCONFIG_CMD_CREATE
+#define FSCONFIG_CMD_RECONFIGURE FSCONFIG_CMD_RECONFIGURE
+#define FSCONFIG_CMD_CREATE_EXCL FSCONFIG_CMD_CREATE_EXCL
+#endif
+
+#ifndef FSMOUNT_CLOEXEC
+#define FSMOUNT_CLOEXEC 0x00000001
+#endif
+#ifndef FSMOUNT_NAMESPACE
+#define FSMOUNT_NAMESPACE 0x00000002
+#endif
+
+#ifndef MOUNT_ATTR_RDONLY
+#define MOUNT_ATTR_RDONLY      0x00000001
+#define MOUNT_ATTR_NOSUID      0x00000002
+#define MOUNT_ATTR_NODEV       0x00000004
+#define MOUNT_ATTR_NOEXEC      0x00000008
+#define MOUNT_ATTR__ATIME      0x00000070
+#define MOUNT_ATTR_RELATIME    0x00000000
+#define MOUNT_ATTR_NOATIME     0x00000010
+#define MOUNT_ATTR_STRICTATIME 0x00000020
+#define MOUNT_ATTR_NODIRATIME  0x00000080
+#endif
+#ifndef MOUNT_ATTR_IDMAP
+#define MOUNT_ATTR_IDMAP       0x00100000
+#endif
+#ifndef MOUNT_ATTR_NOSYMFOLLOW
+#define MOUNT_ATTR_NOSYMFOLLOW 0x00200000
+#endif
+
+#ifndef MOUNT_ATTR_SIZE_VER0
+#define MOUNT_ATTR_SIZE_VER0 32
+struct mount_attr {
+	uint64_t attr_set;
+	uint64_t attr_clr;
+	uint64_t propagation;
+	uint64_t userns_fd;
+};
+#endif
+
 int mount(const char *, const char *, const char *, unsigned long, const void *);
 int umount(const char *);
 int umount2(const char *, int);
+int fsopen(const char *, unsigned int);
+int fsconfig(int, unsigned int, const char *, const void *, int);
+int fsmount(int, unsigned int, unsigned int);
+int move_mount(int, const char *, int, const char *, unsigned int);
+int open_tree(int, const char *, unsigned int);
+int mount_setattr(int, const char *, unsigned int, struct mount_attr *, size_t);
 
 #ifdef __cplusplus
 }
