@@ -21,5 +21,8 @@
 #define REL_TLSDESC     R_AARCH64_TLSDESC
 #define REL_IRELATIVE   R_AARCH64_IRELATIVE
 
-#define CRTJMP(pc,sp) __asm__ __volatile__( \
-	"mov sp,%1 ; br %0" : : "r"(pc), "r"(sp) : "memory" )
+#define CRTJMP(pc,sp) do { \
+	register uintptr_t __z __asm__("x0") = 0; \
+	__asm__ __volatile__( \
+		"mov sp,%1 ; br %0" : : "r"(pc), "r"(sp), "r"(__z) : "memory" ); \
+} while (0)

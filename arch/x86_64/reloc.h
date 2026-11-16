@@ -13,7 +13,7 @@
 #define REL_IRELATIVE   R_X86_64_IRELATIVE
 
 #define CRTJMP(pc,sp) __asm__ __volatile__( \
-	"mov %1,%%rsp ; jmp *%0" : : "r"(pc), "r"(sp) : "memory" )
+	"mov %1,%%rsp ; jmp *%0" : : "r"(pc), "r"(sp), "d"(0) : "memory" )
 
 #define GETFUNCSYM(fp, sym, got) __asm__ ( \
 	".hidden " #sym "\n" \
