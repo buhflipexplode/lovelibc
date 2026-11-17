@@ -1943,22 +1943,54 @@ bad:
 	if (runtime) longjmp(*rtld_fail, 1);
 }
 
-static int is_reserved_lib(const char *name)
+static int match_self_lib(const char *name)
 {
-	if (!name) return 0;
+	static const char *const core_libs[] = {
+		"c", "pthread", "rt", "m", "dl", "util", "xnet", "resolv", "anl"
+	};
+	static const char *const ld_names[] = {
+		"ld-linux-x86-64.so.2",
+		"ld-linux-aarch64.so.1",
+		"ld-linux.so.2",
+		"ld-linux-armhf.so.3",
+	};
+
+	if (!name || !*name) return -1;
 	if (!strcmp(name, ldso.name) || (ldso.shortname && !strcmp(name, ldso.shortname)))
-		return 1;
-	if (name[0]=='l' && name[1]=='i' && name[2]=='b') {
-		static const char reserved[] =
-			"c.pthread.rt.m.dl.util.xnet.";
-		const char *rp, *next;
-		for (rp=reserved; *rp; rp=next) {
-			next = strchr(rp, '.') + 1;
-			if (strncmp(name+3, rp, next-rp) == 0)
-				return 1;
+		return 14;
+
+	const char *slash = strrchr(name, '/');
+	const char *base = slash ? slash + 1 : name;
+
+	if (base[0] == 'l' && base[1] == 'i' && base[2] == 'b') {
+		for (size_t i = 0; i < sizeof core_libs / sizeof core_libs[0]; i++) {
+			if (slash && i < 7) continue;
+			size_t len = strlen(core_libs[i]);
+			if (strncmp(base + 3, core_libs[i], len) == 0) {
+				const char *tail = base + 3 + len;
+				if (strcmp(tail, ".so") == 0 || strncmp(tail, ".so.", 4) == 0)
+					return (int)i;
+			}
 		}
 	}
-	return 0;
+
+	for (size_t i = 0; i < sizeof ld_names / sizeof ld_names[0]; i++) {
+		if (strcmp(base, ld_names[i]) == 0)
+			return (int)(9 + i);
+	}
+
+	if (strncmp(base, "ld-musl-", 8) == 0) {
+		size_t blen = strlen(base);
+		if (blen >= 14 && strcmp(base + blen - 5, ".so.1") == 0)
+			return 13;
+	}
+
+	return -1;
+}
+
+static int is_reserved_lib(const char *name)
+{
+	return match_self_lib(name) >= 0;
 }
 
 static int dso_matches_name(const struct dso *d, const char *name)
@@ -2462,32 +2494,21 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	}
 
 	/* Catch and block attempts to reload the implementation itself */
-	if (name[0]=='l' && name[1]=='i' && name[2]=='b') {
-		static const char reserved[] =
-			"c.pthread.rt.m.dl.util.xnet.";
-		const char *rp, *next;
-		for (rp=reserved; *rp; rp=next) {
-			next = strchr(rp, '.') + 1;
-			if (strncmp(name+3, rp, next-rp) == 0)
-				break;
-		}
-		if (*rp) {
-			if (ldd_mode) {
-				/* Track which names have been resolved
-				 * and only report each one once. */
-				static unsigned reported;
-				unsigned mask = 1U<<(rp-reserved);
-				if (!(reported & mask)) {
-					reported |= mask;
-					dprintf(1, "\t%s => %s (%p)\n",
-						name, ldso.name,
-						ldso.base);
-				}
+	int self_id = match_self_lib(name);
+	if (self_id >= 0) {
+		if (ldd_mode && self_id < 14) {
+			/* Track which names have been resolved
+			 * and only report each one once. */
+			static unsigned char ldd_reported[16];
+			if (!ldd_reported[self_id]) {
+				ldd_reported[self_id] = 1;
+				dprintf(1, "\t%s => %s (%p)\n",
+					name, ldso.name,
+					ldso.base);
 			}
-			is_self = 1;
 		}
+		is_self = 1;
 	}
-	if (!strcmp(name, ldso.name)) is_self = 1;
 	if (is_self) {
 		if (nsid == 0 && !ldso.prev) {
 			ns->tail->next = &ldso;
