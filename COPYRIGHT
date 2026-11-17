@@ -2,6 +2,7 @@ musl as a whole is licensed under the following standard MIT license:
 
 ----------------------------------------------------------------------
 Copyright © 2005-2020 Rich Felker, et al.
+Copyright © 2026 buhflipexplode <buhflipexplode@proton.me>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -40,6 +41,7 @@ Benjamin Peterson
 Bobby Bingham
 Boris Brezillon
 Brent Cook
+buhflipexplode
 Chris Spiegel
 Clément Vasseur
 Daniel Micay
