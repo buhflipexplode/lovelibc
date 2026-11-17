@@ -59,4 +59,6 @@ __libc_stack_end;
 __rseq_offset;
 __rseq_size;
 __rseq_flags;
+
+__libc_single_threaded;
 };

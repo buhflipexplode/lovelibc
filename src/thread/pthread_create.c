@@ -4,6 +4,7 @@
 #include "libc.h"
 #include "lock.h"
 #include <sys/mman.h>
+#include <sys/single_threaded.h>
 #include <string.h>
 #include <stddef.h>
 
@@ -366,7 +367,9 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	}
 
 	__tl_lock();
+	char prev_single = __libc_single_threaded;
 	if (!libc.threads_minus_1++) libc.need_locks = 1;
+	__libc_single_threaded = 0;
 	ret = __clone((c11 ? start_c11 : start), stack, flags, args, &new->tid, TP_ADJ(new), &__thread_list_lock);
 
 	/* All clone failures translate to EAGAIN. If explicit scheduling
@@ -390,7 +393,10 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 		new->next->prev = new;
 		new->prev->next = new;
 	} else {
-		if (!--libc.threads_minus_1) libc.need_locks = 0;
+		if (!--libc.threads_minus_1) {
+			libc.need_locks = 0;
+			if (prev_single) __libc_single_threaded = 1;
+		}
 	}
 	__tl_unlock();
 	__restore_sigs(&set);
