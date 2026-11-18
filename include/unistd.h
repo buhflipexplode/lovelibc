@@ -181,6 +181,7 @@ long syscall(long, ...);
 int execvpe(const char *, char *const [], char *const []);
 int issetugid(void);
 int getentropy(void *, size_t);
+void closefrom(int);
 extern int optreset;
 #endif
 

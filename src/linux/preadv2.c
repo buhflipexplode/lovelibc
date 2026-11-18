@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include <sys/uio.h>
 #include <unistd.h>
+#include <errno.h>
 #include "syscall.h"
 
 ssize_t preadv2(int fd, const struct iovec *iov, int count, off_t ofs, int flags)
@@ -12,6 +13,10 @@ ssize_t preadv2(int fd, const struct iovec *iov, int count, off_t ofs, int flags
 			(long)(ofs), (long)(ofs>>32));
 	}
 #endif
-	return syscall_cp(SYS_preadv2, fd, iov, count,
+	long r = __syscall_cp(SYS_preadv2, fd, iov, count,
 		(long)(ofs), (long)(ofs>>32), flags);
+	if (r == -ENOSYS && flags) r = -ENOTSUP;
+	return __syscall_ret(r);
 }
+
+weak_alias(preadv2, preadv64v2);
