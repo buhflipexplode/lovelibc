@@ -1,3 +1,4 @@
+#undef _FORTIFY_SOURCE
 #include <stdarg.h>
 #include <sys/socket.h>
 #include <stdio.h>
@@ -12,6 +13,7 @@
 #include "lock.h"
 #include "fork_impl.h"
 #include "locale_impl.h"
+#include "stdio_chk.h"
 
 static volatile int lock[1];
 static char log_ident[32];
@@ -82,7 +84,7 @@ static int is_lost_conn(int e)
 	return e==ECONNREFUSED || e==ECONNRESET || e==ENOTCONN || e==EPIPE;
 }
 
-static void _vsyslog(int priority, const char *message, va_list ap)
+static void _vsyslog(int priority, const char *message, va_list ap, int flag)
 {
 	char timebuf[16];
 	time_t now;
@@ -94,8 +96,6 @@ static void _vsyslog(int priority, const char *message, va_list ap)
 	int hlen;
 	int fd;
 
-	if (log_fd < 0) __openlog();
-
 	if (!(priority & LOG_FACMASK)) priority |= log_facility;
 
 	now = time(NULL);
@@ -106,8 +106,9 @@ static void _vsyslog(int priority, const char *message, va_list ap)
 	l = snprintf(buf, sizeof buf, "<%d>%s %n%s%s%.0d%s: ",
 		priority, timebuf, &hlen, log_ident, "["+!pid, pid, "]"+!pid);
 	errno = errno_save;
-	l2 = vsnprintf(buf+l, sizeof buf - l, message, ap);
+	l2 = __vsnprintf_chk_impl(buf+l, sizeof buf - l, message, ap, flag);
 	if (l2 >= 0) {
+		if (log_fd < 0) __openlog();
 		if (l2 >= sizeof buf - l) l = sizeof buf - 1;
 		else l += l2;
 		if (buf[l-1] != '\n') buf[l++] = '\n';
@@ -125,22 +126,35 @@ static void _vsyslog(int priority, const char *message, va_list ap)
 	}
 }
 
-static void __vsyslog(int priority, const char *message, va_list ap)
+void __vsyslog_chk(int priority, int flag, const char *message, va_list ap)
 {
 	int cs;
 	if (!(log_mask & LOG_MASK(priority&7)) || (priority&~0x3ff)) return;
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
 	LOCK(lock);
-	_vsyslog(priority, message, ap);
+	_vsyslog(priority, message, ap, flag);
 	UNLOCK(lock);
 	pthread_setcancelstate(cs, 0);
+}
+
+void __syslog_chk(int priority, int flag, const char *message, ...)
+{
+	va_list ap;
+	va_start(ap, message);
+	__vsyslog_chk(priority, flag, message, ap);
+	va_end(ap);
+}
+
+static void __vsyslog(int priority, const char *message, va_list ap)
+{
+	__vsyslog_chk(priority, 0, message, ap);
 }
 
 void syslog(int priority, const char *message, ...)
 {
 	va_list ap;
 	va_start(ap, message);
-	__vsyslog(priority, message, ap);
+	__vsyslog_chk(priority, 0, message, ap);
 	va_end(ap);
 }
 

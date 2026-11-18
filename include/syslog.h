@@ -93,6 +93,33 @@ typedef struct {
 #endif
 #endif
 
+#ifdef __FORTIFY_LEVEL
+#define __NEED___isoc_va_list
+#include <bits/alltypes.h>
+
+void __syslog_chk(int, int, const char *, ...);
+void __vsyslog_chk(int, int, const char *, __isoc_va_list);
+
+__fortify_gnu_inline void syslog(int __pri, const char *__fmt, ...)
+{
+#ifdef __clang__
+	__builtin_va_list __ap;
+	__builtin_va_start(__ap, __fmt);
+	__vsyslog_chk(__pri, (__FORTIFY_LEVEL >= 2), __fmt, __ap);
+	__builtin_va_end(__ap);
+#else
+	__syslog_chk(__pri, (__FORTIFY_LEVEL >= 2), __fmt, __builtin_va_arg_pack());
+#endif
+}
+
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+__fortify_gnu_inline void vsyslog(int __pri, const char *__fmt, __isoc_va_list __ap)
+{
+	__vsyslog_chk(__pri, (__FORTIFY_LEVEL >= 2), __fmt, __ap);
+}
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif
