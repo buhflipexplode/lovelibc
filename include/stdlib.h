@@ -19,6 +19,7 @@ extern "C" {
 #define __NEED_wchar_t
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 #define __NEED_int32_t
+#define __NEED_uint32_t
 #endif
 
 #include <bits/alltypes.h>
@@ -181,6 +182,9 @@ int jrand48_r(unsigned short int [3], struct drand48_data *__restrict, long int 
 int srand48_r(long int, struct drand48_data *);
 int seed48_r(unsigned short int [3], struct drand48_data *);
 int lcong48_r(unsigned short int [7], struct drand48_data *);
+uint32_t arc4random(void);
+void arc4random_buf(void *, size_t);
+uint32_t arc4random_uniform(uint32_t);
 #endif
 
 #ifdef _GNU_SOURCE
