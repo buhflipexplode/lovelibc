@@ -187,6 +187,13 @@ void arc4random_buf(void *, size_t);
 uint32_t arc4random_uniform(uint32_t);
 #endif
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
+	|| defined(_GNU_SOURCE)
+void free_sized(void *, size_t);
+void free_aligned_sized(void *, size_t, size_t);
+#endif
+
 #ifdef _GNU_SOURCE
 int ptsname_r(int, char *, size_t);
 char *ecvt(double, int, int *, int *);
