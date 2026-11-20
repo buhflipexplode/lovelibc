@@ -78,6 +78,51 @@ typedef struct {
 
 void *dlvsym(void *__restrict, const char *__restrict, const char *__restrict);
 int dladdr1(const void *, Dl_info *, void **, int);
+
+#include <elf.h>
+
+struct link_map;
+
+#if defined(__i386__)
+#define DLFO_STRUCT_HAS_EH_DBASE 1
+#define DLFO_STRUCT_HAS_EH_COUNT 0
+#define DLFO_EH_SEGMENT_TYPE PT_GNU_EH_FRAME
+#elif defined(__arm__) && !defined(__aarch64__)
+#define DLFO_STRUCT_HAS_EH_DBASE 0
+#define DLFO_STRUCT_HAS_EH_COUNT 1
+#define DLFO_EH_SEGMENT_TYPE PT_ARM_EXIDX
+#else
+#define DLFO_STRUCT_HAS_EH_DBASE 0
+#define DLFO_STRUCT_HAS_EH_COUNT 0
+#define DLFO_EH_SEGMENT_TYPE PT_GNU_EH_FRAME
+#endif
+
+#define DLFO_FLAG_SFRAME ((__extension__ 1ULL) << 0)
+
+struct dl_find_object {
+	__extension__ unsigned long long int dlfo_flags;
+	void *dlfo_map_start;
+	void *dlfo_map_end;
+	struct link_map *dlfo_link_map;
+	void *dlfo_eh_frame;
+#if DLFO_STRUCT_HAS_EH_DBASE
+	void *dlfo_eh_dbase;
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
+	unsigned int __dlfo_eh_dbase_pad;
+#endif
+#endif
+#if DLFO_STRUCT_HAS_EH_COUNT
+	int dlfo_eh_count;
+	unsigned int __dlfo_eh_count_pad;
+#endif
+	void *dlfo_sframe;
+#if defined(__SIZEOF_POINTER__) && __SIZEOF_POINTER__ == 4
+	unsigned int __dlfo_sframe_pad;
+#endif
+	__extension__ unsigned long long int __dlfo_reserved[6];
+};
+
+int _dl_find_object(void *, struct dl_find_object *);
 #endif
 
 #if _REDIR_TIME64

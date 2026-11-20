@@ -25,6 +25,7 @@
 #include "libc.h"
 #include "lock.h"
 #include "dynlink.h"
+#include "dl_find_object.h"
 #include "ifunc.h"
 
 static size_t ldso_page_size;
@@ -5195,6 +5196,52 @@ int dladdr(const void *addr_arg, Dl_info *info)
 int dladdr1(const void *addr_arg, Dl_info *info, void **extra_info, int flags)
 {
 	return do_dladdr(addr_arg, info, extra_info, flags);
+}
+
+int _dl_find_object(void *addr, struct dl_find_object *result)
+{
+	struct dso *p;
+	int locked, ret = -1;
+
+	if (!addr || !result)
+		return -1;
+
+	locked = dynlink_rdlock();
+	for (int n = 0; n < TOTAL_NS_MAX && ret < 0; n++) {
+		for (p = dso_ns[n].head; p; p = p->next) {
+			if (DL_FDPIC && p->loadmap) {
+				size_t i;
+				uintptr_t min_start = UINTPTR_MAX, max_end = 0;
+				int hit = 0;
+				for (i = 0; i < p->loadmap->nsegs; i++) {
+					uintptr_t s = p->loadmap->segs[i].addr;
+					uintptr_t m = p->loadmap->segs[i].p_memsz;
+					if (!m) continue;
+					if (s < min_start) min_start = s;
+					if (s + m > max_end) max_end = s + m;
+					if ((uintptr_t)addr - s < m) hit = 1;
+				}
+				if (hit) {
+					*result = (struct dl_find_object){0};
+					result->dlfo_map_start = (void *)min_start;
+					result->dlfo_map_end = (void *)max_end;
+					result->dlfo_link_map = (struct link_map *)p;
+					ret = 0;
+					break;
+				}
+			} else if (p->phdr && p->phnum > 0) {
+				size_t entsz = p->phentsize ? p->phentsize : sizeof(Phdr);
+				if (__dl_match_phdrs((uintptr_t)addr, (uintptr_t)p->base,
+				    p->phdr, (size_t)p->phnum, entsz,
+				    (struct link_map *)p, result) == 0) {
+					ret = 0;
+					break;
+				}
+			}
+		}
+	}
+	dynlink_unlock(locked);
+	return ret;
 }
 
 static const char *get_dso_origin(struct dso *p)
