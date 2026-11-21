@@ -731,7 +731,8 @@ static int symver_classify(struct dso *dso, size_t sym_idx, Sym *sym, const stru
 
 	if (ndx >= dso->nverinfo || !dso->verinfo || !dso->verinfo[ndx].name)
 		return 0;
-	if (sym->st_shndx && !dso->verinfo[ndx].is_def)
+	if (sym->st_shndx && !dso->verinfo[ndx].is_def
+	    && (dso != app_dso || (sym->st_info & 0xf) != STT_OBJECT))
 		return 0;
 	if (dso->verinfo[ndx].hash != req->hash)
 		return 0;
