@@ -13,11 +13,18 @@ int __set_thread_area(void *p)
 	for (size_t *v = libc.auxv; *v; v+=2) {
 		if (v[0]==AT_HWCAP) {
 			v[1] &= ~BITRANGE(42,63); /* 42-47 are SME */
+			__hwcap = v[1];
 		} else if (v[0]==AT_HWCAP2) {
 			v[1] &= ~(BITRANGE(23,30)
 			        | BITRANGE(37,42)
 			        | BITRANGE(57,62));
-		} else if (v[0]==AT_HWCAP3 || v[0]==AT_HWCAP4) {
+			__hwcap2 = v[1];
+		} else if (v[0]==AT_HWCAP3) {
+			__hwcap3 = 0;
+			v[0] = AT_IGNORE;
+			v[1] = 0;
+		} else if (v[0]==AT_HWCAP4) {
+			__hwcap4 = 0;
 			v[0] = AT_IGNORE;
 			v[1] = 0;
 		}
