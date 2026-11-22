@@ -305,6 +305,197 @@ static int addrcmp(const void *_a, const void *_b)
 	return b->sortkey - a->sortkey;
 }
 
+enum {
+	NSS_SUCCESS = 0,
+	NSS_NOTFOUND = 1,
+	NSS_UNAVAIL = 2,
+	NSS_TRYAGAIN = 3
+};
+
+enum {
+	NSS_ACT_CONTINUE = 0,
+	NSS_ACT_RETURN = 1
+};
+
+static int nss_ieq(const char *s, size_t n, const char *lit)
+{
+	size_t i;
+	for (i = 0; i < n; i++) {
+		if (!lit[i] || tolower((unsigned char)s[i]) != tolower((unsigned char)lit[i]))
+			return 0;
+	}
+	return lit[n] == '\0';
+}
+
+static int nss_parse_status(const char *s, size_t n)
+{
+	if (nss_ieq(s, n, "success")) return NSS_SUCCESS;
+	if (nss_ieq(s, n, "notfound")) return NSS_NOTFOUND;
+	if (nss_ieq(s, n, "unavail")) return NSS_UNAVAIL;
+	if (nss_ieq(s, n, "tryagain")) return NSS_TRYAGAIN;
+	return -1;
+}
+
+static int nss_parse_action(const char *s, size_t n)
+{
+	if (nss_ieq(s, n, "return")) return NSS_ACT_RETURN;
+	if (nss_ieq(s, n, "continue")) return NSS_ACT_CONTINUE;
+	if (nss_ieq(s, n, "merge")) return NSS_ACT_CONTINUE;
+	return -1;
+}
+
+static const char *nss_parse_actions(const char *p, int act[4])
+{
+	act[NSS_SUCCESS] = NSS_ACT_RETURN;
+	act[NSS_NOTFOUND] = NSS_ACT_CONTINUE;
+	act[NSS_UNAVAIL] = NSS_ACT_CONTINUE;
+	act[NSS_TRYAGAIN] = NSS_ACT_CONTINUE;
+
+	while (*p == ' ' || *p == '\t') p++;
+	while (*p == '[') {
+		p++;
+		while (*p && *p != ']') {
+			int neg = 0, st, a;
+			const char *ss, *as;
+			size_t sl, al;
+			while (*p == ' ' || *p == '\t') p++;
+			if (!*p || *p == ']') break;
+			if (*p == '!') {
+				neg = 1;
+				p++;
+			}
+			ss = p;
+			while (*p && *p != '=' && *p != ' ' && *p != '\t' && *p != ']') p++;
+			sl = p - ss;
+			while (*p == ' ' || *p == '\t') p++;
+			if (*p != '=') {
+				while (*p && *p != ' ' && *p != '\t' && *p != ']') p++;
+				continue;
+			}
+			p++;
+			while (*p == ' ' || *p == '\t') p++;
+			as = p;
+			while (*p && *p != ' ' && *p != '\t' && *p != ']') p++;
+			al = p - as;
+			st = nss_parse_status(ss, sl);
+			a = nss_parse_action(as, al);
+			if (st >= 0 && a >= 0) {
+				if (neg) {
+					int i;
+					for (i = 0; i < 4; i++)
+						if (i != st) act[i] = a;
+				} else {
+					act[st] = a;
+				}
+			}
+		}
+		if (*p == ']') p++;
+		while (*p == ' ' || *p == '\t') p++;
+	}
+	return p;
+}
+
+static int nss_run_service(const char *svc, size_t len, const int act[4],
+	struct address buf[static MAXADDRS], char canon[static 256],
+	const char *name, int family, int *best_cnt, int *best_err)
+{
+	int r, st;
+	if (len == 5 && !memcmp(svc, "files", 5)) {
+		r = name_from_hosts(buf, canon, name, family);
+		if (r > 0) {
+			*best_cnt = r;
+			st = NSS_SUCCESS;
+		} else if (r == 0) {
+			st = NSS_NOTFOUND;
+		} else if (r == EAI_NODATA) {
+			*best_err = EAI_NODATA;
+			st = NSS_NOTFOUND;
+		} else {
+			*best_err = r;
+			st = NSS_UNAVAIL;
+		}
+	} else if (len == 3 && !memcmp(svc, "dns", 3)) {
+		r = name_from_dns_search(buf, canon, name, family);
+		if (r > 0) {
+			*best_cnt = r;
+			st = NSS_SUCCESS;
+		} else if (r == EAI_AGAIN) {
+			*best_err = r;
+			st = NSS_TRYAGAIN;
+		} else if (r == EAI_FAIL || r == EAI_SYSTEM) {
+			*best_err = r;
+			st = NSS_UNAVAIL;
+		} else {
+			if (r < 0 && *best_err != EAI_NODATA) *best_err = r;
+			st = NSS_NOTFOUND;
+		}
+	} else {
+		st = NSS_UNAVAIL;
+	}
+	return act[st] == NSS_ACT_RETURN;
+}
+
+static int nss_hosts_lookup(struct address buf[static MAXADDRS],
+	char canon[static 256], const char *name, int family)
+{
+	unsigned char _buf[1024];
+	FILE _f, *f;
+	char line[1024];
+	int found_hosts = 0;
+	int best_cnt = 0, best_err = 0;
+
+	f = __fopen_rb_ca("/etc/nsswitch.conf", &_f, _buf, sizeof _buf);
+	if (f) {
+		while (fgets(line, sizeof line, f)) {
+			size_t l = strlen(line);
+			char *p, *c;
+			int act[4];
+			if (l == sizeof line - 1 && line[l - 1] != '\n') {
+				int ch;
+				while ((ch = getc(f)) != EOF && ch != '\n');
+			}
+			c = strchr(line, '#');
+			if (c) *c = 0;
+			p = line;
+			while (*p == ' ' || *p == '\t') p++;
+			if (strncmp(p, "hosts", 5) != 0) continue;
+			p += 5;
+			while (*p == ' ' || *p == '\t') p++;
+			if (*p != ':') continue;
+			p++;
+			found_hosts = 1;
+			while (*p) {
+				const char *svc;
+				size_t len;
+				while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+				if (!*p) break;
+				svc = p;
+				while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '[') p++;
+				len = p - svc;
+				if (!len) {
+					p = (char *)nss_parse_actions(p, act);
+					continue;
+				}
+				p = (char *)nss_parse_actions(p, act);
+				if (nss_run_service(svc, len, act, buf, canon, name, family, &best_cnt, &best_err))
+					break;
+			}
+			break;
+		}
+		__fclose_ca(f);
+	}
+
+	if (!found_hosts) {
+		static const int def_act[4] = {
+			NSS_ACT_RETURN, NSS_ACT_CONTINUE, NSS_ACT_CONTINUE, NSS_ACT_CONTINUE
+		};
+		if (!nss_run_service("files", 5, def_act, buf, canon, name, family, &best_cnt, &best_err))
+			nss_run_service("dns", 3, def_act, buf, canon, name, family, &best_cnt, &best_err);
+	}
+
+	return best_cnt > 0 ? best_cnt : best_err;
+}
+
 int __lookup_name(struct address buf[static MAXADDRS], char canon[static 256], const char *name, int family, int flags)
 {
 	int cnt = 0, i, j;
@@ -330,8 +521,7 @@ int __lookup_name(struct address buf[static MAXADDRS], char canon[static 256], c
 	cnt = name_from_null(buf, name, family, flags);
 	if (!cnt) cnt = name_from_numeric(buf, name, family);
 	if (!cnt && !(flags & AI_NUMERICHOST)) {
-		cnt = name_from_hosts(buf, canon, name, family);
-		if (!cnt) cnt = name_from_dns_search(buf, canon, name, family);
+		cnt = nss_hosts_lookup(buf, canon, name, family);
 	}
 	if (cnt<=0) return cnt ? cnt : EAI_NONAME;
 

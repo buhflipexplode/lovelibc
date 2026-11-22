@@ -103,6 +103,11 @@ struct res_sym {
 #define RES_SNGLKUP	0x00200000
 #define RES_SNGLKUPREOP	0x00400000
 #define RES_USE_DNSSEC	0x00800000
+#define RES_NOTLDQUERY	0x01000000
+#define RES_NORELOAD	0x02000000
+#define RES_TRUSTAD	0x04000000
+#define RES_NOAAAA	0x08000000
+#define RES_STRICTERR	0x10000000
 
 #define RES_DEFAULT	(RES_RECURSE|RES_DEFNAMES|RES_DNSRCH|RES_NOIP6DOTINT)
 
@@ -131,6 +136,20 @@ int res_querydomain(const char *, const char *, int, int, unsigned char *, int);
 int res_search(const char *, int, int, unsigned char *, int);
 int res_mkquery(int, const char *, int, int, const unsigned char *, int, const unsigned char*, unsigned char *, int);
 int res_send(const unsigned char *, int, unsigned char *, int);
+int res_ninit(res_state);
+int __res_ninit(res_state);
+void res_nclose(res_state);
+void __res_nclose(res_state);
+int res_nmkquery(res_state, int, const char *, int, int, const unsigned char *, int, const unsigned char *, unsigned char *, int);
+int __res_nmkquery(res_state, int, const char *, int, int, const unsigned char *, int, const unsigned char *, unsigned char *, int);
+int res_nquery(res_state, const char *, int, int, unsigned char *, int);
+int __res_nquery(res_state, const char *, int, int, unsigned char *, int);
+int res_nquerydomain(res_state, const char *, const char *, int, int, unsigned char *, int);
+int __res_nquerydomain(res_state, const char *, const char *, int, int, unsigned char *, int);
+int res_nsearch(res_state, const char *, int, int, unsigned char *, int);
+int __res_nsearch(res_state, const char *, int, int, unsigned char *, int);
+int res_nsend(res_state, const unsigned char *, int, unsigned char *, int);
+int __res_nsend(res_state, const unsigned char *, int, unsigned char *, int);
 int dn_comp(const char *, unsigned char *, int, unsigned char **, unsigned char **);
 int dn_expand(const unsigned char *, const unsigned char *, const unsigned char *, char *, int);
 int dn_skipname(const unsigned char *, const unsigned char *);
