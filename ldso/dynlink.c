@@ -1948,7 +1948,7 @@ bad:
 static int match_self_lib(const char *name)
 {
 	static const char *const core_libs[] = {
-		"c", "pthread", "rt", "m", "dl", "util", "xnet", "resolv", "anl"
+		"c", "pthread", "rt", "m", "dl", "util", "xnet", "resolv", "anl", "mvec"
 	};
 	static const char *const ld_names[] = {
 		"ld-linux-x86-64.so.2",
@@ -1959,7 +1959,7 @@ static int match_self_lib(const char *name)
 
 	if (!name || !*name) return -1;
 	if (!strcmp(name, ldso.name) || (ldso.shortname && !strcmp(name, ldso.shortname)))
-		return 14;
+		return 15;
 
 	const char *slash = strrchr(name, '/');
 	const char *base = slash ? slash + 1 : name;
@@ -1970,7 +1970,7 @@ static int match_self_lib(const char *name)
 			size_t len = strlen(core_libs[i]);
 			if (strncmp(base + 3, core_libs[i], len) == 0) {
 				const char *tail = base + 3 + len;
-				if (strcmp(tail, ".so") == 0 || strncmp(tail, ".so.", 4) == 0)
+				if (strcmp(tail, ".so") == 0 || (strncmp(tail, ".so.", 4) == 0 && tail[4]))
 					return (int)i;
 			}
 		}
@@ -1978,13 +1978,13 @@ static int match_self_lib(const char *name)
 
 	for (size_t i = 0; i < sizeof ld_names / sizeof ld_names[0]; i++) {
 		if (strcmp(base, ld_names[i]) == 0)
-			return (int)(9 + i);
+			return (int)(10 + i);
 	}
 
 	if (strncmp(base, "ld-musl-", 8) == 0) {
 		size_t blen = strlen(base);
 		if (blen >= 14 && strcmp(base + blen - 5, ".so.1") == 0)
-			return 13;
+			return 14;
 	}
 
 	return -1;
@@ -2498,11 +2498,11 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	/* Catch and block attempts to reload the implementation itself */
 	int self_id = match_self_lib(name);
 	if (self_id >= 0) {
-		if (ldd_mode && self_id < 14) {
+		if (ldd_mode && self_id < 15) {
 			/* Track which names have been resolved
 			 * and only report each one once. */
 			static unsigned char ldd_reported[16];
-			if (!ldd_reported[self_id]) {
+			if ((size_t)self_id < sizeof ldd_reported && !ldd_reported[self_id]) {
 				ldd_reported[self_id] = 1;
 				dprintf(1, "\t%s => %s (%p)\n",
 					name, ldso.name,
