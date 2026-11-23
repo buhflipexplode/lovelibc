@@ -76,10 +76,12 @@ static void libc_start_init(void)
 	uintptr_t p = (uintptr_t)&__preinit_array_start;
 	for (; p<(uintptr_t)&__preinit_array_end; p+=sizeof(void(*)()))
 		((void (*)(int, char **, char **))(*(void (**)(void))p))(start_argc, start_argv, __environ);
-	_init();
-	uintptr_t a = (uintptr_t)&__init_array_start;
-	for (; a<(uintptr_t)&__init_array_end; a+=sizeof(void(*)()))
-		((void (*)(int, char **, char **))(*(void (**)(void))a))(start_argc, start_argv, __environ);
+	if (!libc.app_has_init) {
+		_init();
+		uintptr_t a = (uintptr_t)&__init_array_start;
+		for (; a<(uintptr_t)&__init_array_end; a+=sizeof(void(*)()))
+			((void (*)(int, char **, char **))(*(void (**)(void))a))(start_argc, start_argv, __environ);
+	}
 }
 
 weak_alias(libc_start_init, __libc_start_init);
@@ -121,6 +123,7 @@ static int libc_start_main_stage2(int (*main)(int,char **,char **), int argc, ch
 
 	start_argc = argc;
 	start_argv = argv;
+	libc.app_has_init = (init != 0);
 	__libc_start_init();
 	if (init)
 		init(argc, argv, __environ);

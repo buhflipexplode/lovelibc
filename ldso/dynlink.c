@@ -3277,19 +3277,21 @@ static void do_init_fini(struct dso **queue)
 
 		pthread_mutex_unlock(&init_fini_lock);
 
+		if (!(p == app_dso && libc.app_has_init)) {
 #ifndef NO_LEGACY_INITFINI
-		if ((dyn[0] & (1<<DT_INIT)) && dyn[DT_INIT]) {
-			if (ld_debug_mask & D_FILES)
-				ld_dbg(D_FILES, "calling init: %s", p->name);
-			fpaddr(p, dyn[DT_INIT])();
-		}
+			if ((dyn[0] & (1<<DT_INIT)) && dyn[DT_INIT]) {
+				if (ld_debug_mask & D_FILES)
+					ld_dbg(D_FILES, "calling init: %s", p->name);
+				fpaddr(p, dyn[DT_INIT])();
+			}
 #endif
-		if (dyn[0] & (1<<DT_INIT_ARRAY)) {
-			size_t n = dyn[DT_INIT_ARRAYSZ]/sizeof(size_t);
-			if (n && (ld_debug_mask & D_FILES))
-				ld_dbg(D_FILES, "calling init_array (%zu): %s", n, p->name);
-			size_t *fn = laddr(p, dyn[DT_INIT_ARRAY]);
-			while (n--) ((void (*)(void))*fn++)();
+			if (dyn[0] & (1<<DT_INIT_ARRAY)) {
+				size_t n = dyn[DT_INIT_ARRAYSZ]/sizeof(size_t);
+				if (n && (ld_debug_mask & D_FILES))
+					ld_dbg(D_FILES, "calling init_array (%zu): %s", n, p->name);
+				size_t *fn = laddr(p, dyn[DT_INIT_ARRAY]);
+				while (n--) ((void (*)(void))*fn++)();
+			}
 		}
 
 		pthread_mutex_lock(&init_fini_lock);

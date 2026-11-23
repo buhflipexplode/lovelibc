@@ -21,6 +21,7 @@ struct __libc {
 	char can_do_threads;
 	char threaded;
 	char secure;
+	char app_has_init;
 	volatile signed char need_locks;
 	int threads_minus_1;
 	size_t *auxv;
