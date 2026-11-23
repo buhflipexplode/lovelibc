@@ -54,13 +54,14 @@ int malloc_trim(size_t pad)
 			struct meta *head = ctx.active[sc];
 			if (!head) continue;
 			struct meta *m = head;
-			do {
+			for (;;) {
 				struct meta *next = m->next;
 				uint32_t all_mask = (uint32_t)(((uint64_t)2 << m->last_idx) - 1);
 				uint32_t fmask = ((uint32_t)m->avail_mask | (uint32_t)m->freed_mask) & all_mask;
 				if (fmask == all_mask && m->freeable && m->maplen) {
 					size_t mlen = (size_t)m->maplen * 4096UL;
 					if (mlen <= budget || pad == 0) {
+						int removed_head = (m == head);
 						dequeue(&ctx.active[sc], m);
 						ctx.usage_by_class[sc] -= (size_t)m->last_idx + 1;
 						batch[nbatch].base = m->mem;
@@ -68,11 +69,17 @@ int malloc_trim(size_t pad)
 						nbatch++;
 						free_meta(m);
 						budget = budget > mlen ? budget - mlen : 0;
-						if (nbatch == 32) break;
+						if (nbatch == 32 || !ctx.active[sc] || !budget)
+							break;
+						if (removed_head) {
+							head = m = ctx.active[sc];
+							continue;
+						}
 					}
 				}
 				m = next;
-			} while (ctx.active[sc] && m != head);
+				if (m == head) break;
+			}
 		}
 
 		if (nbatch > 0) {
