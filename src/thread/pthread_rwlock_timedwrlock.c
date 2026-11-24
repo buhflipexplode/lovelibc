@@ -13,7 +13,13 @@ static int rwlock_clockwrlock_impl(pthread_rwlock_t *restrict rw, clockid_t clk,
 	if (!rw->_rw_shared && (rw->_rw_lock & 0x7fffffff) == 0x7fffffff
 	    && rw->_rw_owner == __pthread_self()->tid)
 		return EDEADLK;
-	
+
+	int queued_wr = 0;
+	if (rw->_rw_kind == 2) {
+		a_inc(&rw->_rw_wr_waiters);
+		queued_wr = 1;
+	}
+
 	int spins = 100;
 	while (spins-- && rw->_rw_lock && !rw->_rw_waiters) a_spin();
 
@@ -24,8 +30,10 @@ static int rwlock_clockwrlock_impl(pthread_rwlock_t *restrict rw, clockid_t clk,
 		a_cas(&rw->_rw_lock, r, t);
 		r = __timedwait(&rw->_rw_lock, t, clk, at, rw->_rw_shared^128);
 		a_dec(&rw->_rw_waiters);
-		if (r && r != EINTR) return r;
+		if (r && r != EINTR) break;
 	}
+	if (queued_wr && a_fetch_add(&rw->_rw_wr_waiters, -1) == 1)
+		__wake(&rw->_rw_wr_waiters, -1, rw->_rw_shared^128);
 	return r;
 }
 

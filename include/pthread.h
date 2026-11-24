@@ -259,6 +259,38 @@ int pthread_mutexattr_setrobust_np(pthread_mutexattr_t *, int);
 #define PTHREAD_ATTR_NO_SIGMASK_NP (-1)
 int pthread_attr_setsigmask_np(pthread_attr_t *, const sigset_t *);
 int pthread_attr_getsigmask_np(const pthread_attr_t *, sigset_t *);
+
+#define PTHREAD_RWLOCK_PREFER_READER_NP 0
+#define PTHREAD_RWLOCK_PREFER_WRITER_NP 1
+#define PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP 2
+#define PTHREAD_RWLOCK_DEFAULT_NP PTHREAD_RWLOCK_PREFER_READER_NP
+int pthread_rwlockattr_getkind_np(const pthread_rwlockattr_t *__restrict, int *__restrict);
+int pthread_rwlockattr_setkind_np(pthread_rwlockattr_t *, int);
+
+int pthread_attr_setaffinity_np(pthread_attr_t *, size_t, const cpu_set_t *);
+int pthread_attr_getaffinity_np(const pthread_attr_t *, size_t, cpu_set_t *);
+
+#include <bits/setjmp.h>
+
+struct __cancel_jmp_buf_tag {
+	__jmp_buf __cancel_jmp_buf;
+	int __mask_was_saved;
+};
+
+typedef struct {
+	struct __cancel_jmp_buf_tag __cancel_jmp_buf[1];
+	void *__pad[4];
+} __pthread_unwind_buf_t __attribute__((__aligned__));
+
+#ifdef __i386__
+void __pthread_register_cancel(__pthread_unwind_buf_t *) __attribute__((__regparm__(1)));
+void __pthread_unregister_cancel(__pthread_unwind_buf_t *) __attribute__((__regparm__(1)));
+_Noreturn void __pthread_unwind_next(__pthread_unwind_buf_t *) __attribute__((__regparm__(1)));
+#else
+void __pthread_register_cancel(__pthread_unwind_buf_t *);
+void __pthread_unregister_cancel(__pthread_unwind_buf_t *);
+_Noreturn void __pthread_unwind_next(__pthread_unwind_buf_t *);
+#endif
 #endif
 
 #if _REDIR_TIME64

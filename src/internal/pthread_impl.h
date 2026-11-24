@@ -46,6 +46,7 @@ struct pthread {
 	size_t guard_size;
 	void *result;
 	struct __ptcb *cancelbuf;
+	void *cancel_unwind_buf;
 	void **tsd;
 	struct {
 		volatile void *volatile head;
@@ -85,7 +86,13 @@ enum {
 #define _a_sched __u.__i[3*__SU+1]
 #define _a_policy __u.__i[3*__SU+2]
 #define _a_prio __u.__i[3*__SU+3]
+#define _a_cpuset __u.__s[sizeof(long)==8 ? 5 : 7]
 #define _a_sigmask __u.__s[sizeof(long)==8 ? 6 : 8]
+
+struct __attr_cpuset {
+	size_t size;
+	unsigned char data[];
+};
 #define _m_type __u.__i[0]
 #define _m_lock __u.__vi[1]
 #define _m_waiters __u.__vi[2]
@@ -108,6 +115,8 @@ enum {
 #define _rw_waiters __u.__vi[1]
 #define _rw_shared __u.__i[2]
 #define _rw_owner __u.__vi[3]
+#define _rw_kind __u.__i[4]
+#define _rw_wr_waiters __u.__vi[5]
 #define _b_lock __u.__vi[0]
 #define _b_waiters __u.__vi[1]
 #define _b_limit __u.__i[2]

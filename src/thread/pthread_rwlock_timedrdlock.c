@@ -15,9 +15,16 @@ static int rwlock_clockrdlock_impl(pthread_rwlock_t *restrict rw, clockid_t clk,
 		return EDEADLK;
 	
 	int spins = 100;
-	while (spins-- && rw->_rw_lock && !rw->_rw_waiters) a_spin();
+	while (spins-- && rw->_rw_lock && !rw->_rw_waiters
+	    && !(rw->_rw_kind == 2 && rw->_rw_wr_waiters > 0)) a_spin();
 
 	while ((r=__pthread_rwlock_tryrdlock(rw))==EBUSY) {
+		int w;
+		if (rw->_rw_kind == 2 && (w = rw->_rw_wr_waiters) > 0) {
+			r = __timedwait(&rw->_rw_wr_waiters, w, clk, at, rw->_rw_shared^128);
+			if (r && r != EINTR) return r;
+			continue;
+		}
 		if (!(r=rw->_rw_lock) || (r&0x7fffffff)!=0x7fffffff) continue;
 		t = r | 0x80000000;
 		a_inc(&rw->_rw_waiters);

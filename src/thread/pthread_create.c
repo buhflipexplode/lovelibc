@@ -11,6 +11,10 @@
 static void dummy_0()
 {
 }
+static void dummy_unwind(struct pthread *self)
+{
+	(void)self;
+}
 weak_alias(dummy_0, __acquire_ptc);
 weak_alias(dummy_0, __release_ptc);
 weak_alias(dummy_0, __pthread_tsd_run_dtors);
@@ -18,6 +22,7 @@ weak_alias(dummy_0, __cxa_thread_run_dtors);
 weak_alias(dummy_0, __do_orphaned_stdio_locks);
 weak_alias(dummy_0, __dl_thread_cleanup);
 weak_alias(dummy_0, __membarrier_init);
+weak_alias(dummy_unwind, __pthread_unwind_chain);
 
 static int tl_lock_count;
 static int tl_lock_waiters;
@@ -68,6 +73,8 @@ _Noreturn void __pthread_exit(void *result)
 		self->cancelbuf = self->cancelbuf->__next;
 		f(x);
 	}
+	if (self->cancel_unwind_buf)
+		__pthread_unwind_chain(self);
 
 	__cxa_thread_run_dtors();
 	__pthread_tsd_run_dtors();
@@ -347,7 +354,7 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	struct start_args *args = (void *)stack;
 	args->start_func = entry;
 	args->start_arg = arg;
-	args->control = attr._a_sched ? 1 : 0;
+	args->control = (attr._a_sched || attr._a_cpuset) ? 1 : 0;
 
 	/* Application signals (but not the synccall signal) must be
 	 * blocked before the thread list lock can be taken, to ensure
@@ -378,9 +385,17 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	 * clean up all transient resource usage before returning. */
 	if (ret < 0) {
 		ret = -EAGAIN;
-	} else if (attr._a_sched) {
-		ret = __syscall(SYS_sched_setscheduler,
-			new->tid, attr._a_policy, &attr._a_prio);
+	} else if (args->control) {
+		int err = 0;
+		if (attr._a_sched)
+			err = __syscall(SYS_sched_setscheduler,
+				new->tid, attr._a_policy, &attr._a_prio);
+		if (!err && attr._a_cpuset) {
+			const struct __attr_cpuset *cs = (const void *)attr._a_cpuset;
+			err = __syscall(SYS_sched_setaffinity,
+				new->tid, cs->size, cs->data);
+		}
+		ret = err;
 		if (a_swap(&args->control, ret ? 3 : 0)==2)
 			__wake(&args->control, 1, 1);
 		if (ret)
