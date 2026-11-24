@@ -5,3 +5,5 @@ double lgamma(double x)
 {
 	return __lgamma_r(x, &__signgam);
 }
+
+weak_alias(lgamma, gamma);

@@ -17,3 +17,11 @@ int strerror_r(int err, char *buf, size_t buflen)
 }
 
 weak_alias(strerror_r, __xpg_strerror_r);
+
+char *__gnu_strerror_r(int err, char *buf, size_t buflen)
+{
+	if (!buf || !buflen)
+		return strerror(err);
+	(void)strerror_r(err, buf, buflen);
+	return buf;
+}

@@ -819,6 +819,17 @@ static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso,
 static Sym *lookup_dso_sym(struct dso *dso, const char *s, uint32_t *h, uint32_t gh, uint32_t gho, size_t ghm, int need_def, const struct symver_req *req)
 {
 	uint32_t *ght;
+	uint32_t h_gnu = 0;
+	if (dso == &ldso && (req->mode == SYMVER_EXACT || req->mode == SYMVER_DLVSYM)
+	    && !strcmp(s, "strerror_r")) {
+		static const struct symver_req unreq = { .mode = SYMVER_UNVER };
+		s = "__gnu_strerror_r";
+		gh = gnu_hash(s);
+		gho = gh / (8*sizeof(size_t));
+		ghm = 1ul << gh % (8*sizeof(size_t));
+		h = &h_gnu;
+		req = &unreq;
+	}
 	if ((ght = dso->ghashtab))
 		return gnu_lookup_filtered(gh, ght, dso, s, gho, ghm, need_def, req);
 	if (!*h) *h = sysv_hash(s);
