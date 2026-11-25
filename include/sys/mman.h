@@ -113,6 +113,16 @@ extern "C" {
 #define MFD_CLOEXEC 0x0001U
 #define MFD_ALLOW_SEALING 0x0002U
 #define MFD_HUGETLB 0x0004U
+
+#ifndef PKEY_UNRESTRICTED
+#define PKEY_UNRESTRICTED 0x0
+#endif
+#ifndef PKEY_DISABLE_ACCESS
+#define PKEY_DISABLE_ACCESS 0x1
+#endif
+#ifndef PKEY_DISABLE_WRITE
+#define PKEY_DISABLE_WRITE 0x2
+#endif
 #endif
 
 #include <bits/mman.h>
@@ -136,6 +146,11 @@ int remap_file_pages (void *, size_t, int, size_t, int);
 int memfd_create (const char *, unsigned);
 int memfd_secret (unsigned int);
 int mlock2 (const void *, size_t, unsigned);
+int pkey_alloc (unsigned int, unsigned int);
+int pkey_free (int);
+int pkey_mprotect (void *, size_t, int, int);
+int pkey_get (int);
+int pkey_set (int, unsigned int);
 #endif
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)

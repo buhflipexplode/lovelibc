@@ -132,6 +132,19 @@ enum fsconfig_command {
 #define FSMOUNT_NAMESPACE 0x00000002
 #endif
 
+#ifndef FSPICK_CLOEXEC
+#define FSPICK_CLOEXEC          0x00000001
+#endif
+#ifndef FSPICK_SYMLINK_NOFOLLOW
+#define FSPICK_SYMLINK_NOFOLLOW 0x00000002
+#endif
+#ifndef FSPICK_NO_AUTOMOUNT
+#define FSPICK_NO_AUTOMOUNT     0x00000004
+#endif
+#ifndef FSPICK_EMPTY_PATH
+#define FSPICK_EMPTY_PATH       0x00000008
+#endif
+
 #ifndef MOUNT_ATTR_RDONLY
 #define MOUNT_ATTR_RDONLY      0x00000001
 #define MOUNT_ATTR_NOSUID      0x00000002
@@ -169,6 +182,7 @@ int fsmount(int, unsigned int, unsigned int);
 int move_mount(int, const char *, int, const char *, unsigned int);
 int open_tree(int, const char *, unsigned int);
 int mount_setattr(int, const char *, unsigned int, struct mount_attr *, size_t);
+int fspick(int, const char *, unsigned int);
 
 #ifdef __cplusplus
 }
