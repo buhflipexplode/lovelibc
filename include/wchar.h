@@ -200,6 +200,13 @@ wctype_t  wctype(const char *);
 #endif
 #endif
 
+#if defined(_DEFAULT_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE) \
+ || (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE+0 >= 202405L) \
+ || (defined(_XOPEN_SOURCE) && _XOPEN_SOURCE+0 >= 800)
+size_t wcslcpy(wchar_t *__restrict, const wchar_t *__restrict, size_t);
+size_t wcslcat(wchar_t *__restrict, const wchar_t *__restrict, size_t);
+#endif
+
 #ifdef __FORTIFY_LEVEL
 wchar_t *__wmemcpy_chk(wchar_t *__restrict, const wchar_t *__restrict, size_t, size_t);
 wchar_t *__wmemmove_chk(wchar_t *, const wchar_t *, size_t, size_t);

@@ -55,6 +55,11 @@ static void dummy_unregister_range(size_t start, size_t len)
 weak_alias(dummy_unregister, __unregister_atfork);
 weak_alias(dummy_unregister_range, __unregister_atfork_range);
 
+void __unregister_at_quick_exit(void *);
+void __unregister_at_quick_exit_range(size_t, size_t);
+weak_alias(dummy_unregister, __unregister_at_quick_exit);
+weak_alias(dummy_unregister_range, __unregister_at_quick_exit_range);
+
 static void cxa_finalize_match(void *dso, size_t start, size_t len)
 {
 	struct fl *fl;
@@ -86,6 +91,7 @@ void __cxa_finalize(void *dso)
 {
 	if (dso) {
 		cxa_finalize_match(dso, 0, 0);
+		__unregister_at_quick_exit(dso);
 		__unregister_atfork(dso);
 	}
 }
@@ -94,6 +100,7 @@ void __cxa_finalize_range(size_t start, size_t len)
 {
 	if (len) {
 		cxa_finalize_match(0, start, len);
+		__unregister_at_quick_exit_range(start, len);
 		__unregister_atfork_range(start, len);
 	}
 }

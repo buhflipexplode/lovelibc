@@ -6,3 +6,5 @@ int getpagesize(void)
 {
 	return PAGE_SIZE;
 }
+
+weak_alias(getpagesize, __getpagesize);

@@ -210,6 +210,9 @@ typedef struct _IO_cookie_io_functions_t {
 } cookie_io_functions_t;
 
 FILE *fopencookie(void *, const char *, cookie_io_functions_t);
+struct obstack;
+int obstack_printf(struct obstack *__restrict, const char *__restrict, ...);
+int obstack_vprintf(struct obstack *__restrict, const char *__restrict, __isoc_va_list);
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)

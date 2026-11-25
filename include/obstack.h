@@ -5,7 +5,10 @@
 extern "C" {
 #endif
 
+#include <features.h>
 #include <string.h>
+#define __NEED___isoc_va_list
+#include <bits/alltypes.h>
 
 #ifndef __PTRDIFF_TYPE__
 #include <stddef.h>
@@ -53,6 +56,8 @@ int _obstack_begin_1(struct obstack *, int, int,
 	void *(*)(void *, long), void (*)(void *, void *), void *);
 int _obstack_memory_used(struct obstack *);
 void __obstack_free(struct obstack *, void *);
+int obstack_printf(struct obstack *__restrict, const char *__restrict, ...);
+int obstack_vprintf(struct obstack *__restrict, const char *__restrict, __isoc_va_list);
 
 #define __BPTR_ALIGN(B, P, A) \
 	((B) + ((((P) - (B)) + (A)) & ~(PTR_INT_TYPE)(A)))

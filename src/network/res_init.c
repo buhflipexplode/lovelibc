@@ -243,5 +243,6 @@ int res_init(void)
 	return res_ninit(__res_state());
 }
 
+weak_alias(res_init, __res_init);
 weak_alias(res_ninit, __res_ninit);
 weak_alias(res_nclose, __res_nclose);
