@@ -137,6 +137,14 @@ struct hostent *gethostbyname2(const char *, int);
 int gethostbyaddr_r(const void *, socklen_t, int, struct hostent *, char *, size_t, struct hostent **, int *);
 int getservbyport_r(int, const char *, struct servent *, char *, size_t, struct servent **);
 int getservbyname_r(const char *, const char *, struct servent *, char *, size_t, struct servent **);
+int gethostent_r(struct hostent *__restrict, char *__restrict, size_t, struct hostent **__restrict, int *__restrict);
+int getnetent_r(struct netent *__restrict, char *__restrict, size_t, struct netent **__restrict, int *__restrict);
+int getnetbyname_r(const char *__restrict, struct netent *__restrict, char *__restrict, size_t, struct netent **__restrict, int *__restrict);
+int getnetbyaddr_r(uint32_t, int, struct netent *__restrict, char *__restrict, size_t, struct netent **__restrict, int *__restrict);
+int getprotoent_r(struct protoent *__restrict, char *__restrict, size_t, struct protoent **__restrict);
+int getprotobyname_r(const char *__restrict, struct protoent *__restrict, char *__restrict, size_t, struct protoent **__restrict);
+int getprotobynumber_r(int, struct protoent *__restrict, char *__restrict, size_t, struct protoent **__restrict);
+int getservent_r(struct servent *__restrict, char *__restrict, size_t, struct servent **__restrict);
 #define EAI_NODATA     -5
 #define EAI_ADDRFAMILY -9
 #define EAI_INPROGRESS -100

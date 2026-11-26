@@ -43,6 +43,10 @@ struct passwd *fgetpwent(FILE *);
 int putpwent(const struct passwd *, FILE *);
 #endif
 
+#if defined(_DEFAULT_SOURCE) || defined(_BSD_SOURCE) || defined(_GNU_SOURCE)
+int getpwent_r(struct passwd *__restrict, char *__restrict, size_t, struct passwd **__restrict);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
