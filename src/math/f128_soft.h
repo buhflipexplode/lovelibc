@@ -1,0 +1,291 @@
+#ifndef F128_SOFT_H
+#define F128_SOFT_H
+
+#include <errno.h>
+#include <fenv.h>
+#include <float.h>
+#include <stdint.h>
+#include <string.h>
+#include "features.h"
+#include "libm.h"
+
+#if defined(__FLOAT128__) || defined(__SIZEOF_FLOAT128__)
+__extension__ typedef __float128 f128_abi_t;
+#else
+typedef long double f128_abi_t;
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+__extension__ typedef _Complex float __attribute__((mode(TC))) cf128_abi_t;
+#else
+typedef _Complex long double cf128_abi_t;
+#endif
+
+typedef struct {
+	uint64_t lo;
+	uint64_t hi;
+} f128_u;
+
+typedef struct {
+	f128_u hi;
+	f128_u lo;
+} dd128_u;
+
+#define F128_C(h, l) ((f128_u){ (l), (h) })
+
+#define F128_EXP_BIAS    16383
+#define F128_SIGN_BIT    (1ULL << 63)
+#define F128_EXP_MASK    0x7fffULL
+#define F128_FRAC_HI     ((1ULL << 48) - 1)
+#define F128_IMPLICIT    (1ULL << 48)
+#define F128_INF_HI      0x7fff000000000000ULL
+#define F128_NAN_HI      0x7fff800000000000ULL
+
+static inline f128_u f128_from_abi(f128_abi_t f)
+{
+	uint64_t w[2];
+	memcpy(w, &f, 16);
+#if __BYTE_ORDER == 1234
+	return (f128_u){ w[0], w[1] };
+#else
+	return (f128_u){ w[1], w[0] };
+#endif
+}
+
+static inline f128_abi_t f128_to_abi(f128_u u)
+{
+	uint64_t w[2];
+	f128_abi_t f;
+#if __BYTE_ORDER == 1234
+	w[0] = u.lo;
+	w[1] = u.hi;
+#else
+	w[0] = u.hi;
+	w[1] = u.lo;
+#endif
+	memcpy(&f, w, 16);
+	return f;
+}
+
+static inline void cf128_from_abi(cf128_abi_t c, f128_u *re, f128_u *im)
+{
+	f128_abi_t parts[2];
+	memcpy(parts, &c, 32);
+	*re = f128_from_abi(parts[0]);
+	*im = f128_from_abi(parts[1]);
+}
+
+static inline cf128_abi_t cf128_to_abi(f128_u re, f128_u im)
+{
+	f128_abi_t parts[2];
+	cf128_abi_t c;
+	parts[0] = f128_to_abi(re);
+	parts[1] = f128_to_abi(im);
+	memcpy(&c, parts, 32);
+	return c;
+}
+
+static inline int f128_sign(f128_u a)
+{
+	return (int)(a.hi >> 63);
+}
+
+static inline int f128_exp(f128_u a)
+{
+	return (int)((a.hi >> 48) & F128_EXP_MASK);
+}
+
+static inline int f128_is_nan(f128_u a)
+{
+	return f128_exp(a) == 0x7fff && (((a.hi & F128_FRAC_HI) | a.lo) != 0);
+}
+
+static inline int f128_is_snan(f128_u a)
+{
+	return f128_is_nan(a) && !(a.hi & (1ULL << 47));
+}
+
+static inline int f128_is_inf(f128_u a)
+{
+	return (a.hi & ~F128_SIGN_BIT) == F128_INF_HI && a.lo == 0;
+}
+
+static inline int f128_is_zero(f128_u a)
+{
+	return ((a.hi & ~F128_SIGN_BIT) | a.lo) == 0;
+}
+
+static inline int f128_is_finite(f128_u a)
+{
+	return f128_exp(a) != 0x7fff;
+}
+
+static inline f128_u f128_zero(int sign)
+{
+	return (f128_u){ 0, sign ? F128_SIGN_BIT : 0 };
+}
+
+static inline f128_u f128_inf(int sign)
+{
+	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | F128_INF_HI };
+}
+
+static inline f128_u f128_nan(int sign)
+{
+	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | F128_NAN_HI };
+}
+
+static inline f128_u f128_quiet_nan(f128_u a)
+{
+	return (f128_u){ a.lo, a.hi | (1ULL << 47) };
+}
+
+static inline f128_u f128_abs(f128_u a)
+{
+	return (f128_u){ a.lo, a.hi & ~F128_SIGN_BIT };
+}
+
+static inline f128_u f128_neg(f128_u a)
+{
+	return (f128_u){ a.lo, a.hi ^ F128_SIGN_BIT };
+}
+
+static inline f128_u f128_copysign(f128_u x, f128_u y)
+{
+	return (f128_u){ x.lo, (x.hi & ~F128_SIGN_BIT) | (y.hi & F128_SIGN_BIT) };
+}
+
+static inline f128_u f128_one(int sign)
+{
+	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | (16383ULL << 48) };
+}
+
+static inline f128_u f128_half(int sign)
+{
+	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | (16382ULL << 48) };
+}
+
+static inline f128_u f128_two(int sign)
+{
+	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | (16384ULL << 48) };
+}
+
+hidden f128_u __f128_domain(f128_u a);
+hidden f128_u __f128_pole(int sign);
+hidden f128_u __f128_overflow(int sign);
+hidden f128_u __f128_underflow(f128_u x);
+
+hidden f128_u __f128_round_pack(int sign, int32_t exp, uint64_t sh, uint64_t sl,
+	uint64_t tail, int sticky);
+hidden f128_u __f128_add(f128_u a, f128_u b);
+hidden f128_u __f128_sub(f128_u a, f128_u b);
+hidden f128_u __f128_mul(f128_u a, f128_u b);
+hidden f128_u __f128_div(f128_u a, f128_u b);
+hidden f128_u __f128_fma(f128_u a, f128_u b, f128_u c);
+hidden f128_u __f128_sqrt(f128_u a);
+hidden int __f128_cmp(f128_u a, f128_u b, int *unordered);
+hidden int __f128_eq(f128_u a, f128_u b);
+hidden int __f128_lt(f128_u a, f128_u b);
+hidden int __f128_le(f128_u a, f128_u b);
+hidden int __f128_gt(f128_u a, f128_u b);
+hidden int __f128_ge(f128_u a, f128_u b);
+
+hidden f128_u __f128_from_i64(int64_t v);
+hidden f128_u __f128_from_u64(uint64_t v);
+hidden f128_u __f128_from_double(double d);
+hidden double __f128_to_double(f128_u a);
+hidden f128_u __f128_from_ld80(long double ld);
+hidden long double __f128_to_ld80(f128_u a);
+
+hidden f128_u __f128_trunc(f128_u a);
+hidden f128_u __f128_floor(f128_u a);
+hidden f128_u __f128_ceil(f128_u a);
+hidden f128_u __f128_round(f128_u a);
+hidden f128_u __f128_frexp(f128_u a, int *eptr);
+hidden f128_u __f128_ldexp(f128_u a, int n);
+hidden f128_u __f128_modf(f128_u a, f128_u *iptr);
+hidden f128_u __f128_fmod(f128_u a, f128_u b);
+hidden int __f128_is_odd_int(f128_u a);
+hidden int __f128_is_int(f128_u a);
+
+hidden dd128_u __f128_dd_add(dd128_u a, dd128_u b);
+hidden dd128_u __f128_dd_sub(dd128_u a, dd128_u b);
+hidden dd128_u __f128_dd_mul(dd128_u a, dd128_u b);
+hidden dd128_u __f128_dd_div(dd128_u a, dd128_u b);
+hidden dd128_u __f128_dd_add_q(dd128_u a, f128_u b);
+hidden dd128_u __f128_dd_mul_q(dd128_u a, f128_u b);
+
+hidden int __f128_rem_pio2(f128_u a, f128_u *rhi, f128_u *rlo);
+
+hidden f128_u __f128_exp(f128_u a);
+hidden f128_u __f128_exp_dd(dd128_u x);
+hidden f128_u __f128_exp2(f128_u a);
+hidden f128_u __f128_expm1(f128_u a);
+hidden dd128_u __f128_log_dd(f128_u a);
+hidden f128_u __f128_log(f128_u a);
+hidden f128_u __f128_log2(f128_u a);
+hidden f128_u __f128_log10(f128_u a);
+hidden f128_u __f128_log1p(f128_u a);
+hidden f128_u __f128_pow(f128_u x, f128_u y);
+hidden f128_u __f128_hypot(f128_u x, f128_u y);
+hidden f128_u __f128_cbrt(f128_u x);
+
+hidden f128_u __f128_sin(f128_u x);
+hidden f128_u __f128_cos(f128_u x);
+hidden void __f128_sincos(f128_u x, f128_u *s, f128_u *c);
+hidden void __f128_sincos_dd(f128_u x, dd128_u *s_out, dd128_u *c_out);
+hidden dd128_u __f128_sin_kernel_dd(dd128_u r);
+hidden f128_u __f128_tan(f128_u x);
+hidden f128_u __f128_atan(f128_u x);
+hidden f128_u __f128_atan2(f128_u y, f128_u x);
+hidden f128_u __f128_asin(f128_u x);
+hidden f128_u __f128_acos(f128_u x);
+
+hidden f128_u __f128_sinh(f128_u x);
+hidden f128_u __f128_cosh(f128_u x);
+hidden f128_u __f128_tanh(f128_u x);
+hidden f128_u __f128_asinh(f128_u x);
+hidden f128_u __f128_acosh(f128_u x);
+hidden f128_u __f128_atanh(f128_u x);
+
+hidden f128_u __f128_erf(f128_u x);
+hidden f128_u __f128_erfc(f128_u x);
+hidden f128_u __f128_lgamma(f128_u x);
+hidden f128_u __f128_tgamma(f128_u x);
+
+hidden f128_u __f128_j0(f128_u x);
+hidden f128_u __f128_j1(f128_u x);
+hidden f128_u __f128_jn(int n, f128_u x);
+hidden f128_u __f128_y0(f128_u x);
+hidden f128_u __f128_y1(f128_u x);
+hidden f128_u __f128_yn(int n, f128_u x);
+
+#define F128_PI_HI          F128_C(0x4000921fb54442d1ULL, 0x8469898cc51701b8ULL)
+#define F128_PI_LO          F128_C(0x3f8dcd129024e088ULL, 0xa67cc74020bbea64ULL)
+#define F128_PI_2_HI        F128_C(0x3fff921fb54442d1ULL, 0x8469898cc51701b8ULL)
+#define F128_PI_2_LO        F128_C(0x3f8ccd129024e088ULL, 0xa67cc74020bbea64ULL)
+#define F128_PI_4_HI        F128_C(0x3ffe921fb54442d1ULL, 0x8469898cc51701b8ULL)
+#define F128_PI_4_LO        F128_C(0x3f8bcd129024e088ULL, 0xa67cc74020bbea64ULL)
+#define F128_LN2_HI         F128_C(0x3ffe62e42fefa39eULL, 0xf35793c7673007e6ULL)
+#define F128_LN2_LO         F128_C(0xbf8a2a17e1979b31ULL, 0xace93a4ebe5d148fULL)
+#define F128_LN10_HI        F128_C(0x400026bb1bbb5551ULL, 0x582dd4adac5705a6ULL)
+#define F128_LN10_LO        F128_C(0x3f8c451c51fd9f3bULL, 0x4bbf21d078c3d040ULL)
+#define F128_INV_LN2_HI     F128_C(0x3fff71547652b82fULL, 0xe1777d0ffda0d23aULL)
+#define F128_INV_LN2_LO     F128_C(0x3f8df4475abbd546ULL, 0xeb4ad2c45928b367ULL)
+#define F128_INV_LN10_HI    F128_C(0x3ffdbcb7b1526e50ULL, 0xe32a6ab7555f5a68ULL)
+#define F128_INV_LN10_LO    F128_C(0xbf8b1e6e08e5cfedULL, 0xd1b2efee2e0695d8ULL)
+#define F128_SQRT_PI_HI     F128_C(0x3fffc5bf891b4ef6ULL, 0xaa79c3b0520d5db9ULL)
+#define F128_SQRT_PI_LO     F128_C(0x3f8cc1ff1c90aa37ULL, 0xb1d9296e50805e9fULL)
+#define F128_TWO_SQRT_PI_HI F128_C(0x3fff20dd750429b6ULL, 0xd11ae3a914fed7feULL)
+#define F128_TWO_SQRT_PI_LO F128_C(0xbf8de5df5fb2f8a2ULL, 0x9e0c574632f53e7aULL)
+#define F128_INV_PI_HI      F128_C(0x3ffd45f306dc9c88ULL, 0x2a53f84eafa3ea6aULL)
+#define F128_INV_PI_LO      F128_C(0xbf8b11f924eb5336ULL, 0x1de37df00d74e2a1ULL)
+#define F128_EULER_HI       F128_C(0x3ffe2788cfc6fb61ULL, 0x8f49a37c7f0202a6ULL)
+#define F128_EULER_LO       F128_C(0xbf8ca54af1899e28ULL, 0x4d19ff379fe10661ULL)
+#define F128_LOG10_2_HI     F128_C(0x3ffd34413509f79fULL, 0xef311f12b35816f9ULL)
+#define F128_LOG10_2_LO     F128_C(0x3f8a17826ad30c54ULL, 0x3d1f3498a5e6f26bULL)
+#define F128_PIO2_1         F128_C(0x3fff921fb54442d1ULL, 0x8469898cc51701b8ULL)
+#define F128_PIO2_2         F128_C(0x3f8ccd129024e088ULL, 0xa67cc74020bbea64ULL)
+#define F128_PIO2_3         F128_C(0xbf1a3b19376bad7dULL, 0xe19c72fec8841abaULL)
+
+#endif

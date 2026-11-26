@@ -390,6 +390,14 @@ double      jn(int, double);
 double      y0(double);
 double      y1(double);
 double      yn(int, double);
+
+long double j0l(long double);
+long double j1l(long double);
+long double jnl(int, long double);
+
+long double y0l(long double);
+long double y1l(long double);
+long double ynl(int, long double);
 #endif
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
@@ -433,6 +441,97 @@ long double exp10l(long double);
 double      pow10(double);
 float       pow10f(float);
 long double pow10l(long double);
+#endif
+
+#if defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_TYPES_EXT__) \
+	|| defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#if defined(__FLOAT128__) || defined(__FLT128_MANT_DIG__) \
+	|| (defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ == 113)
+#if defined(__clang__)
+# ifdef __is_identifier
+#  if __is_identifier(_Float128)
+#   define __NEED_TYPEDEF_Float128 1
+#  endif
+# else
+#  define __NEED_TYPEDEF_Float128 1
+# endif
+#elif defined(__GNUC__)
+# ifdef __cplusplus
+#  if __GNUC__ < 13
+#   define __NEED_TYPEDEF_Float128 1
+#  endif
+# else
+#  if __GNUC__ < 7
+#   define __NEED_TYPEDEF_Float128 1
+#  endif
+# endif
+#else
+# define __NEED_TYPEDEF_Float128 1
+#endif
+#ifdef __NEED_TYPEDEF_Float128
+# undef __NEED_TYPEDEF_Float128
+# ifndef __DEFINED__Float128
+#  define __DEFINED__Float128
+#  if defined(__FLOAT128__) || defined(__SIZEOF_FLOAT128__)
+__extension__ typedef __float128 _Float128;
+#  else
+typedef long double _Float128;
+#  endif
+# endif
+#endif
+
+_Float128   acosf128(_Float128);
+_Float128   acoshf128(_Float128);
+_Float128   asinf128(_Float128);
+_Float128   asinhf128(_Float128);
+_Float128   atanf128(_Float128);
+_Float128   atanhf128(_Float128);
+_Float128   atan2f128(_Float128, _Float128);
+_Float128   cosf128(_Float128);
+_Float128   coshf128(_Float128);
+_Float128   sinf128(_Float128);
+_Float128   sinhf128(_Float128);
+_Float128   tanf128(_Float128);
+_Float128   tanhf128(_Float128);
+
+_Float128   expf128(_Float128);
+_Float128   exp2f128(_Float128);
+_Float128   expm1f128(_Float128);
+_Float128   logf128(_Float128);
+_Float128   log10f128(_Float128);
+_Float128   log1pf128(_Float128);
+_Float128   log2f128(_Float128);
+_Float128   powf128(_Float128, _Float128);
+_Float128   cbrtf128(_Float128);
+_Float128   sqrtf128(_Float128);
+_Float128   hypotf128(_Float128, _Float128);
+_Float128   fmaf128(_Float128, _Float128, _Float128);
+
+_Float128   ceilf128(_Float128);
+_Float128   copysignf128(_Float128, _Float128);
+_Float128   fabsf128(_Float128);
+_Float128   floorf128(_Float128);
+_Float128   fmodf128(_Float128, _Float128);
+_Float128   frexpf128(_Float128, int *);
+_Float128   ldexpf128(_Float128, int);
+long        lroundf128(_Float128);
+long long   llroundf128(_Float128);
+_Float128   modff128(_Float128, _Float128 *);
+_Float128   roundf128(_Float128);
+_Float128   truncf128(_Float128);
+
+_Float128   erff128(_Float128);
+_Float128   erfcf128(_Float128);
+_Float128   lgammaf128(_Float128);
+_Float128   tgammaf128(_Float128);
+_Float128   j0f128(_Float128);
+_Float128   j1f128(_Float128);
+_Float128   jnf128(int, _Float128);
+_Float128   y0f128(_Float128);
+_Float128   y1f128(_Float128);
+_Float128   ynf128(int, _Float128);
+#endif
 #endif
 
 #ifdef __cplusplus

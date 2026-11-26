@@ -138,6 +138,74 @@ long double complex clog10l(long double complex);
 long double complex __clog10l(long double complex);
 #endif
 
+#if defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_TYPES_EXT__) \
+	|| defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
+#if defined(__FLOAT128__) || defined(__FLT128_MANT_DIG__) \
+	|| (defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ == 113)
+#if defined(__clang__)
+# ifdef __is_identifier
+#  if __is_identifier(_Float128)
+#   define __NEED_TYPEDEF_Float128 1
+#  endif
+# else
+#  define __NEED_TYPEDEF_Float128 1
+# endif
+#elif defined(__GNUC__)
+# ifdef __cplusplus
+#  if __GNUC__ < 13
+#   define __NEED_TYPEDEF_Float128 1
+#  endif
+# else
+#  if __GNUC__ < 7
+#   define __NEED_TYPEDEF_Float128 1
+#  endif
+# endif
+#else
+# define __NEED_TYPEDEF_Float128 1
+#endif
+#ifdef __NEED_TYPEDEF_Float128
+# undef __NEED_TYPEDEF_Float128
+# ifndef __DEFINED__Float128
+#  define __DEFINED__Float128
+#  if defined(__FLOAT128__) || defined(__SIZEOF_FLOAT128__)
+__extension__ typedef __float128 _Float128;
+#  else
+typedef long double _Float128;
+#  endif
+# endif
+#endif
+
+#if defined(__GNUC__) || defined(__clang__)
+__extension__ typedef _Complex float __attribute__((mode(TC))) __musl_cf128_t;
+#else
+typedef _Complex long double __musl_cf128_t;
+#endif
+
+#ifndef __cplusplus
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L) \
+	|| defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_TYPES_EXT__)
+#if defined(__clang__)
+#define CMPLXF128(x, y) (+(__extension__ (union { __musl_cf128_t __z; _Float128 __xy[2]; }){ .__xy = { (_Float128)(x), (_Float128)(y) } }.__z))
+#elif defined(_Imaginary_I)
+#define CMPLXF128(x, y) ((_Float128)(x) + _Imaginary_I*(_Float128)(y))
+#else
+#define CMPLXF128(x, y) (__extension__ __builtin_complex((_Float128)(x), (_Float128)(y)))
+#endif
+#endif
+#endif
+
+_Float128 cabsf128(__musl_cf128_t);
+__musl_cf128_t ccosf128(__musl_cf128_t);
+__musl_cf128_t cexpf128(__musl_cf128_t);
+__musl_cf128_t clogf128(__musl_cf128_t);
+__musl_cf128_t csinf128(__musl_cf128_t);
+__musl_cf128_t csqrtf128(__musl_cf128_t);
+__musl_cf128_t ctanf128(__musl_cf128_t);
+__musl_cf128_t cpowf128(__musl_cf128_t, __musl_cf128_t);
+#endif
+#endif
+
 #ifdef __cplusplus
 }
 #endif
