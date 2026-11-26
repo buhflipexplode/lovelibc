@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <errno.h>
+#include "libc.h"
 #include "syscall.h"
 
 static int wrapper_cmp(const void *v1, const void *v2, void *cmp)
@@ -117,3 +118,4 @@ int scandirat64(int dfd, const char *restrict path, struct dirent64 ***restrict 
 }
 
 weak_alias(scandir, scandir64);
+weak_alias(scandirat64, scandirat);

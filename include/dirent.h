@@ -65,6 +65,7 @@ int getdents(int, struct dirent *, size_t);
 
 #ifdef _GNU_SOURCE
 int versionsort(const struct dirent **, const struct dirent **);
+int scandirat(int, const char *__restrict, struct dirent ***__restrict, int (*)(const struct dirent *), int (*)(const struct dirent **, const struct dirent **));
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)
