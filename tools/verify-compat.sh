@@ -59,7 +59,12 @@ for sym in \
 	closefrom free_sized free_aligned_sized \
 	strtof128 strtof128_l strfromf128 \
 	parse_printf_format __res_state res_ninit res_nclose \
-	__gnu_strerror_r gamma gammaf gammal
+	__gnu_strerror_r gamma gammaf gammal \
+	pthread_rwlockattr_setkind_np pthread_attr_setaffinity_np \
+	__pthread_register_cancel pkey_get epoll_pwait2 fspick \
+	__cxa_at_quick_exit wcslcpy obstack_printf \
+	scandirat getttyent getpwent_r getprotobyname_r \
+	logf128 cabsf128 j0l monstartup _mcleanup
 do
 	check_sym "$sym"
 done
@@ -84,20 +89,42 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 	cat > "$TMPD/smoke.c" <<'EOF'
 #define _GNU_SOURCE
 #define _ISOC23_SOURCE
+#define __STDC_WANT_IEC_60559_TYPES_EXT__ 1
 #include <assert.h>
+#include <complex.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <iconv.h>
+#include <locale.h>
 #include <math.h>
+#include <netdb.h>
+#include <obstack.h>
 #include <printf.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <resolv.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/single_threaded.h>
+#include <ttyent.h>
 #include <unistd.h>
+#include <wchar.h>
 
+extern void *__libc_stack_end;
 extern int __pthread_key_create(pthread_key_t *, void (*)(void *));
 extern double gamma(double);
+extern void monstartup(unsigned long, unsigned long);
+extern void _mcleanup(void);
+
+static void *obs_alloc(size_t n) { return malloc(n); }
+static void obs_free(void *p) { free(p); }
+#define obstack_chunk_alloc obs_alloc
+#define obstack_chunk_free obs_free
 
 static void *thr_fn(void *arg) {
 	(void)arg;
@@ -143,6 +170,51 @@ int main(void) {
 	res_nclose(&st);
 
 	assert(fabs(gamma(5.0) - lgamma(5.0)) < 1e-12);
+
+	assert(__libc_stack_end != NULL);
+	monstartup(0, 0);
+	_mcleanup();
+
+	pthread_rwlockattr_t rwa;
+	int rwkind = -1;
+	assert(pthread_rwlockattr_init(&rwa) == 0);
+	assert(pthread_rwlockattr_setkind_np(&rwa, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP) == 0);
+	assert(pthread_rwlockattr_getkind_np(&rwa, &rwkind) == 0);
+	assert(rwkind == PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+	pthread_rwlockattr_destroy(&rwa);
+
+	int ep = epoll_create1(0);
+	assert(ep >= 0);
+	struct epoll_event ev;
+	struct timespec epts = {0, 1000000};
+	assert(epoll_pwait2(ep, &ev, 1, &epts, NULL) == 0);
+	close(ep);
+
+	wchar_t wbuf[16];
+	assert(wcslcpy(wbuf, L"ab", 16) == 2);
+	assert(wcslcat(wbuf, L"c", 16) == 3);
+
+	struct obstack obs;
+	obstack_init(&obs);
+	assert(obstack_printf(&obs, "n=%d", 7) == 3);
+	obstack_1grow(&obs, '\0');
+	assert(strcmp((char *)obstack_finish(&obs), "n=7") == 0);
+	obstack_free(&obs, NULL);
+
+	struct protoent pr, *prp = NULL;
+	char nbuf[1024];
+	assert(getprotobyname_r("tcp", &pr, nbuf, sizeof nbuf, &prp) == 0 && prp && pr.p_proto == 6);
+
+	assert(fabsf128(logf128(1.0Q)) < 1e-30Q);
+	assert(fabsf128(cabsf128(CMPLXF128(3.0Q, 4.0Q)) - 5.0Q) < 1e-30Q);
+	assert(fabsl(j0l(0.0L) - 1.0L) < 1e-15L);
+
+	assert(setlocale(LC_CTYPE, "C.UTF-8") != NULL);
+	const char *ls = setlocale(LC_ALL, NULL);
+	assert(ls && setlocale(LC_ALL, ls) != NULL);
+	iconv_t ic = iconv_open("WCHAR_T//TRANSLIT", "UTF-8");
+	assert(ic != (iconv_t)-1);
+	iconv_close(ic);
 
 	pthread_t th;
 	assert(pthread_create(&th, NULL, thr_fn, NULL) == 0);
