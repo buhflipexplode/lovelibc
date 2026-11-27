@@ -20,6 +20,9 @@ extern hidden volatile int __locale_lock[1];
 extern hidden const struct __locale_map __c_dot_utf8;
 extern hidden const struct __locale_struct __c_locale;
 extern hidden const struct __locale_struct __c_dot_utf8_locale;
+extern hidden const unsigned short __ctype_b_table[];
+extern hidden const int32_t __ctype_tolower_table[];
+extern hidden const int32_t __ctype_toupper_table[];
 
 hidden const struct __locale_map *__get_locale(int, const char *);
 hidden const char *__mo_lookup(const void *, size_t, const char *);

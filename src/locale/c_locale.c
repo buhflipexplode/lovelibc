@@ -9,7 +9,14 @@ const struct __locale_map __c_dot_utf8 = {
 	.name = "C.UTF-8"
 };
 
-const struct __locale_struct __c_locale = { 0 };
+const struct __locale_struct __c_locale = {
+	.__ctype_b = __ctype_b_table + 128,
+	.__ctype_tolower = __ctype_tolower_table + 128,
+	.__ctype_toupper = __ctype_toupper_table + 128,
+};
 const struct __locale_struct __c_dot_utf8_locale = {
-	.cat[LC_CTYPE] = &__c_dot_utf8
+	.cat[LC_CTYPE] = &__c_dot_utf8,
+	.__ctype_b = __ctype_b_table + 128,
+	.__ctype_tolower = __ctype_tolower_table + 128,
+	.__ctype_toupper = __ctype_toupper_table + 128,
 };

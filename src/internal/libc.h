@@ -3,12 +3,16 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <limits.h>
 
 struct __locale_map;
 
 struct __locale_struct {
-	const struct __locale_map *cat[6];
+	const struct __locale_map *cat[13];
+	const unsigned short *__ctype_b;
+	const int32_t *__ctype_tolower;
+	const int32_t *__ctype_toupper;
 };
 
 struct tls_module {

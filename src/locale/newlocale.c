@@ -20,7 +20,11 @@ int __loc_is_allocated(locale_t loc)
 
 static locale_t do_newlocale(int mask, const char *name, locale_t loc)
 {
-	struct __locale_struct tmp;
+	struct __locale_struct tmp = {
+		.__ctype_b = __ctype_b_table + 128,
+		.__ctype_tolower = __ctype_tolower_table + 128,
+		.__ctype_toupper = __ctype_toupper_table + 128,
+	};
 
 	for (int i=0; i<LC_ALL; i++) {
 		tmp.cat[i] = !(mask & (1<<i)) ? loc ? loc->cat[i] : 0 :
@@ -46,7 +50,13 @@ static locale_t do_newlocale(int mask, const char *name, locale_t loc)
 	if (!default_locale_init_done) {
 		for (int i=0; i<LC_ALL; i++)
 			default_locale.cat[i] = __get_locale(i, "");
+		default_locale.__ctype_b = __ctype_b_table + 128;
+		default_locale.__ctype_tolower = __ctype_tolower_table + 128;
+		default_locale.__ctype_toupper = __ctype_toupper_table + 128;
 		default_ctype_locale.cat[LC_CTYPE] = default_locale.cat[LC_CTYPE];
+		default_ctype_locale.__ctype_b = __ctype_b_table + 128;
+		default_ctype_locale.__ctype_tolower = __ctype_tolower_table + 128;
+		default_ctype_locale.__ctype_toupper = __ctype_toupper_table + 128;
 		default_locale_init_done = 1;
 	}
 	if (!memcmp(&tmp, &default_locale, sizeof tmp)) return &default_locale;

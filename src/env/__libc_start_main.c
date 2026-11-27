@@ -94,10 +94,12 @@ int __libc_start_main(int (*main)(int,char **,char **), int argc, char **argv,
 	int (*init)(int,char **,char **), void (*fini)(void),
 	void (*rtld_fini)(void), void *stack_end)
 {
-	if (stack_end)
-		__libc_stack_end = stack_end;
-	else if (!__libc_stack_end)
-		__libc_stack_end = (void *)(argv - 1);
+	if (!__libc_stack_end) {
+		if (stack_end)
+			__libc_stack_end = stack_end;
+		else
+			__libc_stack_end = (void *)(argv - 1);
+	}
 
 	if (!libc_started) {
 		char **envp = argv + argc + 1;

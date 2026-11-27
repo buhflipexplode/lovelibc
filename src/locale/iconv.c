@@ -44,7 +44,7 @@ static const unsigned char charmaps[] =
 "utf16le\0\0\301"
 "ucs4be\0utf32be\0\0\300"
 "ucs4le\0utf32le\0\0\303"
-"ascii\0usascii\0iso646\0iso646us\0\0\307"
+"ascii\0usascii\0iso646\0iso646us\0ansix341968\0\0\307"
 "utf16\0\0\312"
 "ucs4\0utf32\0\0\313"
 "ucs2\0\0\314"
@@ -94,21 +94,59 @@ static const unsigned short rev_jis[] = {
 #include "revjis.h"
 };
 
-static int fuzzycmp(const unsigned char *a, const unsigned char *b)
+static int ascii_eq_ci(const char *a, const char *b, size_t n)
 {
-	for (; *a && *b; a++, b++) {
-		while (*a && (*a|32U)-'a'>26 && *a-'0'>10U) a++;
+	for (size_t i = 0; i < n; i++) {
+		unsigned char ca = a[i];
+		if ((unsigned)(ca - 'A') < 26) ca |= 32;
+		if (ca != (unsigned char)b[i]) return 0;
+	}
+	return 1;
+}
+
+static int valid_iconv_opts(const char *s)
+{
+	while (*s) {
+		while (*s == '/' || *s == ',') s++;
+		if (!*s) break;
+		const char *p = s;
+		while (*p && *p != '/' && *p != ',') p++;
+		size_t n = p - s;
+		if ((n == 6 && ascii_eq_ci(s, "ignore", 6)) ||
+		    (n == 8 && ascii_eq_ci(s, "translit", 8))) {
+			s = p;
+		} else {
+			return 0;
+		}
+	}
+	return 1;
+}
+
+static int fuzzycmp(const unsigned char *a, const unsigned char *b, const unsigned char *end)
+{
+	for (; a != end && *a && *b; a++, b++) {
+		while (a != end && *a && (*a|32U)-'a'>26 && *a-'0'>10U) a++;
+		if (a == end || !*a) break;
 		if ((*a|32U) != *b) return 1;
 	}
-	return *a != *b;
+	while (a != end && *a && (*a|32U)-'a'>26 && *a-'0'>10U) a++;
+	return (a != end && *a != 0) || *b != 0;
 }
 
 static size_t find_charmap(const void *name)
 {
 	const unsigned char *s;
-	if (!*(char *)name) name=charmaps; /* "utf8" */
+	const char *cname = name;
+	const char *sl = strstr(cname, "//");
+	const unsigned char *end = (const unsigned char *)sl;
+	if (sl && !valid_iconv_opts(sl + 2))
+		return -1;
+	if (!*cname || cname == sl) {
+		name = charmaps; /* "utf8" */
+		end = 0;
+	}
 	for (s=charmaps; *s; ) {
-		if (!fuzzycmp(name, s)) {
+		if (!fuzzycmp(name, s, end)) {
 			for (; *s; s+=strlen((void *)s)+1);
 			return s+1-charmaps;
 		}

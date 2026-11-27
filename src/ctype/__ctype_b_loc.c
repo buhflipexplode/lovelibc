@@ -1,4 +1,5 @@
 #include <endian.h>
+#include "libc.h"
 
 #if __BYTE_ORDER == __BIG_ENDIAN
 #define X(x) x
@@ -6,7 +7,7 @@
 #define X(x) (((x)/256 | (x)*256) % 65536)
 #endif
 
-static const unsigned short table[] = {
+hidden const unsigned short __ctype_b_table[] = {
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -33,7 +34,7 @@ X(0x8c6),X(0x8c6),X(0x8c6),X(0x4c0),X(0x4c0),X(0x4c0),X(0x4c0),X(0x200),
 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
 };
 
-static const unsigned short *const ptable = table+128;
+static const unsigned short *const ptable = __ctype_b_table+128;
 
 const unsigned short **__ctype_b_loc(void)
 {

@@ -3140,13 +3140,18 @@ void __libc_exit_fini()
 	pthread_mutex_lock(&init_fini_lock);
 	shutting_down = 1;
 	pthread_rwlock_unlock(&lock);
-	for (p=fini_head; p; p=p->fini_next) {
+	while ((p = fini_head)) {
+		fini_head = p->fini_next;
+		p->fini_next = 0;
 		while (p->ctor_visitor && p->ctor_visitor!=self)
 			pthread_cond_wait(&ctor_cond, &init_fini_lock);
 		if (!p->constructed) continue;
+		p->constructed = 0;
+		p->ctor_visitor = self;
 		decode_vec(p->dynv, dyn, DYN_CNT);
 		if (ld_debug_mask & D_FILES)
 			ld_dbg(D_FILES, "calling fini: %s", p->name);
+		pthread_mutex_unlock(&init_fini_lock);
 		if (dyn[0] & (1<<DT_FINI_ARRAY)) {
 			size_t n = dyn[DT_FINI_ARRAYSZ]/sizeof(size_t);
 			size_t *fn = (size_t *)laddr(p, dyn[DT_FINI_ARRAY])+n;
@@ -3156,6 +3161,9 @@ void __libc_exit_fini()
 		if ((dyn[0] & (1<<DT_FINI)) && dyn[DT_FINI])
 			fpaddr(p, dyn[DT_FINI])();
 #endif
+		pthread_mutex_lock(&init_fini_lock);
+		p->ctor_visitor = 0;
+		pthread_cond_broadcast(&ctor_cond);
 	}
 	pthread_mutex_unlock(&init_fini_lock);
 	if (nauditors > 0) {
@@ -4297,6 +4305,14 @@ void __dls3(size_t *sp, size_t *auxv)
 	__init_ssp((void *)aux[AT_RANDOM]);
 	__rseq_register_main();
 	initial_tls_ready = 1;
+
+	/* Populate __libc_stack_end prior to relocations and PT_GNU_RELRO so
+	 * executables with COPY relocations in read-only segments receive the
+	 * stack pointer safely before RELRO protection is applied. */
+	{
+		extern void *__libc_stack_end;
+		__libc_stack_end = (void *)(argv - 1);
+	}
 
 	/* The main program must be relocated LAST since it may contain
 	 * copy relocations which depend on libraries' relocations. */
