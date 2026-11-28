@@ -2,6 +2,9 @@
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
+#include "atomic.h"
+
+extern int _nl_msg_cat_cntr;
 
 char *bind_textdomain_codeset(const char *domainname, const char *codeset)
 {
@@ -9,5 +12,6 @@ char *bind_textdomain_codeset(const char *domainname, const char *codeset)
 		errno = EINVAL;
 		return 0;
 	}
+	if (codeset) a_inc(&_nl_msg_cat_cntr);
 	return "UTF-8";
 }

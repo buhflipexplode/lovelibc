@@ -42,6 +42,7 @@ static char *gettextdir(const char *domainname, size_t *dirlen)
 
 static volatile int lock[1];
 volatile int *const __gettext_lockptr = lock;
+int _nl_msg_cat_cntr = 0;
 
 char *bindtextdomain(const char *domainname, const char *dirname)
 {
@@ -88,6 +89,7 @@ char *bindtextdomain(const char *domainname, const char *dirname)
 			a_store(&q->active, 0);
 	}
 
+	a_inc(&_nl_msg_cat_cntr);
 	UNLOCK(lock);
 	
 	return (char *)p->dirname;

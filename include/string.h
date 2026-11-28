@@ -107,6 +107,8 @@ void *rawmemchr(const void *, int);
 #endif
 const char *strerrordesc_np(int);
 const char *strerrorname_np(int);
+const char *sigabbrev_np(int);
+const char *sigdescr_np(int);
 #endif
 
 #ifdef __FORTIFY_LEVEL

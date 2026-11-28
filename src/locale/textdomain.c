@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <limits.h>
+#include "atomic.h"
+
+extern int _nl_msg_cat_cntr;
 
 static char *current_domain;
 
@@ -27,6 +30,7 @@ char *textdomain(const char *domainname)
 	}
 
 	memcpy(current_domain, domainname, domlen+1);
+	a_inc(&_nl_msg_cat_cntr);
 
 	return current_domain;
 }
