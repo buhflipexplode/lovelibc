@@ -21,6 +21,12 @@ int feholdexcept(fenv_t *);
 int fesetenv(const fenv_t *);
 int feupdateenv(const fenv_t *);
 
+#ifdef _GNU_SOURCE
+int feenableexcept(int);
+int fedisableexcept(int);
+int fegetexcept(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
