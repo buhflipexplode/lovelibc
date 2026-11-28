@@ -31,6 +31,69 @@ f128_abi_t roundf128(f128_abi_t x)
 	return f128_to_abi(__f128_round(f128_from_abi(x)));
 }
 
+f128_abi_t roundevenf128(f128_abi_t x)
+{
+	f128_u a = f128_from_abi(x);
+	int sign = f128_sign(a);
+	int exp = f128_exp(a);
+	int f;
+
+	if (exp >= F128_EXP_BIAS + 112) {
+		if (f128_is_snan(a)) {
+			feraiseexcept(FE_INVALID);
+			return f128_to_abi(f128_quiet_nan(a));
+		}
+		return x;
+	}
+	if (exp < F128_EXP_BIAS - 1)
+		return f128_to_abi(f128_zero(sign));
+	if (exp == F128_EXP_BIAS - 1) {
+		if (((a.hi & F128_FRAC_HI) | a.lo) == 0)
+			return f128_to_abi(f128_zero(sign));
+		return f128_to_abi(f128_one(sign));
+	}
+
+	f = 112 - (exp - F128_EXP_BIAS);
+	if (f == 64) {
+		uint64_t half = 1ULL << 63;
+		if (a.lo == 0)
+			return x;
+		if (a.lo > half || (a.lo == half && (a.hi & 1ULL)))
+			a.hi += 1;
+		a.lo = 0;
+	} else if (f < 64) {
+		uint64_t mask = (1ULL << f) - 1;
+		uint64_t half = 1ULL << (f - 1);
+		uint64_t frac = a.lo & mask;
+		if (frac == 0)
+			return x;
+		if (frac > half || (frac == half && (a.lo & (1ULL << f)))) {
+			uint64_t nlo = (a.lo & ~mask) + (1ULL << f);
+			if (nlo < (a.lo & ~mask))
+				a.hi += 1;
+			a.lo = nlo;
+		} else {
+			a.lo &= ~mask;
+		}
+	} else {
+		int fh = f - 64;
+		uint64_t mask_hi = (1ULL << fh) - 1;
+		uint64_t half_hi = 1ULL << (fh - 1);
+		uint64_t frac_hi = a.hi & mask_hi;
+		int gt_half, eq_half;
+		if (frac_hi == 0 && a.lo == 0)
+			return x;
+		gt_half = (frac_hi > half_hi) || (frac_hi == half_hi && a.lo != 0);
+		eq_half = (frac_hi == half_hi && a.lo == 0);
+		if (gt_half || (eq_half && (a.hi & (1ULL << fh))))
+			a.hi += 1ULL << fh;
+		a.hi &= ~mask_hi;
+		a.lo = 0;
+	}
+
+	return f128_to_abi(a);
+}
+
 f128_abi_t fmodf128(f128_abi_t x, f128_abi_t y)
 {
 	return f128_to_abi(__f128_fmod(f128_from_abi(x), f128_from_abi(y)));

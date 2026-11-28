@@ -324,6 +324,14 @@ double      round(double);
 float       roundf(float);
 long double roundl(long double);
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+ || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
+ || defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_BFP_EXT__)
+double      roundeven(double);
+float       roundevenf(float);
+long double roundevenl(long double);
+#endif
+
 double      scalbln(double, long);
 float       scalblnf(float, long);
 long double scalblnl(long double, long);
@@ -519,6 +527,7 @@ long        lroundf128(_Float128);
 long long   llroundf128(_Float128);
 _Float128   modff128(_Float128, _Float128 *);
 _Float128   roundf128(_Float128);
+_Float128   roundevenf128(_Float128);
 _Float128   truncf128(_Float128);
 
 _Float128   erff128(_Float128);
