@@ -10,6 +10,17 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include <inttypes.h>
+#include <printf.h>
+
+__attribute__((__weak__))
+size_t __printf_match_mod_wc(const wchar_t *, unsigned short *);
+
+__attribute__((__weak__))
+int __printf_spec_query(int, const struct printf_info *, size_t, int *, int *,
+                        printf_function **);
+
+__attribute__((__weak__))
+int __printf_extract_arg(int, va_list *, void *);
 
 /* Convenient bit representation for modifier flags, which all fall
  * within 31 codepoints of the space character. */
@@ -36,7 +47,8 @@ enum {
 	LLONG, SIZET, IMAX, UMAX, PDIFF, UIPTR,
 	DBL, LDBL,
 	NOARG,
-	MAXSTATE
+	MAXSTATE,
+	CUSTOM_NL_ARG = MAXSTATE
 };
 
 #define S(x) [(x)-'A']
@@ -151,7 +163,170 @@ static const char sizeprefix['y'-'a'] = {
 ['p'-'a']='j'
 };
 
-static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_arg, int *nl_type, int flag)
+struct printf_ext_slot {
+	int pa_type;
+	int size;
+	void *ptr;
+	union {
+		long double ld;
+		long long ll;
+		void *p;
+		unsigned char buf[32];
+	} inline_buf;
+};
+
+static int ext_slot_to_arg(const struct printf_ext_slot *es, unsigned st, union arg *arg)
+{
+	if (st == PTR) {
+		arg->p = *(void *const *)es->ptr;
+		return 0;
+	}
+	if (st == UIPTR) {
+		arg->i = (uintptr_t)*(void *const *)es->ptr;
+		return 0;
+	}
+	if (st == DBL) {
+		if ((es->pa_type & ~PA_FLAG_MASK) == PA_FLOAT)
+			arg->f = (long double)*(const float *)es->ptr;
+		else
+			arg->f = (long double)*(const double *)es->ptr;
+		return 0;
+	}
+	if (st == LDBL) {
+		if (es->pa_type & PA_FLAG_LONG_DOUBLE)
+			arg->f = *(const long double *)es->ptr;
+		else
+			arg->f = (long double)*(const double *)es->ptr;
+		return 0;
+	}
+	if (es->pa_type & PA_FLAG_LONG_LONG) {
+		long long v = *(const long long *)es->ptr;
+		switch (st) {
+		case ULLONG: arg->i = (unsigned long long)v; return 0;
+		case LLONG:  arg->i = (long long)v; return 0;
+		case UMAX:   arg->i = (uintmax_t)v; return 0;
+		case IMAX:   arg->i = (intmax_t)v; return 0;
+		case SIZET:  arg->i = (size_t)v; return 0;
+		case PDIFF:  arg->i = (ptrdiff_t)v; return 0;
+		default:     arg->i = (uintmax_t)v; return 0;
+		}
+	}
+	if (es->pa_type & PA_FLAG_LONG) {
+		long v = *(const long *)es->ptr;
+		switch (st) {
+		case ULONG:  arg->i = (unsigned long)v; return 0;
+		case LONG:   arg->i = (long)v; return 0;
+		case ULLONG: arg->i = (unsigned long)v; return 0;
+		case LLONG:  arg->i = (long)v; return 0;
+		case SIZET:  arg->i = (size_t)v; return 0;
+		case PDIFF:  arg->i = (ptrdiff_t)v; return 0;
+		case UMAX:   arg->i = (uintmax_t)(unsigned long)v; return 0;
+		case IMAX:   arg->i = (intmax_t)v; return 0;
+		default:     arg->i = (uintmax_t)v; return 0;
+		}
+	}
+	{
+		int v = *(const int *)es->ptr;
+		switch (st) {
+		case UINT:   arg->i = (unsigned int)v; return 0;
+		case INT:    arg->i = (int)v; return 0;
+		case USHORT: arg->i = (unsigned short)v; return 0;
+		case SHORT:  arg->i = (short)v; return 0;
+		case UCHAR:  arg->i = (unsigned char)v; return 0;
+		case CHAR:   arg->i = (signed char)v; return 0;
+		case ULONG:  arg->i = (unsigned long)(unsigned int)v; return 0;
+		case LONG:   arg->i = (long)v; return 0;
+		case ULLONG: arg->i = (unsigned long long)(unsigned int)v; return 0;
+		case LLONG:  arg->i = (long long)v; return 0;
+		case SIZET:  arg->i = (size_t)(unsigned int)v; return 0;
+		case PDIFF:  arg->i = (ptrdiff_t)v; return 0;
+		case UMAX:   arg->i = (uintmax_t)(unsigned int)v; return 0;
+		case IMAX:   arg->i = (intmax_t)v; return 0;
+		default:     arg->i = (uintmax_t)v; return 0;
+		}
+	}
+}
+
+static void free_ext_nl(struct printf_ext_slot *ext_nl)
+{
+	int i;
+	if (!ext_nl) return;
+	for (i = 1; i <= NL_ARGMAX; i++) {
+		if (ext_nl[i].ptr && ext_nl[i].ptr != ext_nl[i].inline_buf.buf)
+			free(ext_nl[i].ptr);
+	}
+	free(ext_nl);
+}
+
+struct wadapter {
+	FILE *f;
+	mbstate_t st;
+	int cnt;
+	int err;
+};
+
+static size_t wadapter_feed(struct wadapter *wa, const unsigned char *p, size_t n)
+{
+	wchar_t wbuf[64];
+	size_t wlen = 0;
+
+	while (n > 0) {
+		wchar_t wc;
+		size_t r = mbrtowc(&wc, (const char *)p, n, &wa->st);
+		if (r == (size_t)-1) {
+			wa->err = 1;
+			return 0;
+		}
+		if (r == (size_t)-2) {
+			break;
+		}
+		if (r == 0) {
+			wc = L'\0';
+			r = 1;
+		}
+		wbuf[wlen++] = wc;
+		if (wlen == sizeof wbuf / sizeof wbuf[0]) {
+			out(wa->f, wbuf, wlen);
+			if (ferror(wa->f)) { wa->err = 1; return 0; }
+			if ((int)wlen > INT_MAX - wa->cnt) { wa->err = 1; return 0; }
+			wa->cnt += (int)wlen;
+			wlen = 0;
+		}
+		p += r;
+		n -= r;
+	}
+	if (wlen > 0) {
+		out(wa->f, wbuf, wlen);
+		if (ferror(wa->f)) { wa->err = 1; return 0; }
+		if ((int)wlen > INT_MAX - wa->cnt) { wa->err = 1; return 0; }
+		wa->cnt += (int)wlen;
+	}
+	return 1;
+}
+
+static size_t wadapter_write(FILE *wf, const unsigned char *buf, size_t len)
+{
+	struct wadapter *wa = wf->cookie;
+	if (wf->wpos > wf->wbase) {
+		if (!wadapter_feed(wa, wf->wbase, (size_t)(wf->wpos - wf->wbase))) {
+			wf->wpos = wf->wbase = wf->wend = 0;
+			wf->flags |= F_ERR;
+			return 0;
+		}
+	}
+	if (len > 0) {
+		if (!wadapter_feed(wa, buf, len)) {
+			wf->wpos = wf->wbase = wf->wend = 0;
+			wf->flags |= F_ERR;
+			return 0;
+		}
+	}
+	wf->wpos = wf->wbase = wf->buf;
+	wf->wend = wf->buf + wf->buf_size;
+	return len;
+}
+
+static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_arg, int *nl_type, struct printf_ext_slot **ext_nl_p, int flag)
 {
 	wchar_t *a, *z, *s=(wchar_t *)fmt;
 	unsigned l10n=0, fl;
@@ -194,16 +369,24 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 			s++;
 		}
 
+		int i18n = 0, star_prec = 0;
+
 		/* Read modifier flags */
-		for (fl=0; (unsigned)*s-' '<32 && (FLAGMASK&(1U<<*s-' ')); s++)
-			fl |= 1U<<*s-' ';
+		for (fl=0; ; s++) {
+			if ((unsigned)*s-' '<32 && (FLAGMASK&(1U<<*s-' ')))
+				fl |= 1U<<*s-' ';
+			else if (*s == L'I')
+				i18n = 1;
+			else
+				break;
+		}
 
 		/* Read field width */
 		if (*s=='*') {
 			if (iswdigit(s[1]) && s[2]=='$') {
 				l10n=1;
-				nl_type[s[1]-'0'] = INT;
-				w = nl_arg[s[1]-'0'].i;
+				if (!f) nl_type[s[1]-'0'] = INT, w = 0;
+				else w = nl_arg[s[1]-'0'].i;
 				s+=3;
 			} else if (!l10n) {
 				w = f ? va_arg(*ap, int) : 0;
@@ -215,9 +398,10 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 
 		/* Read precision */
 		if (*s=='.' && s[1]=='*') {
-			if (isdigit(s[2]) && s[3]=='$') {
-				nl_type[s[2]-'0'] = INT;
-				p = nl_arg[s[2]-'0'].i;
+			star_prec = 1;
+			if (iswdigit(s[2]) && s[3]=='$') {
+				if (!f) nl_type[s[2]-'0'] = INT, p = 0;
+				else p = nl_arg[s[2]-'0'].i;
 				s+=4;
 			} else if (!l10n) {
 				p = f ? va_arg(*ap, int) : 0;
@@ -233,6 +417,237 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 			xp = 0;
 		}
 
+		if (__printf_match_mod_wc || __printf_spec_query) {
+			wchar_t *mod_start = s;
+			struct printf_info info = {0};
+			int qtypes_buf[16], qsizes_buf[16];
+			int *qtypes = qtypes_buf, *qsizes = qsizes_buf;
+			printf_function *cfunc = 0;
+			int ndata = -1;
+
+			info.alt = !!(fl & ALT_FORM);
+			info.left = !!(fl & LEFT_ADJ);
+			info.space = !!(fl & PAD_POS);
+			info.showsign = !!(fl & MARK_POS);
+			info.group = !!(fl & GROUPED);
+			info.i18n = i18n;
+			info.wide = 1;
+			info.pad = (!info.left && (fl & ZERO_PAD)) ? L'0' : L' ';
+			info.width = w;
+			info.prec = (!f && star_prec) ? -1 : (xp ? p : -1);
+
+			for (;;) {
+				unsigned short umask = 0;
+				size_t mlen = __printf_match_mod_wc
+					? __printf_match_mod_wc(s, &umask) : 0;
+				if (mlen > 0) {
+					info.user |= umask;
+					s += mlen;
+					continue;
+				}
+				if (*s == L'h') {
+					s++;
+					if (*s == L'h') { s++; info.is_char = 1; }
+					else info.is_short = 1;
+				} else if (*s == L'l') {
+					s++;
+					if (*s == L'l') { s++; info.is_long_double = 1; }
+					else info.is_long = 1;
+				} else if (*s == L'L') {
+					s++; info.is_long_double = 1;
+				} else if (*s == L'q' && s[1] && (wint_t)s[1] < 0x80 && strchr("diouxXbB", (int)s[1])) {
+					s++; info.is_long_double = 1;
+				} else if (*s == L'j') {
+					s++;
+					if (sizeof(intmax_t) > sizeof(long)) info.is_long_double = 1;
+					else info.is_long = 1;
+				} else if (*s == L'z') {
+					s++;
+					if (sizeof(size_t) > sizeof(long)) info.is_long_double = 1;
+					else info.is_long = 1;
+				} else if (*s == L't') {
+					s++;
+					if (sizeof(ptrdiff_t) > sizeof(long)) info.is_long_double = 1;
+					else info.is_long = 1;
+				} else {
+					break;
+				}
+			}
+
+			if (!*s) goto inval;
+			if (__printf_spec_query && (wint_t)*s > 0 && (wint_t)*s <= 0xff) {
+				info.spec = *s;
+				ndata = __printf_spec_query((int)*s, &info, 16,
+				                            qtypes, qsizes, &cfunc);
+				if (ndata > 16) {
+					int *dt = malloc((size_t)ndata * sizeof(int));
+					int *ds = malloc((size_t)ndata * sizeof(int));
+					if (!dt || !ds) {
+						free(dt);
+						free(ds);
+						return -1;
+					}
+					qtypes = dt;
+					qsizes = ds;
+					ndata = __printf_spec_query((int)*s, &info,
+					                            (size_t)ndata, qtypes, qsizes, &cfunc);
+				}
+			}
+
+			if (ndata >= 0) {
+				s++;
+				if (!f) {
+					int k;
+					if (argpos >= 0) {
+						if (ndata == 0 || argpos + ndata - 1 > NL_ARGMAX) {
+							if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+							goto inval;
+						}
+						if (!*ext_nl_p) {
+							*ext_nl_p = calloc(NL_ARGMAX + 1, sizeof **ext_nl_p);
+							if (!*ext_nl_p) {
+								if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+								return -1;
+							}
+						}
+						for (k = 0; k < ndata; k++) {
+							nl_type[argpos + k] = CUSTOM_NL_ARG;
+							(*ext_nl_p)[argpos + k].pa_type = qtypes[k];
+							(*ext_nl_p)[argpos + k].size = qsizes[k];
+						}
+						if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+						l = 0;
+						continue;
+					}
+					if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+					if (ndata > 0) return 0;
+					l = 0;
+					continue;
+				} else {
+					typedef struct {
+						union { long double ld; long long ll; void *p; unsigned char buf[32]; } u;
+					} inline_slot;
+					void *ptrs_storage[16];
+					void **slot_ptrs = ptrs_storage;
+					const void *ptrs_buf[16];
+					const void **arg_ptrs = ptrs_buf;
+					inline_slot vals_buf[16];
+					void *heap_vals[16];
+					void **heap_ptrs = heap_vals;
+					int k, cr, extract_err = 0;
+					va_list ap_saved;
+					struct wadapter wa = { .f = f };
+					unsigned char abuf[128];
+					FILE wf = {
+						.flags = F_PERM | F_NORD,
+						.buf = abuf,
+						.buf_size = sizeof abuf,
+						.wpos = abuf,
+						.wbase = abuf,
+						.wend = abuf + sizeof abuf,
+						.write = wadapter_write,
+						.lock = -1,
+						.mode = 0,
+						.lbf = EOF,
+						.cookie = &wa,
+						.locale = f->locale,
+					};
+
+					if (ndata > 16) {
+						arg_ptrs = malloc((size_t)ndata * sizeof *arg_ptrs);
+						slot_ptrs = malloc((size_t)ndata * sizeof *slot_ptrs);
+						heap_ptrs = calloc((size_t)ndata, sizeof *heap_ptrs);
+						if (!arg_ptrs || !slot_ptrs || !heap_ptrs) {
+							free((void *)arg_ptrs);
+							free(slot_ptrs);
+							free(heap_ptrs);
+							if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+							return -1;
+						}
+					} else if (ndata > 0) {
+						memset(heap_ptrs, 0, (size_t)ndata * sizeof *heap_ptrs);
+					}
+
+					if (argpos >= 0) {
+						if (ndata == 0 || argpos + ndata - 1 > NL_ARGMAX || !*ext_nl_p) {
+							if (arg_ptrs != ptrs_buf) { free((void *)arg_ptrs); free(slot_ptrs); free(heap_ptrs); }
+							if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+							goto inval;
+						}
+						for (k = 0; k < ndata; k++) {
+							int qt = qtypes[k];
+							if (((qt & ~PA_FLAG_MASK) >= PA_LAST) && !(qt & PA_FLAG_PTR))
+								arg_ptrs[k] = &(*ext_nl_p)[argpos + k].ptr;
+							else
+								arg_ptrs[k] = (*ext_nl_p)[argpos + k].ptr;
+						}
+					} else if (ndata > 0) {
+						va_copy(ap_saved, *ap);
+						for (k = 0; k < ndata; k++) {
+							size_t sz = qsizes[k] > 0 ? (size_t)qsizes[k] : 0;
+							void *dst;
+							if (sz > sizeof(vals_buf[0]) || k >= 16) {
+								size_t asz = sz > sizeof(vals_buf[0]) ? sz : sizeof(vals_buf[0]);
+								dst = calloc(1, asz);
+								heap_ptrs[k] = dst;
+							} else {
+								memset(&vals_buf[k], 0, sizeof(vals_buf[k]));
+								dst = vals_buf[k].u.buf;
+							}
+							if (!dst || !__printf_extract_arg ||
+							    __printf_extract_arg(qtypes[k], ap, dst) < 0) {
+								extract_err = 1;
+								break;
+							}
+							if (((qtypes[k] & ~PA_FLAG_MASK) >= PA_LAST) && !(qtypes[k] & PA_FLAG_PTR)) {
+								slot_ptrs[k] = dst;
+								arg_ptrs[k] = &slot_ptrs[k];
+							} else {
+								arg_ptrs[k] = dst;
+							}
+						}
+					}
+
+					if (extract_err) {
+						for (k = 0; k < ndata; k++) free(heap_ptrs[k]);
+						if (arg_ptrs != ptrs_buf) { free((void *)arg_ptrs); free(slot_ptrs); free(heap_ptrs); }
+						if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+						if (argpos < 0 && ndata > 0) va_end(ap_saved);
+						goto inval;
+					}
+
+					cr = cfunc(&wf, &info, arg_ptrs);
+
+					for (k = 0; k < ndata; k++) free(heap_ptrs[k]);
+					if (arg_ptrs != ptrs_buf) { free((void *)arg_ptrs); free(slot_ptrs); free(heap_ptrs); }
+					if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+
+					if (cr == -2) {
+						if (argpos < 0 && ndata > 0) {
+							va_end(*ap);
+							va_copy(*ap, ap_saved);
+							va_end(ap_saved);
+						}
+						s = mod_start;
+					} else {
+						if (argpos < 0 && ndata > 0) va_end(ap_saved);
+						if (cr < 0) return -1;
+						if (wf.wpos > wf.wbase)
+							wadapter_write(&wf, 0, 0);
+						if (wa.err || !mbsinit(&wa.st) || (f->flags & F_ERR))
+							return -1;
+						if (wa.cnt > INT_MAX - cnt) goto overflow;
+						cnt += wa.cnt;
+						l = 0;
+						continue;
+					}
+				}
+			} else {
+				if (qtypes != qtypes_buf) { free(qtypes); free(qsizes); }
+				s = mod_start;
+			}
+		}
+
 		/* Format specifier state machine */
 		st=0;
 		do {
@@ -246,8 +661,13 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 		if (st==NOARG) {
 			if (argpos>=0) goto inval;
 		} else {
-			if (argpos>=0) nl_type[argpos]=st, arg=nl_arg[argpos];
-			else if (f) pop_arg(&arg, st, ap);
+			if (argpos>=0) {
+				if (!f) nl_type[argpos]=st;
+				else if (nl_type[argpos]==CUSTOM_NL_ARG && *ext_nl_p) {
+					if (ext_slot_to_arg(&(*ext_nl_p)[argpos], st, &arg) < 0)
+						goto inval;
+				} else arg=nl_arg[argpos];
+			} else if (f) pop_arg(&arg, st, ap);
 			else return 0;
 		}
 
@@ -338,8 +758,24 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 	if (f) return cnt;
 	if (!l10n) return 0;
 
-	for (i=1; i<=NL_ARGMAX && nl_type[i]; i++)
-		pop_arg(nl_arg+i, nl_type[i], ap);
+	for (i=1; i<=NL_ARGMAX && nl_type[i]; i++) {
+		if (nl_type[i] == CUSTOM_NL_ARG && *ext_nl_p) {
+			struct printf_ext_slot *es = &(*ext_nl_p)[i];
+			size_t sz = es->size > (int)sizeof(es->inline_buf)
+				? (size_t)es->size : sizeof(es->inline_buf);
+			void *dst = (es->size > (int)sizeof(es->inline_buf))
+				? calloc(1, sz)
+				: memset(es->inline_buf.buf, 0, sizeof(es->inline_buf));
+			if (!dst || !__printf_extract_arg ||
+			    __printf_extract_arg(es->pa_type, ap, dst) < 0) {
+				if (dst && dst != es->inline_buf.buf) free(dst);
+				goto inval;
+			}
+			es->ptr = dst;
+		} else {
+			pop_arg(nl_arg+i, nl_type[i], ap);
+		}
+	}
 	for (; i<=NL_ARGMAX && !nl_type[i]; i++);
 	if (i<=NL_ARGMAX) return -1;
 	return 1;
@@ -357,12 +793,14 @@ hidden int __vfwprintf_chk_impl(FILE *restrict f, const wchar_t *restrict fmt, v
 	va_list ap2;
 	int nl_type[NL_ARGMAX+1] = {0};
 	union arg nl_arg[NL_ARGMAX+1];
+	struct printf_ext_slot *ext_nl = 0;
 	int olderr;
 	int ret;
 
 	/* the copy allows passing va_list* even if va_list is an array */
 	va_copy(ap2, ap);
-	if (wprintf_core(0, fmt, &ap2, nl_arg, nl_type, 0) < 0) {
+	if (wprintf_core(0, fmt, &ap2, nl_arg, nl_type, &ext_nl, 0) < 0) {
+		free_ext_nl(ext_nl);
 		va_end(ap2);
 		return -1;
 	}
@@ -371,10 +809,11 @@ hidden int __vfwprintf_chk_impl(FILE *restrict f, const wchar_t *restrict fmt, v
 	fwide(f, 1);
 	olderr = f->flags & F_ERR;
 	f->flags &= ~F_ERR;
-	ret = wprintf_core(f, fmt, &ap2, nl_arg, nl_type, flag);
+	ret = wprintf_core(f, fmt, &ap2, nl_arg, nl_type, &ext_nl, flag);
 	if (ferror(f)) ret = -1;
 	f->flags |= olderr;
 	FUNLOCK(f);
+	free_ext_nl(ext_nl);
 	va_end(ap2);
 	return ret;
 }

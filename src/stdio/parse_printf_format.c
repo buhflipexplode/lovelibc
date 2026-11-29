@@ -2,6 +2,15 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+
+__attribute__((__weak__))
+size_t __printf_match_mod_mb(const char *, unsigned short *);
+
+__attribute__((__weak__))
+int __printf_spec_query(int, const struct printf_info *, size_t, int *, int *,
+                        printf_function **);
 
 #define SIZE_FLAG(T) \
 	(sizeof(T) > sizeof(unsigned long) ? PA_FLAG_LONG_LONG : \
@@ -49,6 +58,11 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 		size_t pos_arg;
 		int mod = 0;
 		int type = -1;
+		struct printf_info info = {0};
+		int zero = 0;
+
+		info.prec = -1;
+		info.pad = ' ';
 
 		if (*p != '%') {
 			p++;
@@ -64,9 +78,17 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 
 		pos_arg = parse_pos(&p);
 
-		while (*p == '#' || *p == '0' || *p == '-' || *p == ' ' ||
-		       *p == '+' || *p == '\'' || *p == 'I')
-			p++;
+		for (;; p++) {
+			if (*p == '#') info.alt = 1;
+			else if (*p == '0') zero = 1;
+			else if (*p == '-') info.left = 1;
+			else if (*p == ' ') info.space = 1;
+			else if (*p == '+') info.showsign = 1;
+			else if (*p == '\'') info.group = 1;
+			else if (*p == 'I') info.i18n = 1;
+			else break;
+		}
+		info.pad = (!info.left && zero) ? '0' : ' ';
 
 		if (*p == '*') {
 			size_t wpos;
@@ -77,9 +99,18 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 			} else {
 				record_arg(++seq_idx, PA_INT, n, argtypes, &max_arg);
 			}
+			info.width = 0;
 		} else {
-			while ((unsigned)(*p - '0') < 10U)
+			int w = 0;
+			while ((unsigned)(*p - '0') < 10U) {
+				int d = *p - '0';
+				if (w <= (INT_MAX - d) / 10)
+					w = w * 10 + d;
+				else
+					w = INT_MAX;
 				p++;
+			}
+			info.width = w;
 		}
 
 		if (*p == '.') {
@@ -93,9 +124,18 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 				} else {
 					record_arg(++seq_idx, PA_INT, n, argtypes, &max_arg);
 				}
+				info.prec = -1;
 			} else {
-				while ((unsigned)(*p - '0') < 10U)
+				int pr = 0;
+				while ((unsigned)(*p - '0') < 10U) {
+					int d = *p - '0';
+					if (pr <= (INT_MAX - d) / 10)
+						pr = pr * 10 + d;
+					else
+						pr = INT_MAX;
 					p++;
+				}
+				info.prec = pr;
 			}
 		}
 
@@ -104,28 +144,87 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 			MOD_HH, MOD_H, MOD_L, MOD_LL,
 			MOD_LD, MOD_Q, MOD_J, MOD_Z, MOD_T
 		};
-		if (*p == 'h') {
-			p++;
-			if (*p == 'h') { p++; mod = MOD_HH; }
-			else mod = MOD_H;
-		} else if (*p == 'l') {
-			p++;
-			if (*p == 'l') { p++; mod = MOD_LL; }
-			else mod = MOD_L;
-		} else if (*p == 'L') {
-			p++; mod = MOD_LD;
-		} else if (*p == 'q') {
-			p++; mod = MOD_Q;
-		} else if (*p == 'j') {
-			p++; mod = MOD_J;
-		} else if (*p == 'z' || *p == 'Z') {
-			p++; mod = MOD_Z;
-		} else if (*p == 't') {
-			p++; mod = MOD_T;
+		for (;;) {
+			unsigned short umask = 0;
+			size_t mlen = __printf_match_mod_mb
+				? __printf_match_mod_mb(p, &umask) : 0;
+			if (mlen > 0) {
+				info.user |= umask;
+				p += mlen;
+				continue;
+			}
+			if (*p == 'h') {
+				p++;
+				if (*p == 'h') { p++; mod = MOD_HH; info.is_char = 1; }
+				else { mod = MOD_H; info.is_short = 1; }
+			} else if (*p == 'l') {
+				p++;
+				if (*p == 'l') { p++; mod = MOD_LL; info.is_long_double = 1; }
+				else { mod = MOD_L; info.is_long = 1; }
+			} else if (*p == 'L') {
+				p++; mod = MOD_LD; info.is_long_double = 1;
+			} else if (*p == 'q' && p[1] && strchr("diouxXbB", p[1])) {
+				p++; mod = MOD_Q; info.is_long_double = 1;
+			} else if (*p == 'j') {
+				p++; mod = MOD_J;
+				if (sizeof(intmax_t) > sizeof(long)) info.is_long_double = 1;
+				else info.is_long = 1;
+			} else if (*p == 'z' || (*p == 'Z' && p[1] && strchr("diouxXbB", p[1]))) {
+				p++; mod = MOD_Z;
+				if (sizeof(size_t) > sizeof(long)) info.is_long_double = 1;
+				else info.is_long = 1;
+			} else if (*p == 't') {
+				p++; mod = MOD_T;
+				if (sizeof(ptrdiff_t) > sizeof(long)) info.is_long_double = 1;
+				else info.is_long = 1;
+			} else {
+				break;
+			}
 		}
 
 		if (!*p)
 			break;
+
+		if (__printf_spec_query) {
+			int tmp_types[32];
+			int tmp_sizes[32];
+			int *qtypes = tmp_types;
+			int *qsizes = tmp_sizes;
+			int ndata;
+			info.spec = (unsigned char)*p;
+			ndata = __printf_spec_query((unsigned char)*p, &info, 32,
+			                            qtypes, qsizes, NULL);
+			if (ndata > 32) {
+				int *dyn_t = malloc((size_t)ndata * sizeof(int));
+				int *dyn_s = malloc((size_t)ndata * sizeof(int));
+				if (dyn_t && dyn_s) {
+					qtypes = dyn_t;
+					qsizes = dyn_s;
+					ndata = __printf_spec_query((unsigned char)*p, &info,
+					                            (size_t)ndata, qtypes, qsizes, NULL);
+				} else {
+					free(dyn_t);
+					free(dyn_s);
+					ndata = 32;
+				}
+			}
+			if (ndata >= 0) {
+				int i;
+				int limit = (qtypes == tmp_types && ndata > 32) ? 32 : ndata;
+				p++;
+				for (i = 0; i < limit; i++) {
+					if (pos_arg > 0)
+						record_arg(pos_arg + (size_t)i, qtypes[i], n, argtypes, &max_arg);
+					else
+						record_arg(++seq_idx, qtypes[i], n, argtypes, &max_arg);
+				}
+				if (qtypes != tmp_types) {
+					free(qtypes);
+					free(qsizes);
+				}
+				continue;
+			}
+		}
 
 		switch (*p++) {
 		case 'd': case 'i': case 'o': case 'u':
