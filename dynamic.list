@@ -62,4 +62,5 @@ __rseq_flags;
 
 __libc_single_threaded;
 _nl_msg_cat_cntr;
+re_syntax_options;
 };

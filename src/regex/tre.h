@@ -37,7 +37,11 @@
 
 #define NDEBUG
 
-#define TRE_REGEX_T_FIELD __opaque
+#ifdef _GNU_SOURCE
+#define TRE_REGEX_T_FIELD buffer
+#else
+#define TRE_REGEX_T_FIELD __buffer
+#endif
 typedef int reg_errcode_t;
 
 typedef wchar_t tre_char_t;

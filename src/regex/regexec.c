@@ -42,6 +42,20 @@
 
 #include <assert.h>
 
+#define RE_GNU_USED_TAG 0x52454758UL
+
+weak hidden int
+__re_gnu_regexec(const regex_t *restrict preg, const char *restrict string,
+		 size_t nmatch, regmatch_t pmatch[restrict], int eflags)
+{
+  (void)preg;
+  (void)string;
+  (void)nmatch;
+  (void)pmatch;
+  (void)eflags;
+  return REG_BADPAT;
+}
+
 static void
 tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 		const tre_tnfa_t *tnfa, regoff_t *tags, regoff_t match_eo);
@@ -996,33 +1010,90 @@ int
 regexec(const regex_t *restrict preg, const char *restrict string,
 	  size_t nmatch, regmatch_t pmatch[restrict], int eflags)
 {
-  tre_tnfa_t *tnfa = (void *)preg->TRE_REGEX_T_FIELD;
+  tre_tnfa_t *tnfa;
   reg_errcode_t status;
   regoff_t *tags = NULL, eo;
+  regoff_t start_off = 0, end_off = 0;
+  char sbuf[1024];
+  char *alloc_buf = NULL;
+  const char *subj = string;
+  size_t i;
+
+  if (!preg || !preg->TRE_REGEX_T_FIELD)
+    return REG_BADPAT;
+  if (preg->__used == RE_GNU_USED_TAG)
+    return __re_gnu_regexec(preg, string, nmatch, pmatch, eflags);
+
+  tnfa = (void *)preg->TRE_REGEX_T_FIELD;
+  if (eflags & REG_STARTEND)
+    {
+      size_t slen;
+      if (!pmatch || pmatch[0].rm_so < 0 || pmatch[0].rm_eo < pmatch[0].rm_so)
+	return REG_NOMATCH;
+      start_off = pmatch[0].rm_so;
+      end_off = pmatch[0].rm_eo;
+      slen = (size_t)(end_off - start_off);
+      if (slen < sizeof(sbuf))
+	{
+	  if (slen)
+	    memcpy(sbuf, string + start_off, slen);
+	  sbuf[slen] = '\0';
+	  subj = sbuf;
+	}
+      else
+	{
+	  alloc_buf = xmalloc(slen + 1);
+	  if (!alloc_buf)
+	    return REG_ESPACE;
+	  memcpy(alloc_buf, string + start_off, slen);
+	  alloc_buf[slen] = '\0';
+	  subj = alloc_buf;
+	}
+    }
+
   if (tnfa->cflags & REG_NOSUB) nmatch = 0;
   if (tnfa->num_tags > 0 && nmatch > 0)
     {
       tags = xmalloc(sizeof(*tags) * tnfa->num_tags);
       if (tags == NULL)
-	return REG_ESPACE;
+	{
+	  if (alloc_buf)
+	    xfree(alloc_buf);
+	  return REG_ESPACE;
+	}
     }
 
   /* Dispatch to the appropriate matcher. */
   if (tnfa->have_backrefs)
     {
       /* The regex has back references, use the backtracking matcher. */
-      status = tre_tnfa_run_backtrack(tnfa, string, tags, eflags, &eo);
+      status = tre_tnfa_run_backtrack(tnfa, subj, tags, eflags, &eo);
     }
   else
     {
       /* Exact matching, no back references, use the parallel matcher. */
-      status = tre_tnfa_run_parallel(tnfa, string, tags, eflags, &eo);
+      status = tre_tnfa_run_parallel(tnfa, subj, tags, eflags, &eo);
     }
 
   if (status == REG_OK)
-    /* A match was found, so fill the submatch registers. */
-    tre_fill_pmatch(nmatch, pmatch, tnfa->cflags, tnfa, tags, eo);
+    {
+      /* A match was found, so fill the submatch registers. */
+      tre_fill_pmatch(nmatch, pmatch, tnfa->cflags, tnfa, tags, eo);
+      if ((eflags & REG_STARTEND) && !(tnfa->cflags & REG_NOSUB) && pmatch)
+	{
+	  for (i = 0; i < nmatch; i++)
+	    {
+	      if (pmatch[i].rm_so >= 0)
+		{
+		  pmatch[i].rm_so += start_off;
+		  pmatch[i].rm_eo += start_off;
+		}
+	    }
+	}
+    }
   if (tags)
     xfree(tags);
+  if (alloc_buf)
+    xfree(alloc_buf);
   return status;
 }

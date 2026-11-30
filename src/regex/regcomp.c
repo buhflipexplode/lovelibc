@@ -38,6 +38,14 @@
 
 #include "tre.h"
 
+#define RE_GNU_USED_TAG 0x52454758UL
+
+weak hidden void
+__re_gnu_free(void *prog)
+{
+  (void)prog;
+}
+
 #include <assert.h>
 
 /***********************************************************************
@@ -2919,6 +2927,18 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
   xfree(offs);
 
   preg->TRE_REGEX_T_FIELD = (void *)tnfa;
+  preg->__allocated = 0;
+  preg->__used = 0;
+  preg->__syntax = 0;
+  preg->__fastmap = NULL;
+  preg->__translate = NULL;
+  preg->__can_be_null = 0;
+  preg->__regs_allocated = 0;
+  preg->__fastmap_accurate = 0;
+  preg->__no_sub = (cflags & REG_NOSUB) ? 1 : 0;
+  preg->__not_bol = 0;
+  preg->__not_eol = 0;
+  preg->__newline_anchor = (cflags & REG_NEWLINE) ? 1 : 0;
   return REG_OK;
 
  error_exit:
@@ -2931,6 +2951,8 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
   if (offs != NULL)
     xfree(offs);
   preg->TRE_REGEX_T_FIELD = (void *)tnfa;
+  preg->__allocated = 0;
+  preg->__used = 0;
   regfree(preg);
   return errcode;
 }
@@ -2944,6 +2966,17 @@ regfree(regex_t *preg)
   tre_tnfa_t *tnfa;
   unsigned int i;
   tre_tnfa_transition_t *trans;
+
+  if (!preg)
+    return;
+  if (preg->TRE_REGEX_T_FIELD && preg->__used == RE_GNU_USED_TAG)
+    {
+      __re_gnu_free((void *)preg->TRE_REGEX_T_FIELD);
+      preg->TRE_REGEX_T_FIELD = NULL;
+      preg->__allocated = 0;
+      preg->__used = 0;
+      return;
+    }
 
   tnfa = (void *)preg->TRE_REGEX_T_FIELD;
   if (!tnfa)
@@ -2985,4 +3018,7 @@ regfree(regex_t *preg)
   if (tnfa->minimal_tags)
     xfree(tnfa->minimal_tags);
   xfree(tnfa);
+  preg->TRE_REGEX_T_FIELD = NULL;
+  preg->__allocated = 0;
+  preg->__used = 0;
 }
