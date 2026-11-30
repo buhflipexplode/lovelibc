@@ -220,8 +220,10 @@ install-tools: $(ALL_TOOLS:obj/%=$(DESTDIR)$(bindir)/%)
 
 install: install-libs install-headers install-tools
 
+COMPAT_LIBDIR = $(or $(LIBDIR),$(libdir))
+
 install-compat-links:
-	sh "$(srcdir)/tools/install-compat-links.sh" "$(ARCH)" "$(DESTDIR)$(libdir)"
+	DESTDIR="$(DESTDIR)" LIBDIR="$(COMPAT_LIBDIR)" ARCH="$(ARCH)" LOADER_DIR="$(LOADER_DIR)" sh "$(srcdir)/tools/install-compat-links.sh"
 
 musl-git-%.tar.gz: .git
 	 git --git-dir=$(srcdir)/.git archive --format=tar.gz --prefix=$(patsubst %.tar.gz,%,$@)/ -o $@ $(patsubst musl-git-%.tar.gz,%,$@)
