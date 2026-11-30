@@ -1,8 +1,10 @@
 #define _GNU_SOURCE
+#include <features.h>
+#undef __REDIR
+#define __REDIR(x,y)
 #include <dlfcn.h>
 #include "dynlink.h"
 
-#undef dlvsym
 void *dlvsym(void *restrict p, const char *restrict s, const char *restrict v)
 {
 	return __dlvsym(p, s, v, __builtin_return_address(0));

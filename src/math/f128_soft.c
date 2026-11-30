@@ -288,20 +288,52 @@ hidden f128_u __f128_sub(f128_u a, f128_u b)
 	return __f128_add(a, f128_neg(b));
 }
 
+static void mul64_to_128(uint64_t a, uint64_t b, uint64_t *hi, uint64_t *lo)
+{
+#ifdef __SIZEOF_INT128__
+	__uint128_t p = (__uint128_t)a * b;
+	*lo = (uint64_t)p;
+	*hi = (uint64_t)(p >> 64);
+#else
+	uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32);
+	uint32_t b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
+	uint64_t p00 = (uint64_t)a0 * b0;
+	uint64_t p01 = (uint64_t)a0 * b1;
+	uint64_t p10 = (uint64_t)a1 * b0;
+	uint64_t p11 = (uint64_t)a1 * b1;
+	uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+	*lo = (p00 & 0xffffffffU) | (mid << 32);
+	*hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+#endif
+}
+
 static void u128_mul_128_to_256(uint64_t ah, uint64_t al, uint64_t bh, uint64_t bl,
 	uint64_t p[4])
 {
-	__uint128_t z0 = (__uint128_t)al * bl;
-	__uint128_t z1a = (__uint128_t)ah * bl;
-	__uint128_t z1b = (__uint128_t)al * bh;
-	__uint128_t z2 = (__uint128_t)ah * bh;
-	__uint128_t mid = (z0 >> 64) + (uint64_t)z1a + (uint64_t)z1b;
-	__uint128_t hi = z2 + (z1a >> 64) + (z1b >> 64) + (mid >> 64);
+	uint64_t z0_hi, z0_lo, z1a_hi, z1a_lo, z1b_hi, z1b_lo, z2_hi, z2_lo;
+	uint64_t t1, c1, t2, c2, carry, h1, hc1, h2, hc2, h3, hc3;
 
-	p[0] = (uint64_t)z0;
-	p[1] = (uint64_t)mid;
-	p[2] = (uint64_t)hi;
-	p[3] = (uint64_t)(hi >> 64);
+	mul64_to_128(al, bl, &z0_hi, &z0_lo);
+	mul64_to_128(ah, bl, &z1a_hi, &z1a_lo);
+	mul64_to_128(al, bh, &z1b_hi, &z1b_lo);
+	mul64_to_128(ah, bh, &z2_hi, &z2_lo);
+
+	p[0] = z0_lo;
+	t1 = z0_hi + z1a_lo;
+	c1 = (t1 < z0_hi);
+	t2 = t1 + z1b_lo;
+	c2 = (t2 < t1);
+	p[1] = t2;
+	carry = c1 + c2;
+
+	h1 = z2_lo + z1a_hi;
+	hc1 = (h1 < z2_lo);
+	h2 = h1 + z1b_hi;
+	hc2 = (h2 < h1);
+	h3 = h2 + carry;
+	hc3 = (h3 < h2);
+	p[2] = h3;
+	p[3] = z2_hi + hc1 + hc2 + hc3;
 }
 
 hidden f128_u __f128_mul(f128_u a, f128_u b)
@@ -439,9 +471,11 @@ static void add384(uint64_t a[6], const uint64_t b[6])
 	uint64_t c = 0;
 	int i;
 	for (i = 0; i < 6; i++) {
-		__uint128_t s = (__uint128_t)a[i] + b[i] + c;
-		a[i] = (uint64_t)s;
-		c = (uint64_t)(s >> 64);
+		uint64_t t = a[i] + b[i];
+		uint64_t c1 = (t < a[i]);
+		uint64_t s = t + c;
+		c = c1 + (s < t);
+		a[i] = s;
 	}
 }
 
@@ -450,14 +484,13 @@ static void sub384_sticky(uint64_t a[6], const uint64_t b[6], int b_sticky)
 	uint64_t borrow = b_sticky ? 1 : 0;
 	int i;
 	for (i = 0; i < 6; i++) {
-		__uint128_t bi = (__uint128_t)b[i] + borrow;
-		if ((__uint128_t)a[i] >= bi) {
-			a[i] = (uint64_t)((__uint128_t)a[i] - bi);
-			borrow = 0;
-		} else {
-			a[i] = (uint64_t)((((__uint128_t)1 << 64) + a[i]) - bi);
-			borrow = 1;
-		}
+		uint64_t ai = a[i];
+		uint64_t bi = b[i];
+		uint64_t t = ai - bi;
+		uint64_t b1 = (ai < bi);
+		uint64_t res = t - borrow;
+		borrow = b1 + (t < borrow);
+		a[i] = res;
 	}
 }
 
