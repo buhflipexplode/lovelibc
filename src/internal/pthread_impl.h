@@ -61,6 +61,7 @@ struct pthread {
 	void *stdio_locks;
 	void *tls_dtors;
 	int audit_depth;
+	int nss_depth;
 
 	/* Part 3 -- the positions of these fields relative to
 	 * the end of the structure is external and internal ABI. */

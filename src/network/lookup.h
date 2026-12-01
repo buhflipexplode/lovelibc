@@ -46,6 +46,7 @@ struct resolvconf {
 hidden int __lookup_serv(struct service buf[static MAXSERVS], const char *name, int proto, int socktype, int flags);
 hidden int __lookup_name(struct address buf[static MAXADDRS], char canon[static 256], const char *name, int family, int flags);
 hidden int __lookup_ipliteral(struct address buf[static 1], const char *name, int family);
+hidden int __nss_hosts_probe(const char *svc, size_t len, struct address *buf, int cap, char canon[static 256], const char *name, int family, int *out_cnt, int *out_err);
 
 hidden int __get_resolv_conf(struct resolvconf *, char *, size_t);
 hidden int __res_msend_rc(int, const unsigned char *const *, const int *, unsigned char *const *, int *, int, const struct resolvconf *);
