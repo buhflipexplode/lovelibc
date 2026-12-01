@@ -31,7 +31,8 @@ __attribute__((__noinline__))
 #endif
 void __init_libc(char **envp, char *pn)
 {
-	size_t i, *auxv, aux[AUX_CNT] = { 0 };
+	size_t i, *auxv, aux[AUX_CNT];
+	for (i=0; i<AUX_CNT; i++) ((volatile size_t *)aux)[i] = 0;
 	__environ = envp;
 	for (i=0; envp[i]; i++);
 	libc.auxv = auxv = (void *)(envp+i+1);
@@ -48,9 +49,9 @@ void __init_libc(char **envp, char *pn)
 	__progname = __progname_full = pn;
 	for (i=0; pn[i]; i++) if (pn[i]=='/') __progname = pn+i+1;
 
+	__init_iplt(aux);
 	__init_tls(aux);
 	__init_ssp((void *)aux[AT_RANDOM]);
-	__init_iplt(aux);
 
 	if (aux[AT_UID]==aux[AT_EUID] && aux[AT_GID]==aux[AT_EGID]
 		&& !aux[AT_SECURE]) return;

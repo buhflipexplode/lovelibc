@@ -158,6 +158,45 @@ hidden void _dlstart_c(size_t *sp, size_t *dynv)
 #endif
 
 	stage2_func dls2;
+#if defined(__x86_64__) && !defined(CRT)
+	const Sym *syms = dyn[DT_SYMTAB] ? (void *)(base + dyn[DT_SYMTAB]) : 0;
+	if (dyn[DT_RELA] && dyn[DT_RELASZ]) {
+		rel = (void *)(base + dyn[DT_RELA]);
+		rel_size = dyn[DT_RELASZ];
+		for (; rel_size; rel+=3, rel_size-=3*sizeof(size_t)) {
+			int t = R_TYPE(rel[1]);
+			size_t *rel_addr = (void *)(base + rel[0]);
+			if (t == R_X86_64_IRELATIVE) {
+				void *(*resolver)(void) = (void *)(base + rel[2]);
+				*rel_addr = (size_t)resolver();
+			} else if ((t == R_X86_64_GLOB_DAT || t == R_X86_64_64) && syms) {
+				const Sym *sym = &syms[R_SYM(rel[1])];
+				if ((sym->st_info & 0xf) == STT_GNU_IFUNC && sym->st_shndx != SHN_UNDEF) {
+					void *(*resolver)(void) = (void *)(base + sym->st_value);
+					*rel_addr = (size_t)resolver() + (t == R_X86_64_64 ? rel[2] : 0);
+				}
+			}
+		}
+	}
+	if (dyn[DT_JMPREL] && dyn[DT_PLTRELSZ] && dyn[DT_PLTREL] == DT_RELA) {
+		rel = (void *)(base + dyn[DT_JMPREL]);
+		rel_size = dyn[DT_PLTRELSZ];
+		for (; rel_size; rel+=3, rel_size-=3*sizeof(size_t)) {
+			int t = R_TYPE(rel[1]);
+			size_t *rel_addr = (void *)(base + rel[0]);
+			if (t == R_X86_64_IRELATIVE) {
+				void *(*resolver)(void) = (void *)(base + rel[2]);
+				*rel_addr = (size_t)resolver();
+			} else if (t == R_X86_64_JUMP_SLOT && syms) {
+				const Sym *sym = &syms[R_SYM(rel[1])];
+				if ((sym->st_info & 0xf) == STT_GNU_IFUNC && sym->st_shndx != SHN_UNDEF) {
+					void *(*resolver)(void) = (void *)(base + sym->st_value);
+					*rel_addr = (size_t)resolver();
+				}
+			}
+		}
+	}
+#endif
 	GETFUNCSYM(&dls2, __dls2, base+dyn[DT_PLTGOT]);
 	dls2((void *)base, sp);
 }
