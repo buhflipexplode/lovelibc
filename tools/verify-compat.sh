@@ -34,6 +34,7 @@ fi
 case "$MACH" in
 	*AArch64*|*aarch64*) ARCH="aarch64" ;;
 	*X86-64*|*x86_64*) ARCH="x86_64" ;;
+	*80386*|*i386*) ARCH="i386" ;;
 esac
 
 DYNSYMS="$($NM_TOOL -D --defined-only "$LIBC" | awk '{print $NF}')"
@@ -64,17 +65,76 @@ for sym in \
 	__pthread_register_cancel pkey_get epoll_pwait2 fspick \
 	__cxa_at_quick_exit wcslcpy obstack_printf \
 	scandirat getttyent getpwent_r getprotobyname_r \
-	logf128 cabsf128 j0l monstartup _mcleanup
+	logf128 cabsf128 j0l monstartup _mcleanup \
+	roundeven roundevenf roundevenl roundevenf128 \
+	feenableexcept fedisableexcept fegetexcept \
+	register_printf_specifier register_printf_function \
+	register_printf_modifier register_printf_type \
+	sigabbrev_np sigdescr_np _nl_msg_cat_cntr \
+	xdr_int xdr_string xdrmem_create xdr_sizeof \
+	rpmatch mtrace muntrace mcheck mcheck_pedantic mcheck_check_all mprobe \
+	re_syntax_options re_set_syntax re_compile_pattern re_compile_fastmap \
+	re_search re_search_2 re_match re_match_2 re_set_registers \
+	memcpy memmove memset strlen
 do
 	check_sym "$sym"
 done
 
+if [ "$ARCH" = "i386" ]; then
+	check_sym "__pthread_clockjoin_np_time64"
+else
+	check_sym "pthread_clockjoin_np"
+fi
+
 if [ "$ARCH" = "x86_64" ]; then
 	check_sym "_ZGVbN2v_sin"
 	check_sym "_ZGVdN4v_sin"
+	READELF_TOOL=""
+	if command -v llvm-readelf >/dev/null 2>&1; then
+		READELF_TOOL="llvm-readelf"
+	elif command -v readelf >/dev/null 2>&1; then
+		READELF_TOOL="readelf"
+	fi
+	if [ -n "$READELF_TOOL" ]; then
+		DYNSYM_INFO="$($READELF_TOOL -Ws "$LIBC" 2>/dev/null)"
+		for isym in memcpy memmove memset strlen; do
+			printf "%s\n" "$DYNSYM_INFO" | grep -qE "IFUNC.* ${isym}(@|$)" || {
+				printf "verify-compat: expected IFUNC symbol %s in %s\n" "$isym" "$LIBC" >&2
+				exit 1
+			}
+		done
+	fi
 elif [ "$ARCH" = "aarch64" ]; then
 	check_sym "_ZGVnN2v_sin"
 	check_sym "_ZGVnN4v_cosf"
+fi
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+ABS_LIBC="$(CDPATH= cd -- "$(dirname -- "$LIBC")" && pwd)/$(basename -- "$LIBC")"
+if [ "$ARCH" != "unknown" ] && [ -x "$SCRIPT_DIR/install-compat-links.sh" ]; then
+	LINKS_TMP="$(mktemp -d)"
+	mkdir -p "$LINKS_TMP/lib"
+	ln -s "$ABS_LIBC" "$LINKS_TMP/lib/libc.so"
+	DESTDIR="$LINKS_TMP" ARCH="$ARCH" LIBDIR="/lib" LOADER_DIR="" sh "$SCRIPT_DIR/install-compat-links.sh"
+	for sl in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libmvec.so.1 libanl.so.1; do
+		if [ ! -L "$LINKS_TMP/lib/$sl" ] || [ ! -e "$LINKS_TMP/lib/$sl" ]; then
+			rm -rf "$LINKS_TMP"
+			printf "verify-compat: broken compat link %s (%s)\n" "$sl" "$ARCH" >&2
+			exit 1
+		fi
+	done
+	case "$ARCH" in
+		x86_64)
+			test -L "$LINKS_TMP/lib64/ld-linux-x86-64.so.2" && test -e "$LINKS_TMP/lib64/ld-linux-x86-64.so.2"
+			;;
+		aarch64)
+			test -L "$LINKS_TMP/lib/ld-linux-aarch64.so.1" && test -e "$LINKS_TMP/lib/ld-linux-aarch64.so.1"
+			;;
+		i386)
+			test -L "$LINKS_TMP/lib/ld-linux.so.2" && test -e "$LINKS_TMP/lib/ld-linux.so.2"
+			;;
+	esac
+	rm -rf "$LINKS_TMP"
 fi
 
 HOST_ARCH="$(uname -m)"
@@ -94,15 +154,22 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <complex.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <fenv.h>
 #include <iconv.h>
 #include <locale.h>
 #include <math.h>
+#include <mcheck.h>
 #include <netdb.h>
+#include <nss.h>
 #include <obstack.h>
 #include <printf.h>
 #include <pthread.h>
 #include <pwd.h>
+#include <regex.h>
 #include <resolv.h>
+#include <rpc/types.h>
+#include <rpc/xdr.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,6 +192,17 @@ static void *obs_alloc(size_t n) { return malloc(n); }
 static void obs_free(void *p) { free(p); }
 #define obstack_chunk_alloc obs_alloc
 #define obstack_chunk_free obs_free
+
+static int custom_printf_z(FILE *stream, const struct printf_info *info, const void *const *args) {
+	int v = **(const int *const *)args;
+	(void)info;
+	return fprintf(stream, "<%d>", v);
+}
+static int custom_printf_z_arginfo(const struct printf_info *info, size_t n, int *argtypes, int *size) {
+	(void)info; (void)size;
+	if (n > 0) argtypes[0] = PA_INT;
+	return 1;
+}
 
 static void *thr_fn(void *arg) {
 	(void)arg;
@@ -218,8 +296,56 @@ int main(void) {
 
 	pthread_t th;
 	assert(pthread_create(&th, NULL, thr_fn, NULL) == 0);
-	assert(pthread_join(th, NULL) == 0);
+	struct timespec jts;
+	assert(clock_gettime(CLOCK_MONOTONIC, &jts) == 0);
+	jts.tv_sec += 5;
+	assert(pthread_clockjoin_np(th, NULL, CLOCK_MONOTONIC, &jts) == 0);
 	assert(__libc_single_threaded == 0);
+
+	assert(roundeven(2.5) == 2.0 && roundeven(3.5) == 4.0);
+	assert(roundevenf(2.5f) == 2.0f && roundevenl(3.5L) == 4.0L);
+	assert(roundevenf128(2.5Q) == 2.0Q);
+	assert(fegetexcept() >= 0);
+	assert(fedisableexcept(FE_DIVBYZERO) >= 0);
+
+	assert(register_printf_specifier('Z', custom_printf_z, custom_printf_z_arginfo) == 0);
+	char pbuf[32];
+	assert(snprintf(pbuf, sizeof pbuf, "%Z", 42) == 4);
+	assert(strcmp(pbuf, "<42>") == 0);
+
+	char xbuf[16];
+	XDR xdrs;
+	int xv_in = 123456, xv_out = 0;
+	xdrmem_create(&xdrs, xbuf, sizeof xbuf, XDR_ENCODE);
+	assert(xdr_int(&xdrs, &xv_in) == TRUE);
+	xdr_destroy(&xdrs);
+	xdrmem_create(&xdrs, xbuf, sizeof xbuf, XDR_DECODE);
+	assert(xdr_int(&xdrs, &xv_out) == TRUE && xv_out == 123456);
+	xdr_destroy(&xdrs);
+
+	assert(sigabbrev_np(SIGTERM) != NULL && strcmp(sigabbrev_np(SIGTERM), "TERM") == 0);
+	assert(sigdescr_np(SIGTERM) != NULL);
+	assert(rpmatch("yes") == 1 && rpmatch("no") == 0);
+	mtrace(); muntrace();
+	assert(mprobe(pbuf) == MCHECK_DISABLED);
+
+	re_set_syntax(RE_SYNTAX_GREP);
+	struct re_pattern_buffer rep;
+	memset(&rep, 0, sizeof rep);
+	assert(re_compile_pattern("\\(a\\|ab\\)", 9, &rep) == NULL);
+	assert(re_search(&rep, "xxab", 4, 0, 4, NULL) == 2);
+	regfree(&rep);
+
+	struct addrinfo *ai = NULL;
+	assert(getaddrinfo("127.0.0.1", NULL, NULL, &ai) == 0 && ai != NULL);
+	freeaddrinfo(ai);
+
+	char mvbuf[128];
+	memset(mvbuf, 'Q', sizeof mvbuf);
+	mvbuf[sizeof mvbuf - 1] = '\0';
+	assert(strlen(mvbuf) == sizeof mvbuf - 1);
+	memmove(mvbuf + 3, mvbuf, 96);
+	assert(mvbuf[3] == 'Q' && mvbuf[98] == 'Q');
 	return 0;
 }
 EOF
