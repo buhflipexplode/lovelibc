@@ -1,0 +1,157 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: Shell Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: POSIX shell syntax check
+        run: |
+          for s in tools/*.sh; do
+            sh -n "$s"
+          done
+          test -x tools/package-sysroot.sh
+          test -x tools/install-compat-links.sh
+          test -x tools/verify-compat.sh
+
+  build:
+    name: Build & Verify (${{ matrix.arch }})
+    needs: lint
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            cc: clang
+            configure_args: --target=x86_64-linux-gnu
+            libcc_cmd: gcc -print-libgcc-file-name
+            packages: clang llvm lld gcc qemu-user xz-utils zstd
+            qemu: qemu-x86_64
+            loader: /lib64/ld-linux-x86-64.so.2
+            smoke_target: x86_64-linux-gnu
+          - arch: aarch64
+            cc: clang --target=aarch64-linux-gnu -fuse-ld=lld
+            configure_args: --target=aarch64-linux-gnu --build=x86_64-linux-gnu
+            libcc_cmd: aarch64-linux-gnu-gcc -print-libgcc-file-name
+            packages: clang llvm lld gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-user xz-utils zstd
+            qemu: qemu-aarch64
+            loader: /lib/ld-linux-aarch64.so.1
+            smoke_target: aarch64-linux-gnu
+          - arch: i386
+            cc: clang --target=i386-linux-gnu -m32 -fuse-ld=lld
+            configure_args: --target=i386-linux-gnu --build=x86_64-linux-gnu
+            libcc_cmd: gcc -m32 -print-libgcc-file-name
+            packages: clang llvm lld gcc-multilib qemu-user xz-utils zstd
+            qemu: qemu-i386
+            loader: /lib/ld-linux.so.2
+            smoke_target: i386-linux-gnu -m32
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain and verification packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ${{ matrix.packages }}
+
+      - name: Configure and build out-of-tree (${{ matrix.arch }})
+        run: |
+          set -eu
+          BUILD_DIR="${{ runner.temp }}/build-${{ matrix.arch }}"
+          STAGE_DIR="${{ runner.temp }}/stage-${{ matrix.arch }}"
+          rm -rf "$BUILD_DIR" "$STAGE_DIR"
+          mkdir -p "$BUILD_DIR" "$STAGE_DIR"
+
+          LIBCC_PATH="$(${{ matrix.libcc_cmd }})"
+          test -f "$LIBCC_PATH"
+
+          cd "$BUILD_DIR"
+          "$GITHUB_WORKSPACE/configure" \
+            --prefix="$STAGE_DIR" \
+            --syslibdir="$STAGE_DIR/lib" \
+            ${{ matrix.configure_args }} \
+            CC="${{ matrix.cc }}" \
+            AR=llvm-ar \
+            RANLIB=llvm-ranlib \
+            LIBCC="$LIBCC_PATH"
+
+          make -j"$(nproc)"
+          make install
+
+      - name: Install compatibility links and verify ABI
+        run: |
+          set -eu
+          STAGE_DIR="${{ runner.temp }}/stage-${{ matrix.arch }}"
+          ln -sf libc.so "$STAGE_DIR/lib/ld-musl-${{ matrix.arch }}.so.1"
+          DESTDIR="$STAGE_DIR" LIBDIR=/lib ARCH="${{ matrix.arch }}" \
+            sh "$GITHUB_WORKSPACE/tools/install-compat-links.sh"
+          sh "$GITHUB_WORKSPACE/tools/verify-compat.sh" "$STAGE_DIR"
+
+      - name: Run QEMU runtime smoke test (when available)
+        run: |
+          set -eu
+          if ! command -v "${{ matrix.qemu }}" >/dev/null 2>&1; then
+            echo "skipping ${{ matrix.qemu }} smoke test (emulator not installed)"
+            exit 0
+          fi
+          STAGE_DIR="${{ runner.temp }}/stage-${{ matrix.arch }}"
+          SMOKE_DIR="${{ runner.temp }}/smoke-${{ matrix.arch }}"
+          rm -rf "$SMOKE_DIR"
+          mkdir -p "$SMOKE_DIR"
+          cat <<'EOF' > "$SMOKE_DIR/smoke.c"
+          #include <math.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+
+          int main(void) {
+              long double val = strtold("3.5", NULL);
+              double s = sin(0.5);
+              unsigned r = arc4random();
+              printf("arch_smoke ok val=%.1Lf sin=%.4f rand=%u\n", val, s, r);
+              return (val == 3.5L && s > 0.4) ? 0 : 1;
+          }
+          EOF
+          LIBCC_PATH="$(${{ matrix.libcc_cmd }})"
+          clang --target=${{ matrix.smoke_target }} -fuse-ld=lld -fPIE -pie \
+            -nostdlib -nostdinc -isystem "$STAGE_DIR/include" \
+            "$STAGE_DIR/lib/Scrt1.o" "$STAGE_DIR/lib/crti.o" \
+            "$SMOKE_DIR/smoke.c" \
+            -L"$STAGE_DIR/lib" -lc "$LIBCC_PATH" \
+            "$STAGE_DIR/lib/crtn.o" \
+            -Wl,--dynamic-linker="${{ matrix.loader }}" \
+            -o "$SMOKE_DIR/smoke"
+          "${{ matrix.qemu }}" -L "$STAGE_DIR" "$SMOKE_DIR/smoke"
+
+      - name: Package relocatable sysroot archive
+        run: |
+          set -eu
+          STAGE_DIR="${{ runner.temp }}/stage-${{ matrix.arch }}"
+          ART_DIR="${{ runner.temp }}/artifacts-${{ matrix.arch }}"
+          OUT_TAR="$ART_DIR/sysroot-${{ matrix.arch }}.tar.gz"
+          mkdir -p "$ART_DIR"
+          sh "$GITHUB_WORKSPACE/tools/package-sysroot.sh" \
+            --prefix "$STAGE_DIR" \
+            --arch "${{ matrix.arch }}" \
+            --output "$OUT_TAR" \
+            --format tar.gz
+          (cd "$ART_DIR" && sha256sum "sysroot-${{ matrix.arch }}.tar.gz" > "sysroot-${{ matrix.arch }}.tar.gz.sha256")
+
+      - name: Upload packaged sysroot artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sysroot-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/artifacts-${{ matrix.arch }}/sysroot-${{ matrix.arch }}.tar.gz
+            ${{ runner.temp }}/artifacts-${{ matrix.arch }}/sysroot-${{ matrix.arch }}.tar.gz.sha256
