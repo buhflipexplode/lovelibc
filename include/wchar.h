@@ -497,6 +497,29 @@ __REDIR(vfwscanf, __isoc23_vfwscanf);
 __REDIR(vswscanf, __isoc23_vswscanf);
 #endif
 
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define wcschr(s, wc) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const wchar_t *)(wcschr)((s), (wc)), \
+		default: (wcschr)((s), (wc)))
+#define wcspbrk(s, a) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const wchar_t *)(wcspbrk)((s), (a)), \
+		default: (wcspbrk)((s), (a)))
+#define wcsrchr(s, wc) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const wchar_t *)(wcsrchr)((s), (wc)), \
+		default: (wcsrchr)((s), (wc)))
+#define wcsstr(h, n) \
+	_Generic(0 ? (h) : (volatile void *)1, \
+		const volatile void *: (const wchar_t *)(wcsstr)((h), (n)), \
+		default: (wcsstr)((h), (n)))
+#define wmemchr(s, wc, n) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const wchar_t *)(wmemchr)((s), (wc), (n)), \
+		default: (wmemchr)((s), (wc), (n)))
+#endif
+
 #ifdef __cplusplus
 }
 #endif

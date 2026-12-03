@@ -197,6 +197,7 @@ int rpmatch(const char *);
 	|| defined(_GNU_SOURCE)
 void free_sized(void *, size_t);
 void free_aligned_sized(void *, size_t, size_t);
+size_t memalignment(const void *);
 #endif
 
 #ifdef _GNU_SOURCE
@@ -348,6 +349,13 @@ __fortify_inline char *realpath(const char *__restrict __path, char *__restrict 
 	return __fortify_realpath(__path, __resolved);
 }
 #endif
+#endif
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define bsearch(k, b, n, sz, cmp) \
+	_Generic(0 ? (b) : (volatile void *)1, \
+		const volatile void *: (const void *)(bsearch)((k), (b), (n), (sz), (cmp)), \
+		default: (bsearch)((k), (b), (n), (sz), (cmp)))
 #endif
 
 #ifdef __cplusplus

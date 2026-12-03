@@ -88,6 +88,12 @@ size_t strlcpy (char *, const char *, size_t);
 void explicit_bzero (void *, size_t);
 #endif
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+ || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
+ || defined(_GNU_SOURCE) || defined(_BSD_SOURCE) || defined(_DEFAULT_SOURCE)
+void *memset_explicit(void *, int, size_t);
+#endif
+
 #ifdef _GNU_SOURCE
 #define	strdupa(x)	strcpy(alloca(strlen(x)+1),x)
 int strverscmp (const char *, const char *);
@@ -257,6 +263,44 @@ __fortify_inline void *mempcpy(void *const __d __fortify_pos0, const void *__s, 
 	return __fortify_mempcpy(__d, __s, __n);
 }
 #endif
+
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+ || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
+ || defined(_GNU_SOURCE) || defined(_BSD_SOURCE) || defined(_DEFAULT_SOURCE)
+void *__memset_explicit_chk(void *, int, size_t, size_t);
+void *__fortify_memset_explicit(void *, int, size_t) __asm__("memset_explicit");
+
+__fortify_inline void *memset_explicit(void *const __d __fortify_pos0, int __c, size_t __n)
+{
+	size_t __sz = __bos0(__d);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__n) || __n > __sz))
+		return __memset_explicit_chk(__d, __c, __n, __sz);
+	return __fortify_memset_explicit(__d, __c, __n);
+}
+#endif
+#endif
+
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define memchr(s, c, n) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const void *)(memchr)((s), (c), (n)), \
+		default: (memchr)((s), (c), (n)))
+#define strchr(s, c) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const char *)(strchr)((s), (c)), \
+		default: (strchr)((s), (c)))
+#define strpbrk(s, a) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const char *)(strpbrk)((s), (a)), \
+		default: (strpbrk)((s), (a)))
+#define strrchr(s, c) \
+	_Generic(0 ? (s) : (volatile void *)1, \
+		const volatile void *: (const char *)(strrchr)((s), (c)), \
+		default: (strrchr)((s), (c)))
+#define strstr(h, n) \
+	_Generic(0 ? (h) : (volatile void *)1, \
+		const volatile void *: (const char *)(strstr)((h), (n)), \
+		default: (strstr)((h), (n)))
 #endif
 
 #ifdef __cplusplus
