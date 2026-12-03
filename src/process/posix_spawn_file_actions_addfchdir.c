@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 202405L
+#define _BSD_SOURCE
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,3 +18,5 @@ int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *fa, int fd
 	fa->__actions = op;
 	return 0;
 }
+
+weak_alias(posix_spawn_file_actions_addfchdir_np, posix_spawn_file_actions_addfchdir);

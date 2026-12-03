@@ -151,6 +151,7 @@ int pkey_free (int);
 int pkey_mprotect (void *, size_t, int, int);
 int pkey_get (int);
 int pkey_set (int, unsigned int);
+int mseal (void *, size_t, unsigned long);
 #endif
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)

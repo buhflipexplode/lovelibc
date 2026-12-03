@@ -82,6 +82,7 @@ int __timer_settime32() __asm__("timer_settime");
 int __timerfd_gettime32() __asm__("timerfd_gettime");
 int __timerfd_settime32() __asm__("timerfd_settime");
 int __timespec_get_time32() __asm__("timespec_get");
+int __timespec_getres_time32() __asm__("timespec_getres");
 int __utime_time32() __asm__("utime");
 int __utimensat_time32() __asm__("utimensat");
 int __utimes_time32() __asm__("utimes");

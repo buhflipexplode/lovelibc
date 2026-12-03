@@ -65,6 +65,14 @@ int timespec_get(struct timespec *, int);
 #define CLOCKS_PER_SEC 1000000L
 
 #define TIME_UTC 1
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+ || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
+ || defined(_GNU_SOURCE)
+#define TIME_MONOTONIC     2
+#define TIME_ACTIVE        3
+#define TIME_THREAD_ACTIVE 4
+int timespec_getres(struct timespec *, int);
+#endif
 
 #if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
  || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
@@ -140,6 +148,11 @@ __REDIR(gmtime, __gmtime64);
 __REDIR(localtime, __localtime64);
 __REDIR(ctime, __ctime64);
 __REDIR(timespec_get, __timespec_get_time64);
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+ || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
+ || defined(_GNU_SOURCE)
+__REDIR(timespec_getres, __timespec_getres_time64);
+#endif
 #if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
  || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
  || defined(_BSD_SOURCE)

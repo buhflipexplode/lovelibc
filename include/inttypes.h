@@ -251,6 +251,11 @@ __REDIR(wcstoimax, __isoc23_wcstoimax);
 __REDIR(wcstoumax, __isoc23_wcstoumax);
 #endif
 
+#if defined(_ISOC2Y_SOURCE) || defined(_GNU_SOURCE) \
+ || (defined(__STDC_VERSION__) && __STDC_VERSION__ > 202311L)
+uintmax_t umaxabs(intmax_t);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
