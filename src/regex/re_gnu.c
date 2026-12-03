@@ -11,9 +11,14 @@
 #define hidden __attribute__((__visibility__("hidden")))
 #endif
 
-#define RE_GNU_USED_TAG 0x52454758UL
-#define RE_MAX_NEST     256
-#define RE_MAX_STEP     4000000U
+#define RE_GNU_USED_TAG    0x52454758UL
+#define RE_MAX_NEST        256
+#define RE_MAX_STEP        4000000U
+#define RE_GNU_INPUT_LIMIT 1024000U
+#define RE_GNU_MAX_INSNS   (1U << 23)
+#define RE_GNU_MAX_SETS    (1U << 20)
+#define RE_GNU_MAX_NSUB    (1U << 16)
+#define RE_GNU_MAX_LOOPS   (1U << 16)
 
 reg_syntax_t re_syntax_options = RE_SYNTAX_EMACS;
 
@@ -115,20 +120,46 @@ struct compiler {
 	const char *err;
 };
 
+static int ensure_insns(struct compiler *c, size_t need)
+{
+	struct re_gnu_prog *p = c->prog;
+	size_t ncap;
+	struct re_insn *ni;
+
+	if (need > RE_GNU_MAX_INSNS) {
+		c->err = "Regular expression too big";
+		return -1;
+	}
+	if (need <= p->capinsns)
+		return 0;
+	ncap = p->capinsns ? p->capinsns : 64;
+	while (ncap < need) {
+		if (ncap > RE_GNU_MAX_INSNS / 2) {
+			ncap = RE_GNU_MAX_INSNS;
+			break;
+		}
+		ncap *= 2;
+	}
+	if (ncap > SIZE_MAX / sizeof(*ni)) {
+		c->err = "Memory exhausted";
+		return -1;
+	}
+	ni = realloc(p->insns, ncap * sizeof(*ni));
+	if (!ni) {
+		c->err = "Memory exhausted";
+		return -1;
+	}
+	p->insns = ni;
+	p->capinsns = ncap;
+	return 0;
+}
+
 static int emit(struct compiler *c, unsigned char op, unsigned char ch,
 		int32_t target, uint32_t id, int32_t a, int32_t b)
 {
 	struct re_gnu_prog *p = c->prog;
-	if (p->ninsns == p->capinsns) {
-		size_t ncap = p->capinsns ? p->capinsns * 2 : 64;
-		struct re_insn *ni = realloc(p->insns, ncap * sizeof(*ni));
-		if (!ni) {
-			c->err = "Memory exhausted";
-			return -1;
-		}
-		p->insns = ni;
-		p->capinsns = ncap;
-	}
+	if (p->ninsns >= RE_GNU_MAX_INSNS || ensure_insns(c, p->ninsns + 1) < 0)
+		return -1;
 	p->insns[p->ninsns].op = op;
 	p->insns[p->ninsns].ch = ch;
 	p->insns[p->ninsns].target = target;
@@ -141,9 +172,22 @@ static int emit(struct compiler *c, unsigned char op, unsigned char ch,
 static int alloc_set(struct compiler *c)
 {
 	struct re_gnu_prog *p = c->prog;
+	if (p->nsets >= RE_GNU_MAX_SETS) {
+		c->err = "Regular expression too big";
+		return -1;
+	}
 	if (p->nsets == p->capsets) {
-		size_t ncap = p->capsets ? p->capsets * 2 : 8;
-		struct re_set *ns = realloc(p->sets, ncap * sizeof(*ns));
+		size_t ncap = p->capsets ? p->capsets : 8;
+		struct re_set *ns;
+		if (ncap > RE_GNU_MAX_SETS / 2)
+			ncap = RE_GNU_MAX_SETS;
+		else if (p->capsets)
+			ncap *= 2;
+		if (ncap > SIZE_MAX / sizeof(*ns)) {
+			c->err = "Memory exhausted";
+			return -1;
+		}
+		ns = realloc(p->sets, ncap * sizeof(*ns));
 		if (!ns) {
 			c->err = "Memory exhausted";
 			return -1;
@@ -460,27 +504,18 @@ static int wrap_loop(struct compiler *c, size_t start_pc, int qmin, int qmax)
 	struct re_gnu_prog *p = c->prog;
 	size_t body_len = p->ninsns - start_pc;
 	size_t loop_id;
-	size_t need;
 
 	if (qmin == 1 && qmax == 1)
 		return 0;
+	if (p->nloops >= RE_GNU_MAX_LOOPS || p->ninsns > RE_GNU_MAX_INSNS - 3) {
+		c->err = "Regular expression too big";
+		return -1;
+	}
 	if (qmin != 0 || qmax != -1)
 		p->has_bounded_loops = 1;
+	if (ensure_insns(c, p->ninsns + 3) < 0)
+		return -1;
 	loop_id = p->nloops++;
-	need = p->ninsns + 3;
-	if (need > p->capinsns) {
-		size_t ncap = p->capinsns ? p->capinsns * 2 : 64;
-		struct re_insn *ni;
-		while (ncap < need)
-			ncap *= 2;
-		ni = realloc(p->insns, ncap * sizeof(*ni));
-		if (!ni) {
-			c->err = "Memory exhausted";
-			return -1;
-		}
-		p->insns = ni;
-		p->capinsns = ncap;
-	}
 	memmove(&p->insns[start_pc + 2], &p->insns[start_pc],
 		body_len * sizeof(struct re_insn));
 	p->ninsns += 2;
@@ -545,7 +580,7 @@ static int parse_seq(struct compiler *c, const unsigned char **pp)
 			int bk = (*p == '\\');
 			size_t grp_id;
 
-			if (c->depth >= RE_MAX_NEST) {
+			if (c->depth >= RE_MAX_NEST || c->prog->re_nsub >= RE_GNU_MAX_NSUB) {
 				c->err = "Regular expression too big";
 				return -1;
 			}
@@ -806,20 +841,12 @@ static int parse_alt(struct compiler *c, const unsigned char **pp)
 		if (more) {
 			/* Wrap current branch with OP_SPLIT ahead of branch_start and OP_JUMP after */
 			size_t branch_len = c->prog->ninsns - branch_start;
-			size_t need = c->prog->ninsns + 2;
-			if (need > c->prog->capinsns) {
-				size_t ncap = c->prog->capinsns ? c->prog->capinsns * 2 : 64;
-				struct re_insn *ni;
-				while (ncap < need)
-					ncap *= 2;
-				ni = realloc(c->prog->insns, ncap * sizeof(*ni));
-				if (!ni) {
-					c->err = "Memory exhausted";
-					rc = -1;
-					goto out;
-				}
-				c->prog->insns = ni;
-				c->prog->capinsns = ncap;
+			if (c->prog->ninsns > RE_GNU_MAX_INSNS - 2 ||
+			    ensure_insns(c, c->prog->ninsns + 2) < 0) {
+				if (!c->err)
+					c->err = "Regular expression too big";
+				rc = -1;
+				goto out;
 			}
 			memmove(&c->prog->insns[branch_start + 1],
 				&c->prog->insns[branch_start],
@@ -834,8 +861,21 @@ static int parse_alt(struct compiler *c, const unsigned char **pp)
 			split_pc = (int)branch_start;
 
 			if (njmps == capjmps) {
-				size_t ncap = capjmps ? capjmps * 2 : 4;
-				size_t *nj = realloc(jmp_pcs, ncap * sizeof(*nj));
+				size_t ncap = capjmps ? capjmps : 4;
+				size_t *nj;
+				if (ncap > RE_GNU_MAX_INSNS / 2) {
+					c->err = "Regular expression too big";
+					rc = -1;
+					goto out;
+				}
+				if (capjmps)
+					ncap *= 2;
+				if (ncap > SIZE_MAX / sizeof(*nj)) {
+					c->err = "Memory exhausted";
+					rc = -1;
+					goto out;
+				}
+				nj = realloc(jmp_pcs, ncap * sizeof(*nj));
 				if (!nj) {
 					c->err = "Memory exhausted";
 					rc = -1;
@@ -869,37 +909,60 @@ out:
 	return rc;
 }
 
+struct walk_stk {
+	size_t *stk;
+	uint8_t *vis;
+	size_t n;
+	size_t cap;
+	size_t top;
+};
+
+static void walk_push(struct walk_stk *ws, size_t target)
+{
+	if (target < ws->n && !ws->vis[target] && ws->top < ws->cap) {
+		ws->vis[target] = 1;
+		ws->stk[ws->top++] = target;
+	}
+}
+
+static void walk_push_rel(struct walk_stk *ws, size_t pc, int32_t rel)
+{
+	ssize_t target = (ssize_t)pc + (ssize_t)rel;
+	if (target >= 0)
+		walk_push(ws, (size_t)target);
+}
+
 static void walk_nullable_and_fastmap(const struct re_gnu_prog *prog, const unsigned char *tr,
 				      char *fastmap, int *nullable_out)
 {
 	size_t n = prog->ninsns;
-	uint8_t *vis = calloc(n ? n : 1, 1);
-	size_t *stk = malloc((n ? n * 2 : 4) * sizeof(size_t));
-	size_t top = 0;
+	size_t cap = n ? n : 1;
+	struct walk_stk ws;
 	int can_null = 0;
 	int i;
 
+	ws.vis = calloc(cap, 1);
+	ws.stk = malloc(cap * sizeof(size_t));
+	ws.n = n;
+	ws.cap = cap;
+	ws.top = 0;
+
 	if (fastmap)
 		memset(fastmap, 0, 256);
-	if (!vis || !stk) {
+	if (!ws.vis || !ws.stk) {
 		if (fastmap)
 			memset(fastmap, 1, 256);
 		if (nullable_out)
 			*nullable_out = 1;
-		free(vis);
-		free(stk);
+		free(ws.vis);
+		free(ws.stk);
 		return;
 	}
 
-	if (n > 0)
-		stk[top++] = 0;
-	while (top > 0) {
-		size_t pc = stk[--top];
-		const struct re_insn *in;
-		if (pc >= n || vis[pc])
-			continue;
-		vis[pc] = 1;
-		in = &prog->insns[pc];
+	walk_push(&ws, 0);
+	while (ws.top > 0) {
+		size_t pc = ws.stk[--ws.top];
+		const struct re_insn *in = &prog->insns[pc];
 
 		switch (in->op) {
 		case OP_END:
@@ -970,7 +1033,7 @@ static void walk_nullable_and_fastmap(const struct re_gnu_prog *prog, const unsi
 		case OP_EOL:
 			if (fastmap)
 				fastmap['\n'] = 1;
-			stk[top++] = pc + 1;
+			walk_push(&ws, pc + 1);
 			break;
 		case OP_ENDBUF:
 		case OP_WORDEND:
@@ -978,7 +1041,7 @@ static void walk_nullable_and_fastmap(const struct re_gnu_prog *prog, const unsi
 		case OP_NOTWORDBOUND:
 			if (fastmap)
 				memset(fastmap, 1, 256);
-			stk[top++] = pc + 1;
+			walk_push(&ws, pc + 1);
 			break;
 		case OP_BOL:
 		case OP_BEGBUF:
@@ -986,24 +1049,24 @@ static void walk_nullable_and_fastmap(const struct re_gnu_prog *prog, const unsi
 		case OP_SAVE_START:
 		case OP_SAVE_END:
 		case OP_LOOP_PREP:
-			stk[top++] = pc + 1;
+			walk_push(&ws, pc + 1);
 			break;
 		case OP_JUMP:
-			stk[top++] = (size_t)((ssize_t)pc + in->target);
+			walk_push_rel(&ws, pc, in->target);
 			break;
 		case OP_SPLIT:
-			stk[top++] = pc + 1;
-			stk[top++] = (size_t)((ssize_t)pc + in->target);
+			walk_push(&ws, pc + 1);
+			walk_push_rel(&ws, pc, in->target);
 			break;
 		case OP_LOOP_STEP:
 			if (in->a == 0)
-				stk[top++] = (size_t)((ssize_t)pc + in->target);
+				walk_push_rel(&ws, pc, in->target);
 			if (in->b != 0)
-				stk[top++] = pc + 1;
+				walk_push(&ws, pc + 1);
 			break;
 		case OP_LOOP_END:
-			stk[top++] = pc + 1;
-			stk[top++] = (size_t)((ssize_t)pc + in->target);
+			walk_push(&ws, pc + 1);
+			walk_push_rel(&ws, pc, in->target);
 			break;
 		}
 	}
@@ -1012,8 +1075,8 @@ static void walk_nullable_and_fastmap(const struct re_gnu_prog *prog, const unsi
 		memset(fastmap, 1, 256);
 	if (nullable_out)
 		*nullable_out = can_null;
-	free(vis);
-	free(stk);
+	free(ws.vis);
+	free(ws.stk);
 }
 
 hidden void __re_gnu_free(void *vp)
@@ -1037,6 +1100,8 @@ const char *re_compile_pattern(const char *pattern, size_t length,
 
 	if (!bufp || (!pattern && length > 0))
 		return "Invalid regular expression";
+	if (length >= RE_GNU_INPUT_LIMIT)
+		return "Regular expression too big";
 
 	if (bufp->buffer && bufp->used == RE_GNU_USED_TAG &&
 	    bufp->allocated == sizeof(struct re_gnu_prog)) {
