@@ -2,7 +2,7 @@
 set -eu
 
 usage() {
-	printf "usage: %s [<arch> <libdir> [<loader_dir>]]\n" "$0" >&2
+	printf "usage: %s [--coexist] [<arch> <libdir> [<loader_dir>]]\n" "$0" >&2
 	exit 1
 }
 
@@ -57,7 +57,32 @@ destdir="${DESTDIR:-}"
 arch="${ARCH:-}"
 libdir="${LIBDIR:-}"
 loader_dir="${LOADER_DIR:-}"
+syslibdir="${SYSLIBDIR:-}"
+ldso_name="${LDSO_NAME:-ld-lovelibc}"
+coexist="${COEXIST:-0}"
 pos_mode=0
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--coexist)
+			coexist=1
+			shift
+			;;
+		-h|--help)
+			usage
+			;;
+		--)
+			shift
+			break
+			;;
+		-*)
+			usage
+			;;
+		*)
+			break
+			;;
+	esac
+done
 
 case "$#" in
 	0) ;;
@@ -81,6 +106,13 @@ if [ -z "$arch" ] || [ -z "$libdir" ]; then
 	printf "install-compat-links: ARCH and LIBDIR must be set and non-empty\n" >&2
 	exit 1
 fi
+
+case "$ldso_name" in
+	""|*/*|*[[:space:]]*)
+		printf "install-compat-links: invalid LDSO_NAME: %s\n" "$ldso_name" >&2
+		exit 1
+		;;
+esac
 
 case "$arch" in
 	x86_64)
@@ -110,7 +142,13 @@ case "$arch" in
 esac
 
 if [ -z "$loader_dir" ]; then
-	if [ "$pos_mode" -eq 1 ] && [ -z "$destdir" ]; then
+	if [ "$coexist" -eq 1 ]; then
+		if [ -n "$syslibdir" ]; then
+			loader_dir="$syslibdir"
+		else
+			loader_dir="/lib"
+		fi
+	elif [ "$pos_mode" -eq 1 ] && [ -z "$destdir" ]; then
 		loader_dir="$libdir"
 	else
 		loader_dir="$default_loader_dir"
@@ -150,7 +188,53 @@ else
 	dst_loader_dir="$norm_loader_dir"
 fi
 
+link_loader() {
+	_ll_name="$1"
+	mkdir -p "$dst_loader_dir"
+	_ll_phys_lib=$(CDPATH= cd -P -- "$dst_libdir" && pwd)
+	_ll_phys_ldr=$(CDPATH= cd -P -- "$dst_loader_dir" && pwd)
+	if [ "$_ll_phys_ldr" != "$_ll_phys_lib" ]; then
+		_ll_rel=$(rel_path "$_ll_phys_ldr" "$_ll_phys_lib")
+		if [ -n "$_ll_rel" ]; then
+			ln -sf "$_ll_rel/libc.so" "$dst_loader_dir/$_ll_name"
+		else
+			ln -sf "libc.so" "$dst_loader_dir/$_ll_name"
+		fi
+	else
+		ln -sf "libc.so" "$dst_loader_dir/$_ll_name"
+	fi
+}
+
 mkdir -p "$dst_libdir"
+
+if [ "$coexist" -eq 1 ]; then
+	for lib in \
+		libc.so.6 \
+		libm.so.6 \
+		libpthread.so.0 \
+		libdl.so.2 \
+		librt.so.1 \
+		libresolv.so.2 \
+		libmvec.so.1 \
+		libanl.so.1
+	do
+		ln -sf libc.so "$dst_libdir/$lib"
+	done
+
+	link_loader "${ldso_name}-${arch}.so.1"
+
+	if [ -n "$destdir" ]; then
+		etc_dir="${norm_destdir%/}/etc"
+	else
+		etc_dir="/etc"
+	fi
+	path_file="$etc_dir/${ldso_name}-${arch}.path"
+	if [ ! -e "$path_file" ] && [ ! -L "$path_file" ]; then
+		mkdir -p "$etc_dir"
+		printf '%s:/usr/local/lib:/usr/lib:/lib\n' "$norm_libdir" > "$path_file"
+	fi
+	exit 0
+fi
 
 for lib in \
 	libc.so.6 \
@@ -172,11 +256,5 @@ if [ ! -e "$dst_libdir/$musl_loader" ] && [ ! -L "$dst_libdir/$musl_loader" ]; t
 fi
 
 if [ "$norm_loader_dir" != "$norm_libdir" ]; then
-	mkdir -p "$dst_loader_dir"
-	rel_to_libdir=$(rel_path "$norm_loader_dir" "$norm_libdir")
-	if [ -n "$rel_to_libdir" ]; then
-		ln -sf "$rel_to_libdir/libc.so" "$dst_loader_dir/$loader"
-	else
-		ln -sf "libc.so" "$dst_loader_dir/$loader"
-	fi
+	link_loader "$loader"
 fi

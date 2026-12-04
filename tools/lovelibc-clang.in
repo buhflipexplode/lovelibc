@@ -1,0 +1,62 @@
+#!/bin/sh
+cc="@CC@"
+libc="@PREFIX@"
+libc_inc="@INCDIR@"
+libc_lib="@LIBDIR@"
+thisdir="`cd "$(dirname "$0")"; pwd`"
+
+compile_only=0
+for x ; do
+    case "$x" in
+        -c|-E|-S|-M|-MM|-fsyntax-only|--version|-dumpversion|-dumpmachine|-print-*)
+            compile_only=1
+            ;;
+    esac
+done
+if [ "$#" -eq 0 ]; then
+    compile_only=1
+fi
+
+if [ "$compile_only" -eq 1 ]; then
+    exec $cc \
+        -nostdinc \
+        --sysroot "$libc" \
+        "$@" \
+        -isystem "$libc_inc"
+fi
+
+# prevent clang from running the linker (and erroring) on no input.
+sflags=
+eflags=
+for x ; do
+    case "$x" in
+        -l*) input=1 ;;
+        *) input= ;;
+    esac
+    if test "$input" ; then
+        sflags="-l-user-start"
+        eflags="-l-user-end"
+        break
+    fi
+done
+
+sys_libdirs=
+case "$cc" in
+    *--target=*) ;;
+    *) sys_libdirs="-L/usr/local/lib -L/usr/lib" ;;
+esac
+
+exec $cc \
+    -B"$thisdir" \
+    -fuse-ld=lovelibc-clang \
+    -static-libgcc \
+    -nostdinc \
+    --sysroot "$libc" \
+    -L-user-start \
+    $sflags \
+    "$@" \
+    -isystem "$libc_inc" \
+    $eflags \
+    -L"$libc_lib" \
+    $sys_libdirs \
+    -L-user-end

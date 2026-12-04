@@ -37,6 +37,7 @@ Optional features:
 
 Optional packages:
   --with-malloc=...       choose malloc implementation [mallocng]
+  --with-ldso-name=NAME   dynamic linker basename prefix [ld-lovelibc]
 
 Some influential environment variables:
   CC                      C compiler command [detected]
@@ -143,6 +144,7 @@ wrapper=auto
 gcc_wrapper=no
 clang_wrapper=no
 malloc_dir=mallocng
+ldso_name=ld-lovelibc
 
 for arg ; do
 case "$arg" in
@@ -173,6 +175,7 @@ case "$arg" in
 --enable-gcc-wrapper|--enable-gcc-wrapper=yes) wrapper=yes ; gcc_wrapper=yes ;;
 --disable-gcc-wrapper|--enable-gcc-wrapper=no) wrapper=no ;;
 --with-malloc=*) malloc_dir=${arg#*=} ;;
+--with-ldso-name=*) ldso_name=${arg#*=} ;;
 --enable-*|--disable-*|--with-*|--without-*|--*dir=*) ;;
 --host=*|--target=*) target=${arg#*=} ;;
 --build=*) build=${arg#*=} ;;
@@ -224,6 +227,11 @@ trap 'rm "$tmpc"' EXIT INT QUIT TERM HUP
 #
 test -d "$srcdir/src/malloc/$malloc_dir" \
 || fail "$0: error: chosen malloc implementation '$malloc_dir' does not exist"
+
+case "$ldso_name" in
+""|*/*|*[[:space:]]*)
+fail "$0: error: invalid --with-ldso-name '$ldso_name'" ;;
+esac
 
 #
 # Check whether we are cross-compiling, and set a default
@@ -306,7 +314,10 @@ tools="$tools obj/musl-gcc"
 tool_libs="$tool_libs lib/musl-gcc.specs"
 fi
 if test "$clang_wrapper" = yes ; then
-tools="$tools obj/musl-clang obj/ld.musl-clang"
+tools="$tools obj/musl-clang obj/ld.musl-clang obj/lovelibc-clang obj/ld.lovelibc-clang"
+fi
+if test "$shared" != no ; then
+tools="$tools obj/lovelibc-run"
 fi
 
 #
@@ -814,6 +825,7 @@ bindir = $bindir
 libdir = $libdir
 includedir = $includedir
 syslibdir = $syslibdir
+LDSO_NAME = $ldso_name
 CC = $CC
 CFLAGS = $CFLAGS
 CFLAGS_AUTO = $CFLAGS_AUTO

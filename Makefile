@@ -73,7 +73,8 @@ ALL_TOOLS = obj/musl-gcc
 WRAPCC_GCC = gcc
 WRAPCC_CLANG = clang
 
-LDSO_PATHNAME = $(syslibdir)/ld-musl-$(ARCH)$(SUBARCH).so.1
+LDSO_NAME = ld-lovelibc
+LDSO_PATHNAME = $(syslibdir)/$(LDSO_NAME)-$(ARCH)$(SUBARCH).so.1
 
 -include config.mak
 -include $(srcdir)/arch/$(ARCH)/arch.mak
@@ -188,6 +189,10 @@ obj/%-clang: $(srcdir)/tools/%-clang.in config.mak
 	sed -e 's!@CC@!$(WRAPCC_CLANG)!g' -e 's!@PREFIX@!$(prefix)!g' -e 's!@INCDIR@!$(includedir)!g' -e 's!@LIBDIR@!$(libdir)!g' -e 's!@LDSO@!$(LDSO_PATHNAME)!g' $< > $@
 	chmod +x $@
 
+obj/lovelibc-run: $(srcdir)/tools/lovelibc-run.in config.mak
+	sed -e 's!@LDSO@!$(LDSO_PATHNAME)!g' -e 's!@LIBDIR@!$(libdir)!g' $< > $@
+	chmod +x $@
+
 $(DESTDIR)$(bindir)/%: obj/%
 	$(INSTALL) -D $< $@
 
@@ -225,6 +230,9 @@ COMPAT_LIBDIR = $(or $(LIBDIR),$(libdir))
 install-compat-links:
 	DESTDIR="$(DESTDIR)" LIBDIR="$(COMPAT_LIBDIR)" ARCH="$(ARCH)" LOADER_DIR="$(LOADER_DIR)" sh "$(srcdir)/tools/install-compat-links.sh"
 
+install-coexist:
+	DESTDIR="$(DESTDIR)" LIBDIR="$(COMPAT_LIBDIR)" ARCH="$(ARCH)" SYSLIBDIR="$(syslibdir)" LDSO_NAME="$(LDSO_NAME)" sh "$(srcdir)/tools/install-compat-links.sh" --coexist
+
 musl-git-%.tar.gz: .git
 	 git --git-dir=$(srcdir)/.git archive --format=tar.gz --prefix=$(patsubst %.tar.gz,%,$@)/ -o $@ $(patsubst musl-git-%.tar.gz,%,$@)
 
@@ -239,4 +247,4 @@ clean:
 distclean: clean
 	rm -f config.mak
 
-.PHONY: all clean install install-libs install-headers install-tools install-compat-links
+.PHONY: all clean install install-libs install-headers install-tools install-compat-links install-coexist

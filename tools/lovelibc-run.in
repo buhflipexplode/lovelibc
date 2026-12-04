@@ -1,0 +1,53 @@
+#!/bin/sh
+ldso="@LDSO@"
+[ -x "$ldso" ] || ldso="@LIBDIR@/libc.so"
+
+usage() {
+	printf "Usage: %s [--library-path PATH] [--] PROG [ARGS...]\n" "$0" >&2
+	exit "${1:-1}"
+}
+
+libpath="${LOVELIBC_LIBRARY_PATH:-}"
+saw_end=0
+
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+		--library-path)
+			[ "$#" -ge 2 ] || {
+				printf "%s: missing argument for --library-path\n" "$0" >&2
+				exit 1
+			}
+			libpath="$2"
+			shift 2
+			;;
+		--library-path=*)
+			libpath="${1#--library-path=}"
+			shift
+			;;
+		--help|-h)
+			usage 0
+			;;
+		--)
+			saw_end=1
+			shift
+			break
+			;;
+		*)
+			break
+			;;
+	esac
+done
+
+[ "$#" -gt 0 ] || usage 1
+
+if [ -n "$libpath" ]; then
+	if [ "$saw_end" -eq 1 ]; then
+		exec "$ldso" --library-path "$libpath" -- "$@"
+	else
+		exec "$ldso" --library-path "$libpath" "$@"
+	fi
+elif [ "$saw_end" -eq 1 ]; then
+	exec "$ldso" -- "$@"
+else
+	exec "$ldso" "$@"
+fi
