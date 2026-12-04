@@ -2003,6 +2003,15 @@ static int match_self_lib(const char *name)
 			return (int)(10 + i);
 	}
 
+	if (strcmp(base, "liblovelibc.so") == 0)
+		return 0;
+
+	if (strncmp(base, "ld-lovelibc-", 12) == 0) {
+		size_t blen = strlen(base);
+		if (blen >= 18 && strcmp(base + blen - 5, ".so.1") == 0)
+			return 15;
+	}
+
 	if (strncmp(base, "ld-musl-", 8) == 0) {
 		size_t blen = strlen(base);
 		if (blen >= 14 && strcmp(base + blen - 5, ".so.1") == 0)
@@ -2180,11 +2189,15 @@ static void ensure_sys_path(void)
 		prefix = "";
 		prefix_len = 0;
 	}
+	const char *ldbase = strrchr(ldso.name, '/');
+	ldbase = ldbase ? ldbase + 1 : ldso.name;
+	int use_musl_path = strncmp(ldbase, "ld-musl-", 8) == 0;
 	char etc_ldso_path[prefix_len + 1
-		+ sizeof "/etc/ld-musl-" LDSO_ARCH ".path"];
+		+ sizeof "/etc/ld-lovelibc-" LDSO_ARCH ".path"];
 	snprintf(etc_ldso_path, sizeof etc_ldso_path,
-		"%.*s/etc/ld-musl-" LDSO_ARCH ".path",
-		(int)prefix_len, prefix);
+		"%.*s/etc/%s-" LDSO_ARCH ".path",
+		(int)prefix_len, prefix,
+		use_musl_path ? "ld-musl" : "ld-lovelibc");
 	int fd = open(etc_ldso_path, O_RDONLY|O_CLOEXEC);
 	if (fd>=0) {
 		size_t n = 0;
@@ -2603,19 +2616,24 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 			}
 		}
 		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
-			if (ld_debug_mask & D_LIBS)
-				ld_dbg(D_LIBS, "find library=%s; trying cache=/etc/ld.so.cache", name);
-			fd = audit_tier_cache_open(needed_by, nsid, name, buf, sizeof buf);
-		}
-		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
 			ensure_sys_path();
-			if (ld_debug_mask & D_LIBS)
-				ld_dbg(D_LIBS, "find library=%s; searching sys_path=%s", name, sys_path);
-			fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_DEFAULT, sys_path, buf, sizeof buf);
-			if (fd == -1 && sys_path_custom) {
+			if (sys_path_custom) {
 				if (ld_debug_mask & D_LIBS)
-					ld_dbg(D_LIBS, "find library=%s; searching default_sys_path=%s", name, default_sys_path);
-				fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_DEFAULT, default_sys_path, buf, sizeof buf);
+					ld_dbg(D_LIBS, "find library=%s; searching sys_path=%s", name, sys_path);
+				fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_DEFAULT, sys_path, buf, sizeof buf);
+			}
+			if (fd == -1) {
+				if (ld_debug_mask & D_LIBS)
+					ld_dbg(D_LIBS, "find library=%s; trying cache=/etc/ld.so.cache", name);
+				fd = audit_tier_cache_open(needed_by, nsid, name, buf, sizeof buf);
+			}
+			if (fd == -1) {
+				const char *fallback_path = sys_path_custom ? default_sys_path : sys_path;
+				if (ld_debug_mask & D_LIBS)
+					ld_dbg(D_LIBS, "find library=%s; searching %s=%s", name,
+						sys_path_custom ? "default_sys_path" : "sys_path",
+						fallback_path);
+				fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_DEFAULT, fallback_path, buf, sizeof buf);
 			}
 		}
 		if (ld_debug_mask & D_LIBS) {
