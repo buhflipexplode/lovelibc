@@ -841,7 +841,7 @@ static Sym *lookup_dso_sym(struct dso *dso, const char *s, uint32_t *h, uint32_t
 #if defined(__GNUC__)
 __attribute__((always_inline))
 #endif
-static inline struct symdef find_sym_ver(struct dso *dso, const char *s, int need_def, int use_deps, const struct symver_req *req)
+static inline struct symdef find_sym_ver_skip(struct dso *dso, struct dso *skip, const char *s, int need_def, int use_deps, const struct symver_req *req)
 {
 	static const struct symver_req unreq = { .mode = SYMVER_UNVER };
 	if (!req) req = &unreq;
@@ -850,6 +850,7 @@ static inline struct symdef find_sym_ver(struct dso *dso, const char *s, int nee
 	struct symdef def = {0};
 	struct dso **deps = use_deps ? dso->deps : 0;
 	for (; dso; dso=use_deps ? *deps++ : dso->syms_next) {
+		if (dso == skip) continue;
 		Sym *sym = lookup_dso_sym(dso, s, &h, gh, gho, ghm, need_def, req);
 		if (!sym) continue;
 		def.sym = sym;
@@ -857,6 +858,14 @@ static inline struct symdef find_sym_ver(struct dso *dso, const char *s, int nee
 		break;
 	}
 	return def;
+}
+
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
+static inline struct symdef find_sym_ver(struct dso *dso, const char *s, int need_def, int use_deps, const struct symver_req *req)
+{
+	return find_sym_ver_skip(dso, 0, s, need_def, use_deps, req);
 }
 
 static struct symdef find_sym_single(struct dso *dso, const char *s, int need_def, const struct symver_req *req)
@@ -870,14 +879,19 @@ static struct symdef find_sym_single(struct dso *dso, const char *s, int need_de
 	return (struct symdef){ 0 };
 }
 
-static struct symdef find_sym_ns(Lmid_t nsid, const char *s, int need_def, const struct symver_req *req)
+static struct symdef find_sym_ns_skip(Lmid_t nsid, struct dso *skip, const char *s, int need_def, const struct symver_req *req)
 {
 	struct symdef def = {0};
 	if (dso_ns[nsid].syms_head)
-		def = find_sym_ver(dso_ns[nsid].syms_head, s, need_def, 0, req);
+		def = find_sym_ver_skip(dso_ns[nsid].syms_head, skip, s, need_def, 0, req);
 	if (!def.sym && nsid > 0)
 		def = find_sym_single(&ldso, s, need_def, req);
 	return def;
+}
+
+static struct symdef find_sym_ns(Lmid_t nsid, const char *s, int need_def, const struct symver_req *req)
+{
+	return find_sym_ns_skip(nsid, 0, s, need_def, req);
 }
 
 static struct symdef find_sym_deep_next(struct dso *root, struct dso *caller, const char *s, const struct symver_req *req)
@@ -1100,12 +1114,7 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 			if ((sym->st_info>>4) == STB_LOCAL) {
 				def = (struct symdef){ .dso = dso, .sym = sym };
 			} else if (type == REL_COPY) {
-				struct dso *skip = (dso == app_dso && dso_ns[0].syms_head)
-					? dso_ns[0].syms_head->syms_next
-					: dso_ns[dso->nsid].syms_head;
-				def = find_sym_ver(skip, name, 0, 0, &req);
-				if (!def.sym && dso->nsid > 0)
-					def = find_sym_single(&ldso, name, 0, &req);
+				def = find_sym_ns_skip(dso->nsid, dso, name, 0, &req);
 			} else if (dso->deep_scope) {
 				def = find_sym_ver(dso->deep_scope, name, type==REL_PLT, 1, &req);
 				if (!def.sym)
@@ -4166,6 +4175,19 @@ void __dls3(size_t *sp, size_t *auxv)
 		ldso.name = ldname;
 		app.name = argv[0];
 		aux[AT_ENTRY] = (size_t)laddr(&app, ehdr->e_entry);
+		aux[AT_PHDR] = (size_t)app.phdr;
+		aux[AT_PHNUM] = app.phnum;
+		aux[AT_PHENT] = app.phentsize;
+		aux[AT_BASE] = (size_t)ldso.base;
+		for (size_t *av = auxv; av[0]; av += 2) {
+			switch (av[0]) {
+			case AT_PHDR:  av[1] = aux[AT_PHDR];  break;
+			case AT_PHNUM: av[1] = aux[AT_PHNUM]; break;
+			case AT_PHENT: av[1] = aux[AT_PHENT]; break;
+			case AT_ENTRY: av[1] = aux[AT_ENTRY]; break;
+			case AT_BASE:  av[1] = aux[AT_BASE];  break;
+			}
+		}
 		/* Find the name that would have been used for the dynamic
 		 * linker had ldd not taken its place. */
 		if (ldd_mode) {
