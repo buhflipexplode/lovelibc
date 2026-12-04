@@ -29,25 +29,24 @@ int clone(int (*func)(void *), void *stack, int flags, void *arg, ...)
 	void  *tls = 0;
 
 	/* Flags that produce an invalid thread/TLS state are disallowed. */
-	int badflags = CLONE_THREAD | CLONE_SETTLS | CLONE_CHILD_CLEARTID;
+	int badflags = CLONE_THREAD | CLONE_CHILD_CLEARTID;
 
-	if ((flags & badflags) || !stack)
+	if ((flags & badflags) || !stack || !func)
 		return __syscall_ret(-EINVAL);
 
 	va_start(ap, arg);
-	if (flags & (CLONE_PIDFD | CLONE_PARENT_SETTID | CLONE_CHILD_SETTID))
-	 	ptid = va_arg(ap, pid_t *);
-	if (flags & CLONE_CHILD_SETTID) {
+	if (flags & (CLONE_PIDFD | CLONE_PARENT_SETTID | CLONE_SETTLS | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID))
+		ptid = va_arg(ap, pid_t *);
+	if (flags & (CLONE_SETTLS | CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID))
 		tls = va_arg(ap, void *);
+	if (flags & (CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID))
 		ctid = va_arg(ap, pid_t *);
-	}
 	va_end(ap);
 
-	/* If CLONE_VM is used, it's impossible to give the child a consistent
-	 * thread structure. In this case, the best we can do is assume the
-	 * caller is content with an extremely restrictive execution context
-	 * like the one vfork() would provide. */
-	if (flags & CLONE_VM) return __syscall_ret(
+	/* If CLONE_VM or CLONE_SETTLS is used, it's impossible to give the child
+	 * a consistent thread structure. In this case, assume the caller provides
+	 * its own context and bypass clone_start / __post_Fork(0). */
+	if (flags & (CLONE_VM | CLONE_SETTLS)) return __syscall_ret(
 		__clone(func, stack, flags, arg, ptid, tls, ctid));
 
 	__block_all_sigs(&csa.sigmask);
