@@ -707,26 +707,59 @@ EOF
 	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/tls_mod.c" -o "$TMPD/libtlsmod.so"
 
 	cat > "$TMPD/mt_dl_tls.c" <<'EOF'
+#define _GNU_SOURCE
 #include <assert.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdint.h>
+#include <sys/resource.h>
 #include <unistd.h>
+struct mt_arg {
+	pthread_barrier_t *bar;
+	size_t wstack;
+};
 static void *idle_worker(void *arg) {
-	pthread_barrier_t *bar = (pthread_barrier_t *)arg;
-	pthread_barrier_wait(bar);
-	pthread_barrier_wait(bar);
+	struct mt_arg *ma = (struct mt_arg *)arg;
+	pthread_attr_t wattr;
+	void *waddr = NULL;
+	size_t wsz = 0;
+	assert(pthread_getattr_np(pthread_self(), &wattr) == 0);
+	assert(pthread_attr_getstack(&wattr, &waddr, &wsz) == 0);
+	pthread_attr_destroy(&wattr);
+	ma->wstack = wsz;
+	pthread_barrier_wait(ma->bar);
+	pthread_barrier_wait(ma->bar);
 	return NULL;
 }
 int main(int argc, char **argv) {
 	(void)argc;
 	assert(pthread_kill(pthread_self(), 0) == 0);
 	assert(raise(0) == 0);
+
+	pthread_attr_t mattr;
+	void *maddr = NULL;
+	size_t msz = 0;
+	int local_var = 0;
+	errno = EPERM;
+	assert(pthread_getattr_np(pthread_self(), &mattr) == 0);
+	assert(errno == EPERM);
+	assert(pthread_attr_getstack(&mattr, &maddr, &msz) == 0);
+	pthread_attr_destroy(&mattr);
+	assert((uintptr_t)&local_var >= (uintptr_t)maddr);
+	assert((uintptr_t)&local_var < (uintptr_t)maddr + msz);
+	struct rlimit rl;
+	if (getrlimit(RLIMIT_STACK, &rl) == 0 && (rl.rlim_cur == RLIM_INFINITY || rl.rlim_cur >= (2UL << 20)))
+		assert(msz >= (1UL << 20));
+
 	pthread_barrier_t bar;
 	assert(pthread_barrier_init(&bar, NULL, 2) == 0);
+	struct mt_arg ma = { &bar, 0 };
 	pthread_t th;
-	assert(pthread_create(&th, NULL, idle_worker, &bar) == 0);
+	assert(pthread_create(&th, NULL, idle_worker, &ma) == 0);
 	pthread_barrier_wait(&bar);
+	assert(ma.wstack >= (2UL << 20));
 	void *h = dlopen(argv[1], RTLD_NOW);
 	assert(h != NULL);
 	int (*fn)(void) = (int (*)(void))dlsym(h, "get_tls_mod_val");
