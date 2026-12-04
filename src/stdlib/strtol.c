@@ -99,6 +99,31 @@ long __isoc23_strtol_l(const char *restrict s, char **restrict p, int base, loca
 	return __isoc23_strtol(s, p, base);
 }
 
+#undef strtoull_l
+#undef strtoll_l
+#undef strtoul_l
+#undef strtol_l
+
+unsigned long long strtoull_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return strtoull(s, p, base);
+}
+
+long long strtoll_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return strtoll(s, p, base);
+}
+
+unsigned long strtoul_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return strtoul(s, p, base);
+}
+
+long strtol_l(const char *restrict s, char **restrict p, int base, locale_t loc)
+{
+	return strtol(s, p, base);
+}
+
 weak_alias(strtol, __strtol_internal);
 weak_alias(strtoul, __strtoul_internal);
 weak_alias(strtoll, __strtoll_internal);

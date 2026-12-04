@@ -78,6 +78,8 @@ for sym in \
 	memcpy memmove memset strlen getcpu \
 	__open __close __read __lseek __res_search \
 	_dl_get_tls_static_info gnu_dev_major gnu_dev_minor gnu_dev_makedev \
+	strtol_l strtoul_l strtoll_l strtoull_l \
+	__libc_malloc __libc_calloc __libc_realloc __libc_free __libc_memalign \
 	posix_spawn_file_actions_addchdir posix_spawn_file_actions_addfchdir \
 	mseal timespec_get timespec_getres umaxabs \
 	memset_explicit __memset_explicit_chk memalignment \
@@ -211,6 +213,11 @@ extern double gamma(double);
 extern void monstartup(unsigned long, unsigned long);
 extern void _mcleanup(void);
 extern void _dl_get_tls_static_info(size_t *, size_t *);
+extern void *__libc_malloc(size_t);
+extern void *__libc_calloc(size_t, size_t);
+extern void *__libc_realloc(void *, size_t);
+extern void __libc_free(void *);
+extern void *__libc_memalign(size_t, size_t);
 
 static void *obs_alloc(size_t n) { return malloc(n); }
 static void obs_free(void *p) { free(p); }
@@ -416,6 +423,20 @@ int main(void) {
 	size_t tls_sz = 0, tls_al = 0;
 	_dl_get_tls_static_info(&tls_sz, &tls_al);
 	assert(tls_sz > 0 && tls_al > 0);
+
+	assert(strtoll_l("-42", NULL, 10, LC_GLOBAL_LOCALE) == -42LL);
+	assert(strtoull_l("0x2a", NULL, 0, LC_GLOBAL_LOCALE) == 42ULL);
+	void *lm = __libc_malloc(32);
+	assert(lm != NULL);
+	lm = __libc_realloc(lm, 64);
+	assert(lm != NULL);
+	__libc_free(lm);
+	void *lc = __libc_calloc(4, 8);
+	assert(lc != NULL && ((unsigned char *)lc)[3] == 0);
+	__libc_free(lc);
+	void *la = __libc_memalign(256, 64);
+	assert(la != NULL && (((uintptr_t)la) & 255) == 0);
+	__libc_free(la);
 	return 0;
 }
 EOF
@@ -484,6 +505,8 @@ int main(void) {
 EOF
 	"$PREFIX/bin/musl-clang" "$C23_FLAG" -O2 -D_FORTIFY_SOURCE=2 "$TMPD/smoke_c23.c" -o "$TMPD/smoke_c23"
 	"$LIBC" "$TMPD/smoke_c23"
+
+
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
 	printf "verify-compat: PASS (%s: symbols verified)\n" "$ARCH"

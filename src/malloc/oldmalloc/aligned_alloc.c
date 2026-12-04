@@ -3,7 +3,7 @@
 #include <errno.h>
 #include "malloc_impl.h"
 
-void *aligned_alloc(size_t align, size_t len)
+static void *libc_aligned_alloc(size_t align, size_t len, int check_replaced)
 {
 	unsigned char *mem, *new;
 
@@ -13,7 +13,7 @@ void *aligned_alloc(size_t align, size_t len)
 	}
 
 	if (len > SIZE_MAX - align ||
-	    (__malloc_replaced && !__aligned_alloc_replaced)) {
+	    (check_replaced && __malloc_replaced && !__aligned_alloc_replaced)) {
 		errno = ENOMEM;
 		return 0;
 	}
@@ -50,4 +50,21 @@ void *aligned_alloc(size_t align, size_t len)
 
 	__bin_chunk(c);
 	return new;
+}
+
+void *aligned_alloc(size_t align, size_t len)
+{
+	return libc_aligned_alloc(align, len, 1);
+}
+
+void *__libc_memalign(size_t align, size_t len)
+{
+	size_t a = sizeof(void *);
+	while (a < align && a <= SIZE_MAX / 2)
+		a <<= 1;
+	if (a < align) {
+		errno = ENOMEM;
+		return 0;
+	}
+	return libc_aligned_alloc(a, len, 0);
 }

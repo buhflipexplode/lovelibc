@@ -2,7 +2,7 @@
 #include <errno.h>
 #include "meta.h"
 
-void *aligned_alloc(size_t align, size_t len)
+static void *libc_aligned_alloc(size_t align, size_t len, int check_replaced)
 {
 	if ((align & -align) != align) {
 		errno = EINVAL;
@@ -14,7 +14,7 @@ void *aligned_alloc(size_t align, size_t len)
 		return 0;
 	}
 
-	if (DISABLE_ALIGNED_ALLOC) {
+	if (check_replaced && DISABLE_ALIGNED_ALLOC) {
 		errno = ENOMEM;
 		return 0;
 	}
@@ -57,4 +57,21 @@ void *aligned_alloc(size_t align, size_t len)
 	*(uint16_t *)(start - 2) = (size_t)(p-start)/UNIT;
 	start[-3] = 7<<5;
 	return p;
+}
+
+void *aligned_alloc(size_t align, size_t len)
+{
+	return libc_aligned_alloc(align, len, 1);
+}
+
+void *__libc_memalign(size_t align, size_t len)
+{
+	size_t a = sizeof(void *);
+	while (a < align && a <= SIZE_MAX / 2)
+		a <<= 1;
+	if (a < align) {
+		errno = ENOMEM;
+		return 0;
+	}
+	return libc_aligned_alloc(a, len, 0);
 }

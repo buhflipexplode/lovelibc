@@ -11,10 +11,11 @@ hidden char *__randname(char *);
 hidden void __qsort_r (void *, size_t, size_t, int (*)(const void *, const void *, void *), void *);
 hidden int __strfrom_parse(const char *, int *, int, char *);
 
-hidden void *__libc_malloc(size_t);
+void *__libc_malloc(size_t);
 hidden void *__libc_malloc_impl(size_t);
-hidden void *__libc_calloc(size_t, size_t);
-hidden void *__libc_realloc(void *, size_t);
-hidden void __libc_free(void *);
+void *__libc_calloc(size_t, size_t);
+void *__libc_realloc(void *, size_t);
+void __libc_free(void *);
+void *__libc_memalign(size_t, size_t);
 
 #endif

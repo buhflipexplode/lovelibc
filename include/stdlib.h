@@ -301,6 +301,12 @@ unsigned long strtoul_l(const char *__restrict, char **__restrict, int, struct _
 long long strtoll_l(const char *__restrict, char **__restrict, int, struct __locale_struct *) __asm__("__isoc23_strtoll_l");
 unsigned long long strtoull_l(const char *__restrict, char **__restrict, int, struct __locale_struct *) __asm__("__isoc23_strtoull_l");
 #endif
+#elif defined(_GNU_SOURCE)
+struct __locale_struct;
+long strtol_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
+unsigned long strtoul_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
+long long strtoll_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
+unsigned long long strtoull_l(const char *__restrict, char **__restrict, int, struct __locale_struct *);
 #endif
 
 #ifdef __FORTIFY_LEVEL
