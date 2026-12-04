@@ -55,6 +55,7 @@ success:
 		((char *)next - sizeof(void *)) = &m->_m_next;
 	self->robust_list.head = &m->_m_next;
 	self->robust_list.pending = 0;
+	_M_SET_OWNER(m, self->tid);
 
 	if (old) {
 		m->_m_count = 0;

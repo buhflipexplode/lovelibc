@@ -22,7 +22,8 @@ struct pthread {
 #ifndef TLS_ABOVE_TP
 	uintptr_t *dtv;
 #endif
-	struct pthread *prev, *next; /* non-ABI */
+	struct pthread *self_alias;
+	uintptr_t tcb_pad;
 	uintptr_t sysinfo;
 #ifndef TLS_ABOVE_TP
 #ifdef CANARY_PAD
@@ -32,6 +33,7 @@ struct pthread {
 #endif
 
 	/* Part 2 -- implementation details, non-ABI. */
+	struct pthread *prev, *next;
 	int tid;
 	int errno_val;
 	volatile int detach_state;
@@ -96,7 +98,14 @@ struct __attr_cpuset {
 };
 #define _m_type __u.__i[0]
 #define _m_lock __u.__vi[1]
+#ifdef __LP64__
+#define _m_owner __u.__vi[2]
+#define _m_waiters __u.__vi[3]
+#define _M_SET_OWNER(m, v) a_store(&(m)->_m_owner, (v))
+#else
 #define _m_waiters __u.__vi[2]
+#define _M_SET_OWNER(m, v) ((void)0)
+#endif
 #define _m_prev __u.__p[3]
 #define _m_next __u.__p[4]
 #define _m_count __u.__i[5]
@@ -256,7 +265,7 @@ static inline void __pthread_mutex_promote(pthread_mutex_t *m)
 	if (__atomic_load_n(&m->__u.__vi[5], __ATOMIC_RELAXED) != 0)
 		return;
 #if defined(__LP64__)
-	if (__atomic_load_n(&m->__u.__vi[3], __ATOMIC_RELAXED) != 0)
+	if (__atomic_load_n(&m->_m_owner, __ATOMIC_RELAXED) != 0)
 		return;
 	if (m->_m_prev || m->_m_next)
 		return;

@@ -16,7 +16,7 @@ extern const ptrdiff_t __rseq_offset;
 int __init_tp(void *p)
 {
 	pthread_t td = p;
-	td->self = td;
+	td->self = td->self_alias = td;
 	int r = __set_thread_area(TP_ADJ(p));
 	if (r < 0) return -1;
 	if (!r) libc.can_do_threads = 1;

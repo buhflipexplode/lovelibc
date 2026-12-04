@@ -19,6 +19,7 @@ int __pthread_mutex_unlock(pthread_mutex_t *m)
 			return EPERM;
 		if ((type&3) == PTHREAD_MUTEX_RECURSIVE && m->_m_count)
 			return m->_m_count--, 0;
+		_M_SET_OWNER(m, 0);
 		if ((type&4) && (old&0x40000000))
 			new = 0x7fffffff;
 		if (!priv) {
