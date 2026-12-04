@@ -214,15 +214,17 @@ cp -RPp "$prefix_abs"/. "$stage/"
 
 # Normalize an absolute loader symlink created by prefix-based make install rules
 # back into a relocatable same-directory symlink when it points to this prefix's libc.so.
-ldso_link="$stage/lib/ld-musl-${arch}.so.1"
-if [ -L "$ldso_link" ]; then
-	ldso_target="$(readlink "$ldso_link")"
-	case "$ldso_target" in
-		"$prefix_abs/lib/libc.so"|"/lib/libc.so")
-			ln -sf "libc.so" "$ldso_link"
-			;;
-	esac
-fi
+for ldso_base in "ld-lovelibc-${arch}.so.1" "ld-musl-${arch}.so.1"; do
+	ldso_link="$stage/lib/$ldso_base"
+	if [ -L "$ldso_link" ]; then
+		ldso_target="$(readlink "$ldso_link")"
+		case "$ldso_target" in
+			"$prefix_abs/lib/libc.so"|"/lib/libc.so")
+				ln -sf "libc.so" "$ldso_link"
+				;;
+		esac
+	fi
+done
 
 if [ "$compat_links" -eq 1 ]; then
 	compat_script="$script_dir/install-compat-links.sh"
