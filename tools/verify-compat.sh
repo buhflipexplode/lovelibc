@@ -97,7 +97,8 @@ for sym in \
 	setnetgrent endnetgrent getnetgrent getnetgrent_r innetgr \
 	setrpcent endrpcent getrpcent getrpcbyname getrpcbynumber \
 	getrpcent_r getrpcbyname_r getrpcbynumber_r \
-	ruserok ruserok_af iruserok iruserok_af
+	ruserok ruserok_af iruserok iruserok_af \
+	__gnu_basename __xpg_basename
 do
 	check_sym "$sym"
 done
@@ -714,9 +715,13 @@ EOF
 
 	cat > "$TMPD/posix_err.c" <<'EOF'
 #define _POSIX_C_SOURCE 200809L
+#include <libgen.h>
 #include <string.h>
 int check_posix_strerror_r(int errnum, char *buf, size_t len) {
 	return strerror_r(errnum, buf, len);
+}
+char *check_posix_basename(char *s) {
+	return basename(s);
 }
 EOF
 	"$PREFIX/bin/musl-clang" -O2 -c "$TMPD/posix_err.c" -o "$TMPD/posix_err.o"
@@ -724,13 +729,19 @@ EOF
 	cat > "$TMPD/systemd_compat.c" <<'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
+#include <ctype.h>
 #include <dirent.h>
+#define size sizeof(int)
+#include <dlfcn.h>
+#undef size
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <glob.h>
 #include <gshadow.h>
 #include <link.h>
+#include <locale.h>
+#include <mntent.h>
 #include <netdb.h>
 #include <obstack.h>
 #include <printf.h>
@@ -749,6 +760,9 @@ EOF
 #include <utmpx.h>
 
 extern int check_posix_strerror_r(int errnum, char *buf, size_t len);
+extern char *check_posix_basename(char *s);
+struct stdout_member_test { int (*stdout)(void); };
+static int retry_once(int *n) { if ((*n)++ == 0) { errno = EINTR; return -1; } return 7; }
 extern int __obstack_printf_chk(struct obstack *restrict h, int flag, const char *restrict fmt, ...);
 extern struct cmsghdr *__cmsg_nxthdr(struct msghdr *mhdr, struct cmsghdr *cmsg);
 #define obstack_chunk_alloc malloc
@@ -937,6 +951,24 @@ int main(int argc, char **argv) {
 	(void)rpc;
 	endrpcent();
 
+	assert(strcmp(_PATH_MOUNTED, MOUNTED) == 0);
+	assert(strcmp(_PATH_MNTTAB, MNTTAB) == 0);
+	int rc_try = 0;
+	assert(TEMP_FAILURE_RETRY(retry_once(&rc_try)) == 7 && rc_try == 2);
+
+	const char *gbase = "/a/b/";
+	assert(strcmp(basename(gbase), "") == 0);
+	char pbase[] = "/a/b/";
+	assert(strcmp(check_posix_basename(pbase), "b") == 0);
+
+	const unsigned short *ct = *__ctype_b_loc();
+	assert((ct[(unsigned char)'A'] & _ISupper) != 0 && (ct[(unsigned char)'a'] & _ISlower) != 0);
+	assert((ct[(unsigned char)'0'] & _ISdigit) != 0 && (ct[(unsigned char)' '] & _ISblank) != 0);
+	assert((ct[(unsigned char)'!'] & _ISpunct) != 0 && (ct[(unsigned char)'A'] & _ISalnum) != 0);
+	__locale_t gloc = newlocale(LC_CTYPE_MASK, "C", (locale_t)0);
+	assert(gloc != (__locale_t)0);
+	freelocale(gloc);
+
 	return 0;
 }
 EOF
@@ -968,34 +1000,41 @@ EOF
 		ln -s /usr/include/asm "$TMPD/uapi_inc/asm"
 		ln -s /usr/include/asm-generic "$TMPD/uapi_inc/asm-generic"
 		cat > "$TMPD/uapi_order1.c" <<'EOF'
+#define _GNU_SOURCE
 #include <netinet/in.h>
 #include <netinet/if_ether.h>
 #include <net/if.h>
+#include <sys/stat.h>
 #include <sys/xattr.h>
 #include <linux/in.h>
 #include <linux/in6.h>
 #include <linux/if_ether.h>
 #include <linux/if.h>
+#include <linux/stat.h>
 #include <linux/xattr.h>
-int main(void) { return 0; }
+int main(void) { struct statx stx = {0}; return (int)stx.stx_mask; }
 EOF
 		cat > "$TMPD/uapi_order2.c" <<'EOF'
+#define _GNU_SOURCE
 #include <linux/in.h>
 #include <linux/in6.h>
 #include <linux/if_ether.h>
 #include <linux/if.h>
 #include <linux/if_arp.h>
 #include <linux/pidfd.h>
+#include <linux/stat.h>
 #include <linux/xattr.h>
 #include <netinet/in.h>
 #include <netinet/if_ether.h>
 #include <net/if.h>
 #include <net/if_arp.h>
 #include <sys/pidfd.h>
+#include <sys/stat.h>
 #include <sys/xattr.h>
 int main(void) {
 	struct in6_addr a = {0};
-	return a.s6_addr[0];
+	struct statx stx = {0};
+	return a.s6_addr[0] + (int)stx.stx_mask;
 }
 EOF
 		"$PREFIX/bin/musl-clang" -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order1.c" -o "$TMPD/uapi_order1.o"
