@@ -8,8 +8,13 @@ extern "C" {
 #define __NEED_size_t
 #include <bits/alltypes.h>
 
+#if (!defined(_LINUX_XATTR_H) && !defined(_UAPI_LINUX_XATTR_H) && !defined(__USE_KERNEL_XATTR_DEFS)) \
+ || (defined(__UAPI_DEF_XATTR) && !__UAPI_DEF_XATTR)
 #define XATTR_CREATE 1
 #define XATTR_REPLACE 2
+#undef __UAPI_DEF_XATTR
+#define __UAPI_DEF_XATTR        0
+#endif
 
 ssize_t getxattr(const char *, const char *, void *, size_t);
 ssize_t lgetxattr(const char *, const char *, void *, size_t);
@@ -23,8 +28,6 @@ int fsetxattr(int, const char *, const void *, size_t, int);
 int removexattr(const char *, const char *);
 int lremovexattr(const char *, const char *);
 int fremovexattr(int, const char *);
-
-#define __UAPI_DEF_XATTR        0
 
 #ifdef __cplusplus
 }

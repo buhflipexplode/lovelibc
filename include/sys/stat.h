@@ -125,6 +125,7 @@ int lchmod(const char *, mode_t);
 #define STATX_MNT_ID_UNIQUE 0x4000U
 #define STATX_SUBVOL 0x8000U
 #define STATX_WRITE_ATOMIC 0x10000U
+#define STATX_DIO_READ_ALIGN 0x20000U
 
 #define STATX_ATTR_COMPRESSED 0x4
 #define STATX_ATTR_IMMUTABLE 0x10
@@ -170,8 +171,10 @@ struct statx {
 	uint32_t stx_atomic_write_unit_min;
 	uint32_t stx_atomic_write_unit_max;
 	uint32_t stx_atomic_write_segments_max;
+	uint32_t stx_dio_read_offset_align;
+	uint32_t stx_atomic_write_unit_max_opt;
 	uint32_t __pad1[1];
-	uint64_t __pad2[9];
+	uint64_t __pad2[8];
 
 };
 

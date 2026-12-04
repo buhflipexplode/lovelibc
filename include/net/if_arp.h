@@ -19,6 +19,7 @@ extern "C" {
 #define	ARPOP_InREPLY	9
 #define	ARPOP_NAK	10
 
+#if !defined(_LINUX_IF_ARP_H) && !defined(_UAPI_LINUX_IF_ARP_H)
 struct arphdr {
 	uint16_t ar_hrd;
 	uint16_t ar_pro;
@@ -26,6 +27,7 @@ struct arphdr {
 	uint8_t ar_pln;
 	uint16_t ar_op;
 };
+#endif
 
 
 #define ARPHRD_NETROM	0
@@ -98,6 +100,7 @@ struct arphdr {
 #define ARPHRD_VOID	  0xFFFF
 #define ARPHRD_NONE	  0xFFFE
 
+#if !defined(_LINUX_IF_ARP_H) && !defined(_UAPI_LINUX_IF_ARP_H)
 struct arpreq {
 	struct sockaddr arp_pa;
 	struct sockaddr arp_ha;
@@ -112,6 +115,7 @@ struct arpreq_old {
 	int arp_flags;
 	struct sockaddr arp_netmask;
 };
+#endif
 
 #define ATF_COM		0x02
 #define	ATF_PERM	0x04

@@ -48,6 +48,11 @@ void          setutxent(void);
 #define e_termination __e_termination
 void updwtmpx(const char *, const struct utmpx *);
 int utmpxname(const char *);
+#define UTMPX_FILE "/dev/null/utmp"
+#define WTMPX_FILE "/dev/null/wtmp"
+#define UTMPX_FILENAME UTMPX_FILE
+#define WTMPX_FILENAME WTMPX_FILE
+#define ACCOUNTING 9
 #endif
 
 #define EMPTY           0

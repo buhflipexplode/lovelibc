@@ -112,11 +112,15 @@
 #define ETH_P_XDSA	0x00F8
 #define ETH_P_MAP	0x00F9
 
+#if !defined(__UAPI_DEF_ETHHDR) || !__UAPI_DEF_ETHHDR
 struct ethhdr {
 	uint8_t h_dest[ETH_ALEN];
 	uint8_t h_source[ETH_ALEN];
 	uint16_t h_proto;
 };
+#undef __UAPI_DEF_ETHHDR
+#define __UAPI_DEF_ETHHDR       0
+#endif
 
 #include <net/ethernet.h>
 #include <net/if_arp.h>
@@ -143,7 +147,5 @@ do { \
 	(enaddr)[4] = ((uint8_t *)ipaddr)[2]; \
 	(enaddr)[5] = ((uint8_t *)ipaddr)[3]; \
 } while(0)
-
-#define __UAPI_DEF_ETHHDR       0
 
 #endif

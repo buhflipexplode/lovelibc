@@ -11,15 +11,24 @@ extern "C" {
 
 typedef uint16_t in_port_t;
 typedef uint32_t in_addr_t;
+#if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IN_ADDR) && !__UAPI_DEF_IN_ADDR)
 struct in_addr { in_addr_t s_addr; };
+#undef __UAPI_DEF_IN_ADDR
+#define __UAPI_DEF_IN_ADDR      0
+#endif
 
+#if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_SOCKADDR_IN) && !__UAPI_DEF_SOCKADDR_IN)
 struct sockaddr_in {
 	sa_family_t sin_family;
 	in_port_t sin_port;
 	struct in_addr sin_addr;
 	uint8_t sin_zero[8];
 };
+#undef __UAPI_DEF_SOCKADDR_IN
+#define __UAPI_DEF_SOCKADDR_IN  0
+#endif
 
+#if (!defined(_LINUX_IN6_H) && !defined(_UAPI_LINUX_IN6_H)) || (defined(__UAPI_DEF_IN6_ADDR) && !__UAPI_DEF_IN6_ADDR)
 struct in6_addr {
 	union {
 		uint8_t __s6_addr[16];
@@ -30,7 +39,23 @@ struct in6_addr {
 #define s6_addr __in6_union.__s6_addr
 #define s6_addr16 __in6_union.__s6_addr16
 #define s6_addr32 __in6_union.__s6_addr32
+#undef __UAPI_DEF_IN6_ADDR
+#define __UAPI_DEF_IN6_ADDR     0
+#undef __UAPI_DEF_IN6_ADDR_ALT
+#define __UAPI_DEF_IN6_ADDR_ALT 0
+#else
+#ifndef s6_addr
+#define s6_addr in6_u.u6_addr8
+#endif
+#ifndef s6_addr16
+#define s6_addr16 in6_u.u6_addr16
+#endif
+#ifndef s6_addr32
+#define s6_addr32 in6_u.u6_addr32
+#endif
+#endif
 
+#if (!defined(_LINUX_IN6_H) && !defined(_UAPI_LINUX_IN6_H)) || (defined(__UAPI_DEF_SOCKADDR_IN6) && !__UAPI_DEF_SOCKADDR_IN6)
 struct sockaddr_in6 {
 	sa_family_t     sin6_family;
 	in_port_t       sin6_port;
@@ -38,12 +63,20 @@ struct sockaddr_in6 {
 	struct in6_addr sin6_addr;
 	uint32_t        sin6_scope_id;
 };
+#undef __UAPI_DEF_SOCKADDR_IN6
+#define __UAPI_DEF_SOCKADDR_IN6 0
+#endif
 
+#if (!defined(_LINUX_IN6_H) && !defined(_UAPI_LINUX_IN6_H)) || (defined(__UAPI_DEF_IPV6_MREQ) && !__UAPI_DEF_IPV6_MREQ)
 struct ipv6_mreq {
 	struct in6_addr ipv6mr_multiaddr;
 	unsigned        ipv6mr_interface;
 };
+#undef __UAPI_DEF_IPV6_MREQ
+#define __UAPI_DEF_IPV6_MREQ    0
+#endif
 
+#if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IN_CLASS) && !__UAPI_DEF_IN_CLASS)
 #define INADDR_ANY        ((in_addr_t) 0x00000000)
 #define INADDR_BROADCAST  ((in_addr_t) 0xffffffff)
 #define INADDR_NONE       ((in_addr_t) 0xffffffff)
@@ -55,6 +88,7 @@ struct ipv6_mreq {
 #define INADDR_ALLRTRS_GROUP    ((in_addr_t) 0xe0000002)
 #define INADDR_ALLSNOOPERS_GROUP ((in_addr_t) 0xe000006a)
 #define INADDR_MAX_LOCAL_GROUP  ((in_addr_t) 0xe00000ff)
+#endif
 
 #define IN6ADDR_ANY_INIT      { { { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 } } }
 #define IN6ADDR_LOOPBACK_INIT { { { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 } } }
@@ -71,8 +105,8 @@ uint16_t ntohs(uint16_t);
 
 #define IPPORT_RESERVED 1024
 
+#if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IN_IPPROTO) && !__UAPI_DEF_IN_IPPROTO)
 #define IPPROTO_IP       0
-#define IPPROTO_HOPOPTS  0
 #define IPPROTO_ICMP     1
 #define IPPROTO_IGMP     2
 #define IPPROTO_IPIP     4
@@ -84,28 +118,40 @@ uint16_t ntohs(uint16_t);
 #define IPPROTO_TP       29
 #define IPPROTO_DCCP     33
 #define IPPROTO_IPV6     41
-#define IPPROTO_ROUTING  43
-#define IPPROTO_FRAGMENT 44
 #define IPPROTO_RSVP     46
 #define IPPROTO_GRE      47
 #define IPPROTO_ESP      50
 #define IPPROTO_AH       51
-#define IPPROTO_ICMPV6   58
-#define IPPROTO_NONE     59
-#define IPPROTO_DSTOPTS  60
 #define IPPROTO_MTP      92
 #define IPPROTO_BEETPH   94
 #define IPPROTO_ENCAP    98
 #define IPPROTO_PIM      103
 #define IPPROTO_COMP     108
 #define IPPROTO_SCTP     132
-#define IPPROTO_MH       135
 #define IPPROTO_UDPLITE  136
 #define IPPROTO_MPLS     137
 #define IPPROTO_ETHERNET 143
 #define IPPROTO_RAW      255
 #define IPPROTO_MPTCP    262
 #define IPPROTO_MAX      263
+#undef __UAPI_DEF_IN_IPPROTO
+#define __UAPI_DEF_IN_IPPROTO   0
+#endif
+
+#if ((!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IN_IPPROTO) && !__UAPI_DEF_IN_IPPROTO)) \
+ && ((!defined(_LINUX_IN6_H) && !defined(_UAPI_LINUX_IN6_H)) || (defined(__UAPI_DEF_IPPROTO_V6) && !__UAPI_DEF_IPPROTO_V6))
+#define IPPROTO_HOPOPTS  0
+#define IPPROTO_ROUTING  43
+#define IPPROTO_FRAGMENT 44
+#define IPPROTO_ICMPV6   58
+#define IPPROTO_NONE     59
+#define IPPROTO_DSTOPTS  60
+#define IPPROTO_MH       135
+#endif
+#if (!defined(_LINUX_IN6_H) && !defined(_UAPI_LINUX_IN6_H)) || (defined(__UAPI_DEF_IPPROTO_V6) && !__UAPI_DEF_IPPROTO_V6)
+#undef __UAPI_DEF_IPPROTO_V6
+#define __UAPI_DEF_IPPROTO_V6   0
+#endif
 
 #define IN6_IS_ADDR_UNSPECIFIED(a) \
         (((uint32_t *) (a))[0] == 0 && ((uint32_t *) (a))[1] == 0 && \
@@ -155,6 +201,7 @@ uint16_t ntohs(uint16_t);
 #define IN6_ARE_ADDR_EQUAL(a,b) \
 	__ARE_4_EQUAL((const uint32_t *)(a), (const uint32_t *)(b))
 
+#if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IN_CLASS) && !__UAPI_DEF_IN_CLASS)
 #define	IN_CLASSA(a)		((((in_addr_t)(a)) & 0x80000000) == 0)
 #define	IN_CLASSA_NET		0xff000000
 #define	IN_CLASSA_NSHIFT	24
@@ -175,6 +222,9 @@ uint16_t ntohs(uint16_t);
 #define	IN_BADCLASS(a)		((((in_addr_t)(a)) & 0xf0000000) == 0xf0000000)
 
 #define IN_LOOPBACKNET 127
+#undef __UAPI_DEF_IN_CLASS
+#define __UAPI_DEF_IN_CLASS     0
+#endif
 
 
 #define IP_TOS             1
@@ -249,6 +299,7 @@ struct ip_opts {
 #define MCAST_EXCLUDE 0
 #define MCAST_INCLUDE 1
 
+#if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IP_MREQ) && !__UAPI_DEF_IP_MREQ)
 struct ip_mreq {
 	struct in_addr imr_multiaddr;
 	struct in_addr imr_interface;
@@ -298,22 +349,37 @@ struct group_filter {
 #define GROUP_FILTER_SIZE(numsrc) \
 	(sizeof(struct group_filter) - sizeof(struct sockaddr_storage) \
 	+ (numsrc) * sizeof(struct sockaddr_storage))
+#undef __UAPI_DEF_IP_MREQ
+#define __UAPI_DEF_IP_MREQ      0
+#endif
 
+#if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IN_PKTINFO) && !__UAPI_DEF_IN_PKTINFO)
 struct in_pktinfo {
 	int ipi_ifindex;
 	struct in_addr ipi_spec_dst;
 	struct in_addr ipi_addr;
 };
+#undef __UAPI_DEF_IN_PKTINFO
+#define __UAPI_DEF_IN_PKTINFO   0
+#endif
 
+#if (!defined(_IPV6_H) && !defined(_UAPI_IPV6_H)) || (defined(__UAPI_DEF_IN6_PKTINFO) && !__UAPI_DEF_IN6_PKTINFO)
 struct in6_pktinfo {
 	struct in6_addr ipi6_addr;
 	unsigned ipi6_ifindex;
 };
+#undef __UAPI_DEF_IN6_PKTINFO
+#define __UAPI_DEF_IN6_PKTINFO  0
+#endif
 
+#if (!defined(_IPV6_H) && !defined(_UAPI_IPV6_H)) || (defined(__UAPI_DEF_IP6_MTUINFO) && !__UAPI_DEF_IP6_MTUINFO)
 struct ip6_mtuinfo {
 	struct sockaddr_in6 ip6m_addr;
 	uint32_t ip6m_mtu;
 };
+#undef __UAPI_DEF_IP6_MTUINFO
+#define __UAPI_DEF_IP6_MTUINFO  0
+#endif
 #endif
 
 #define IPV6_ADDRFORM           1
@@ -371,8 +437,12 @@ struct ip6_mtuinfo {
 #define IPV6_RECVFRAGSIZE       77
 #define IPV6_FREEBIND           78
 
+#if (!defined(_LINUX_IN6_H) && !defined(_UAPI_LINUX_IN6_H)) || (defined(__UAPI_DEF_IPV6_OPTIONS) && !__UAPI_DEF_IPV6_OPTIONS)
 #define IPV6_ADD_MEMBERSHIP     IPV6_JOIN_GROUP
 #define IPV6_DROP_MEMBERSHIP    IPV6_LEAVE_GROUP
+#undef __UAPI_DEF_IPV6_OPTIONS
+#define __UAPI_DEF_IPV6_OPTIONS 0
+#endif
 #define IPV6_RXHOPOPTS          IPV6_HOPOPTS
 #define IPV6_RXDSTOPTS          IPV6_DSTOPTS
 
@@ -395,21 +465,6 @@ struct ip6_mtuinfo {
 #define IPV6_RTHDR_STRICT       1
 
 #define IPV6_RTHDR_TYPE_0       0
-
-#define __UAPI_DEF_IN_ADDR      0
-#define __UAPI_DEF_IN_IPPROTO   0
-#define __UAPI_DEF_IN_PKTINFO   0
-#define __UAPI_DEF_IP_MREQ      0
-#define __UAPI_DEF_SOCKADDR_IN  0
-#define __UAPI_DEF_IN_CLASS     0
-#define __UAPI_DEF_IN6_ADDR     0
-#define __UAPI_DEF_IN6_ADDR_ALT 0
-#define __UAPI_DEF_SOCKADDR_IN6 0
-#define __UAPI_DEF_IPV6_MREQ    0
-#define __UAPI_DEF_IPPROTO_V6   0
-#define __UAPI_DEF_IPV6_OPTIONS 0
-#define __UAPI_DEF_IN6_PKTINFO  0
-#define __UAPI_DEF_IP6_MTUINFO  0
 
 #ifdef __cplusplus
 }

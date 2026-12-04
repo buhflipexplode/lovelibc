@@ -56,6 +56,7 @@ extern "C" {
 #define PIDFD_COREDUMP_USER (1U << 2)
 #define PIDFD_COREDUMP_ROOT (1U << 3)
 
+#if !defined(_LINUX_PIDFD_H) && !defined(_UAPI_LINUX_PIDFD_H)
 struct pidfd_info {
 	uint64_t mask;
 	uint64_t cgroupid;
@@ -77,6 +78,7 @@ struct pidfd_info {
 	uint32_t coredump_pad;
 	uint64_t supported_mask;
 };
+#endif
 
 #define PIDFD_INFO_SIZE_VER0 64
 #define PIDFD_INFO_SIZE_VER1 72
