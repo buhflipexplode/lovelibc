@@ -87,7 +87,10 @@ for sym in \
 	fromfp fromfpf fromfpl fromfpf128 \
 	ufromfp ufromfpf ufromfpl ufromfpf128 \
 	fromfpx fromfpxf fromfpxl fromfpxf128 \
-	ufromfpx ufromfpxf ufromfpxl ufromfpxf128
+	ufromfpx ufromfpxf ufromfpxl ufromfpxf128 \
+	getdents64 execveat \
+	setsgent endsgent getsgent getsgnam sgetsgent fgetsgent putsgent \
+	getsgent_r getsgnam_r sgetsgent_r fgetsgent_r
 do
 	check_sym "$sym"
 done
@@ -701,6 +704,258 @@ int main(int argc, char **argv) {
 EOF
 	"$PREFIX/bin/musl-clang" -O2 "$TMPD/mt_dl_tls.c" -o "$TMPD/mt_dl_tls" -lpthread -ldl
 	"$LIBC" "$TMPD/mt_dl_tls" "$TMPD/libtlsmod.so"
+
+	cat > "$TMPD/posix_err.c" <<'EOF'
+#define _POSIX_C_SOURCE 200809L
+#include <string.h>
+int check_posix_strerror_r(int errnum, char *buf, size_t len) {
+	return strerror_r(errnum, buf, len);
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -c "$TMPD/posix_err.c" -o "$TMPD/posix_err.o"
+
+	cat > "$TMPD/systemd_compat.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <ftw.h>
+#include <glob.h>
+#include <gshadow.h>
+#include <link.h>
+#include <netdb.h>
+#include <printf.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <utmpx.h>
+
+extern int check_posix_strerror_r(int errnum, char *buf, size_t len);
+
+struct phdr_seen {
+	unsigned long phdr;
+	unsigned long phnum;
+};
+static int capture_main_phdr(struct dl_phdr_info *info, size_t size, void *data) {
+	(void)size;
+	struct phdr_seen *out = (struct phdr_seen *)data;
+	out->phdr = (unsigned long)info->dlpi_phdr;
+	out->phnum = (unsigned long)info->dlpi_phnum;
+	return 1;
+}
+
+static char nftw_log[256];
+static int nftw_cb(const char *fpath, const struct stat *sb, int typeflag, struct FTW *ftwbuf) {
+	(void)sb;
+	(void)typeflag;
+	const char *base = fpath + ftwbuf->base;
+	if (strlen(nftw_log) + strlen(base) + 2 < sizeof(nftw_log)) {
+		if (nftw_log[0]) strcat(nftw_log, ",");
+		strcat(nftw_log, base);
+	}
+	if (strcmp(base, "skip_sub") == 0)
+		return FTW_SKIP_SUBTREE;
+	if (strcmp(base, "skip_sib_trigger") == 0)
+		return FTW_SKIP_SIBLINGS;
+	if (strcmp(base, "stop_here") == 0)
+		return FTW_STOP;
+	return FTW_CONTINUE;
+}
+
+int main(int argc, char **argv) {
+	assert(argc >= 2);
+	const char *work = argv[1];
+
+	assert(STATX_DIO_READ_ALIGN == 0x20000U);
+	assert(sizeof(struct statx) == 256);
+	assert(PR_SET_MDWE == 65);
+	assert(PR_THP_DISABLE_EXCEPT_ADVISED == (1 << 1));
+	assert(PR_SET_MEMORY_MERGE == 67);
+	assert(NETDB_INTERNAL == -1 && NETDB_SUCCESS == 0);
+	assert(UTMPX_FILE[0] == '/' && ACCOUNTING == 9);
+	assert(ILL_BADIADDR == 9 && SEGV_ADIPERR == 7 && FPE_CONDTRAP == 15);
+
+	char ebuf[128];
+	char *gp = strerror_r(ENOENT, ebuf, sizeof(ebuf));
+	assert(gp != NULL && gp[0] != '\0');
+	char pbuf[128];
+	assert(check_posix_strerror_r(ENOENT, pbuf, sizeof(pbuf)) == 0);
+	assert(strcmp(gp, pbuf) == 0);
+
+	int dfd = open(".", O_RDONLY | O_DIRECTORY);
+	assert(dfd >= 0);
+	char dbuf[4096];
+	ssize_t n = getdents64(dfd, dbuf, sizeof(dbuf));
+	assert(n > 0);
+	close(dfd);
+
+	char gs_path[256];
+	snprintf(gs_path, sizeof(gs_path), "%s/gshadow", work);
+	FILE *fp = fopen(gs_path, "w+");
+	assert(fp != NULL);
+	char *adms[] = { "root", NULL };
+	char *mems[] = { "alice", "bob", NULL };
+	struct sgrp out = { "wheel", "!", adms, mems };
+	assert(putsgent(&out, fp) == 0);
+	rewind(fp);
+	char small[8];
+	struct sgrp sg, *res = NULL;
+	assert(fgetsgent_r(fp, &sg, small, sizeof(small), &res) == ERANGE);
+	assert(res == NULL);
+	char big[512];
+	assert(fgetsgent_r(fp, &sg, big, sizeof(big), &res) == 0 && res == &sg);
+	assert(strcmp(sg.sg_namp, "wheel") == 0);
+	assert(strcmp(sg.sg_passwd, "!") == 0);
+	assert(sg.sg_adm[0] && strcmp(sg.sg_adm[0], "root") == 0 && sg.sg_adm[1] == NULL);
+	assert(sg.sg_mem[0] && strcmp(sg.sg_mem[0], "alice") == 0 && strcmp(sg.sg_mem[1], "bob") == 0 && sg.sg_mem[2] == NULL);
+	fclose(fp);
+
+	assert(sgetsgent_r("adm:*::charlie", &sg, big, sizeof(big), &res) == 0 && res == &sg);
+	assert(sg.sg_adm[0] == NULL && sg.sg_mem[0] && strcmp(sg.sg_mem[0], "charlie") == 0);
+
+	char tree[256];
+	snprintf(tree, sizeof(tree), "%s/tree", work);
+	char sub1[256], sub2[256], f1[256], f2[256];
+	snprintf(sub1, sizeof(sub1), "%s/skip_sub", tree);
+	snprintf(sub2, sizeof(sub2), "%s/dir_sib", tree);
+	mkdir(tree, 0755);
+	mkdir(sub1, 0755);
+	mkdir(sub2, 0755);
+	snprintf(f1, sizeof(f1), "%s/hidden", sub1);
+	close(open(f1, O_CREAT | O_WRONLY, 0644));
+	snprintf(f1, sizeof(f1), "%s/a_one", tree);
+	close(open(f1, O_CREAT | O_WRONLY, 0644));
+	snprintf(f2, sizeof(f2), "%s/b_two", sub2);
+	close(open(f2, O_CREAT | O_WRONLY, 0644));
+
+	nftw_log[0] = 0;
+	assert(nftw(tree, nftw_cb, 16, FTW_ACTIONRETVAL | FTW_PHYS) == 0);
+	assert(strstr(nftw_log, "skip_sub") != NULL);
+	assert(strstr(nftw_log, "hidden") == NULL);
+	assert(strstr(nftw_log, "b_two") != NULL);
+
+	char gpat[300];
+	glob_t gl;
+	snprintf(gpat, sizeof(gpat), "%s/{a_one,dir_sib,missing}", tree);
+	assert(glob(gpat, GLOB_BRACE, NULL, &gl) == 0);
+	assert(gl.gl_pathc == 2);
+	globfree(&gl);
+
+	snprintf(gpat, sizeof(gpat), "%s/*", tree);
+	assert(glob(gpat, GLOB_ONLYDIR, NULL, &gl) == 0);
+	assert(gl.gl_pathc == 2);
+	globfree(&gl);
+
+	snprintf(gpat, sizeof(gpat), "%s/no_such_literal", tree);
+	assert(glob(gpat, GLOB_NOMAGIC, NULL, &gl) == 0);
+	assert(gl.gl_pathc == 1 && strcmp(gl.gl_pathv[0], gpat) == 0);
+	globfree(&gl);
+
+	pid_t pid = fork();
+	assert(pid >= 0);
+	if (pid == 0) {
+		int efd = open("/bin/true", O_RDONLY | O_CLOEXEC);
+		if (efd < 0) efd = open("/usr/bin/true", O_RDONLY | O_CLOEXEC);
+		char *av[] = { "true", NULL };
+		char *ev[] = { NULL };
+		if (efd >= 0) execveat(efd, "", av, ev, AT_EMPTY_PATH);
+		_exit(127);
+	}
+	int st = 0;
+	assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+	FILE *rf = fopen("/dev/null", "r");
+	assert(rf != NULL);
+	errno = 0;
+	assert(putc('a', rf) == EOF && errno == EBADF);
+	fclose(rf);
+
+	int pt = 0;
+	assert(parse_printf_format("%Zn", 1, &pt) == 1 && pt == (PA_INT | PA_FLAG_PTR));
+
+	errno = 0;
+	char *endp = NULL;
+	assert(strtoll(".22s", &endp, 10) == 0 && endp && *endp == '.' && errno == 0);
+
+	assert(strstr(strerror(200), "200") != NULL);
+	assert(strstr(strerror_r(200, ebuf, sizeof(ebuf)), "200") != NULL);
+	assert(strstr(strerror_r(-200, ebuf, sizeof(ebuf)), "-200") != NULL);
+
+	struct phdr_seen ps = {0, 0};
+	assert(dl_iterate_phdr(capture_main_phdr, &ps) == 1 && ps.phdr != 0 && ps.phnum > 0);
+	assert(getauxval(AT_PHDR) == ps.phdr && getauxval(AT_PHNUM) == ps.phnum);
+
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 "$TMPD/systemd_compat.c" "$TMPD/posix_err.o" -o "$TMPD/systemd_compat"
+	mkdir -p "$TMPD/sc_work"
+	"$LIBC" "$TMPD/systemd_compat" "$TMPD/sc_work"
+
+	cat > "$TMPD/preload_noop.c" <<'EOF'
+int preload_noop_marker(void) { return 77; }
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/preload_noop.c" -o "$TMPD/libpreload_noop.so"
+
+	cat > "$TMPD/relcopy_stdout.c" <<'EOF'
+#include <assert.h>
+#include <stdio.h>
+int main(void) {
+	assert(stdout != NULL);
+	fputs("REL_COPY_PRELOAD_OK\n", stdout);
+	fflush(stdout);
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -no-pie -O2 "$TMPD/relcopy_stdout.c" -o "$TMPD/relcopy_stdout"
+	LD_PRELOAD="$TMPD/libpreload_noop.so" "$LIBC" "$TMPD/relcopy_stdout" | grep -qx "REL_COPY_PRELOAD_OK"
+
+	if [ -d /usr/include/linux ] && [ -d /usr/include/asm ]; then
+		mkdir -p "$TMPD/uapi_inc"
+		ln -s /usr/include/linux "$TMPD/uapi_inc/linux"
+		ln -s /usr/include/asm "$TMPD/uapi_inc/asm"
+		ln -s /usr/include/asm-generic "$TMPD/uapi_inc/asm-generic"
+		cat > "$TMPD/uapi_order1.c" <<'EOF'
+#include <netinet/in.h>
+#include <netinet/if_ether.h>
+#include <net/if.h>
+#include <sys/xattr.h>
+#include <linux/in.h>
+#include <linux/in6.h>
+#include <linux/if_ether.h>
+#include <linux/if.h>
+#include <linux/xattr.h>
+int main(void) { return 0; }
+EOF
+		cat > "$TMPD/uapi_order2.c" <<'EOF'
+#include <linux/in.h>
+#include <linux/in6.h>
+#include <linux/if_ether.h>
+#include <linux/if.h>
+#include <linux/if_arp.h>
+#include <linux/pidfd.h>
+#include <linux/xattr.h>
+#include <netinet/in.h>
+#include <netinet/if_ether.h>
+#include <net/if.h>
+#include <net/if_arp.h>
+#include <sys/pidfd.h>
+#include <sys/xattr.h>
+int main(void) {
+	struct in6_addr a = {0};
+	return a.s6_addr[0];
+}
+EOF
+		"$PREFIX/bin/musl-clang" -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order1.c" -o "$TMPD/uapi_order1.o"
+		"$PREFIX/bin/musl-clang" -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order2.c" -o "$TMPD/uapi_order2.o"
+	fi
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
