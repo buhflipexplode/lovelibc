@@ -506,6 +506,82 @@ EOF
 	"$PREFIX/bin/musl-clang" "$C23_FLAG" -O2 -D_FORTIFY_SOURCE=2 "$TMPD/smoke_c23.c" -o "$TMPD/smoke_c23"
 	"$LIBC" "$TMPD/smoke_c23"
 
+	cat > "$TMPD/ctor_arg.c" <<'EOF'
+#include <stddef.h>
+static int ctor_ok = 0;
+__attribute__((constructor))
+static void on_load(int argc, char **argv, char **envp) {
+	if (argc > 0 && argv && argv[0] && argv[0][0] && envp)
+		ctor_ok = 1;
+}
+int ctor_get_ok(void) { return ctor_ok; }
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/ctor_arg.c" -o "$TMPD/libctorarg.so"
+
+	cat > "$TMPD/interpose_close.c" <<'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stddef.h>
+#include <unistd.h>
+static int (*real_close_fn)(int) = NULL;
+int close(int fd) {
+	if (!real_close_fn)
+		real_close_fn = (int (*)(int))dlsym(RTLD_NEXT, "close");
+	return real_close_fn ? real_close_fn(fd) : -1;
+}
+void *next_close_ptr(void) {
+	return dlsym(RTLD_NEXT, "close");
+}
+int self_close_distinct(void) {
+	void *p = dlsym(RTLD_NEXT, "close");
+	return p != NULL && p != (void *)&close;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/interpose_close.c" -o "$TMPD/libinterpose.so" -ldl
+
+	cat > "$TMPD/dl_next_order.c" <<'EOF'
+#include <assert.h>
+#include <dlfcn.h>
+#include <math.h>
+#include <unistd.h>
+extern int self_close_distinct(void);
+extern void *next_close_ptr(void);
+int main(void) {
+	assert(fabs(-2.0) == 2.0);
+	assert(self_close_distinct() == 1);
+	assert(next_close_ptr() != NULL);
+	return close(-1) == -1 ? 0 : 1;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 "$TMPD/dl_next_order.c" -o "$TMPD/dl_next_order" -Wl,--no-as-needed -lm "$TMPD/libinterpose.so" -Wl,-rpath,"$TMPD"
+	"$LIBC" "$TMPD/dl_next_order"
+
+	cat > "$TMPD/dl_local_next.c" <<'EOF'
+#include <assert.h>
+#include <dlfcn.h>
+#include <stddef.h>
+int main(int argc, char **argv) {
+	(void)argc;
+	void *h1 = dlopen(argv[1], RTLD_NOW);
+	assert(h1 != NULL);
+	int (*ctor_ok)(void) = (int (*)(void))dlsym(h1, "ctor_get_ok");
+	assert(ctor_ok != NULL && ctor_ok() == 1);
+	dlclose(h1);
+
+	void *h2 = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
+	assert(h2 != NULL);
+	void *(*next_ptr)(void) = (void *(*)(void))dlsym(h2, "next_close_ptr");
+	int (*close_fn)(int) = (int (*)(int))dlsym(h2, "close");
+	void *libc_close = dlsym(RTLD_DEFAULT, "close");
+	assert(libc_close != NULL);
+	assert(next_ptr != NULL && next_ptr() == libc_close && next_ptr() != (void *)close_fn);
+	assert(close_fn != NULL && close_fn(-1) == -1);
+	dlclose(h2);
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 "$TMPD/dl_local_next.c" -o "$TMPD/dl_local_next" -ldl
+	"$LIBC" "$TMPD/dl_local_next" "$TMPD/libctorarg.so" "$TMPD/libinterpose.so"
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else

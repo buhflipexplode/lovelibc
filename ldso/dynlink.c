@@ -2490,6 +2490,19 @@ static int audit_tier_cache_open(struct dso *needed_by, Lmid_t nsid,
 	return cache_open(name, buf, buf_sz);
 }
 
+static int ldso_referenced;
+
+static void attach_ldso_to_base_ns(void)
+{
+	struct dso_ns *ns = &dso_ns[LM_ID_BASE];
+	if (!ldso.prev && ns->tail) {
+		ns->tail->next = &ldso;
+		ldso.prev = ns->tail;
+		ns->tail = &ldso;
+		audit_objopen_dso(&ldso);
+	}
+}
+
 static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t nsid)
 {
 	struct dso_ns *ns = &dso_ns[nsid];
@@ -2526,10 +2539,10 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	}
 	if (is_self) {
 		if (nsid == 0 && !ldso.prev) {
-			ns->tail->next = &ldso;
-			ldso.prev = ns->tail;
-			ns->tail = &ldso;
-			audit_objopen_dso(&ldso);
+			if (self_id == 0 || self_id >= 14)
+				attach_ldso_to_base_ns();
+			else
+				ldso_referenced = 1;
 		}
 		return &ldso;
 	}
@@ -3320,6 +3333,9 @@ static struct dso **queue_ctors(struct dso *dso)
 	return queue;
 }
 
+static int dls_argc;
+static char **dls_argv;
+
 static void do_init_fini(struct dso **queue)
 {
 	struct dso *p;
@@ -3351,7 +3367,7 @@ static void do_init_fini(struct dso **queue)
 			if ((dyn[0] & (1<<DT_INIT)) && dyn[DT_INIT]) {
 				if (ld_debug_mask & D_FILES)
 					ld_dbg(D_FILES, "calling init: %s", p->name);
-				fpaddr(p, dyn[DT_INIT])();
+				((void (*)(int, char **, char **))fpaddr(p, dyn[DT_INIT]))(dls_argc, dls_argv, __environ);
 			}
 #endif
 			if (dyn[0] & (1<<DT_INIT_ARRAY)) {
@@ -3359,7 +3375,7 @@ static void do_init_fini(struct dso **queue)
 				if (n && (ld_debug_mask & D_FILES))
 					ld_dbg(D_FILES, "calling init_array (%zu): %s", n, p->name);
 				size_t *fn = laddr(p, dyn[DT_INIT_ARRAY]);
-				while (n--) ((void (*)(void))*fn++)();
+				while (n--) ((void (*)(int, char **, char **))*fn++)(dls_argc, dls_argv, __environ);
 			}
 		}
 
@@ -3371,8 +3387,6 @@ static void do_init_fini(struct dso **queue)
 	pthread_mutex_unlock(&init_fini_lock);
 }
 
-static int dls_argc;
-static char **dls_argv;
 static int dls_preinit_done;
 
 void __libc_start_init(void)
@@ -4234,6 +4248,9 @@ void __dls3(size_t *sp, size_t *auxv)
 	parse_versions(&ldso);
 	parse_versions(&app);
 
+	dls_argc = (int)(uintptr_t)argv[-1];
+	dls_argv = argv;
+
 	if (!ldd_mode) {
 		if (env_audit) load_audit_list(env_audit, 0, 0);
 		if (app.dt_audit) load_audit_list(app.dt_audit, &app, 1);
@@ -4248,6 +4265,8 @@ void __dls3(size_t *sp, size_t *auxv)
 	ldso.ver_checked = 1;
 	if (env_preload) load_preload(env_preload);
  	load_deps(&app);
+	if (ldso_referenced && !ldso.prev)
+		attach_ldso_to_base_ns();
 	for (struct dso *p=dso_ns[0].head; p; p=p->next) {
 		p->in_syms = 1;
 		p->nodelete = 1;
@@ -4541,6 +4560,10 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 		rebuild_syms(ns);
 		for (p=first_new; p; p=next) {
 			next = p->next;
+			if (p == &ldso) {
+				ldso.prev = ldso.next = 0;
+				continue;
+			}
 			if (p->tls_id > 0 && p->tls_id <= orig_tls_cnt)
 				release_tls_slot(p->tls_id, orig_tls_offset);
 			while (p->td_index) {
@@ -4605,6 +4628,8 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 
 	/* First load handling */
 	load_deps(p);
+	if (nsid == LM_ID_BASE && ldso_referenced && !ldso.prev)
+		attach_ldso_to_base_ns();
 	extend_bfs_deps(p);
 	struct dso *first_new = orig_tail ? orig_tail->next : ns->head;
 	for (struct dso *q = first_new; q; q = q->next)
@@ -5148,9 +5173,16 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 		if (caller && caller->deep_scope) {
 			def = find_sym_deep_next(caller->deep_scope, caller, s, &req);
 		} else {
-			struct dso *start = caller ? caller : dso_ns[nsid].head;
-			if (start && start->next)
-				def = find_sym_ver(start->next, s, 0, 0, &req);
+			struct dso *start = caller ? caller : dso_ns[nsid].syms_head;
+			if (start && start->in_syms && start->syms_next)
+				def = find_sym_ver(start->syms_next, s, 0, 0, &req);
+			if (!def.sym && caller && (!caller->in_syms || caller->runtime_loaded) && caller->deps) {
+				for (size_t i = 0; caller->deps[i]; i++) {
+					if (caller->deps[i] == caller) continue;
+					def = find_sym_single(caller->deps[i], s, 0, &req);
+					if (def.sym) break;
+				}
+			}
 		}
 		if (!def.sym && nsid > 0)
 			def = find_sym_single(&ldso, s, 0, &req);
