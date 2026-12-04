@@ -90,7 +90,14 @@ for sym in \
 	ufromfpx ufromfpxf ufromfpxl ufromfpxf128 \
 	getdents64 execveat \
 	setsgent endsgent getsgent getsgnam sgetsgent fgetsgent putsgent \
-	getsgent_r getsgnam_r sgetsgent_r fgetsgent_r
+	getsgent_r getsgnam_r sgetsgent_r fgetsgent_r \
+	__obstack_printf_chk __obstack_vprintf_chk __cmsg_nxthdr \
+	glob_pattern_p ntp_gettime ntp_gettimex ntp_adjtime \
+	login logout logwtmp \
+	setnetgrent endnetgrent getnetgrent getnetgrent_r innetgr \
+	setrpcent endrpcent getrpcent getrpcbyname getrpcbynumber \
+	getrpcent_r getrpcbyname_r getrpcbynumber_r \
+	ruserok ruserok_af iruserok iruserok_af
 do
 	check_sym "$sym"
 done
@@ -725,6 +732,7 @@ EOF
 #include <gshadow.h>
 #include <link.h>
 #include <netdb.h>
+#include <obstack.h>
 #include <printf.h>
 #include <signal.h>
 #include <stdio.h>
@@ -732,12 +740,19 @@ EOF
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/timex.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <utmp.h>
 #include <utmpx.h>
 
 extern int check_posix_strerror_r(int errnum, char *buf, size_t len);
+extern int __obstack_printf_chk(struct obstack *restrict h, int flag, const char *restrict fmt, ...);
+extern struct cmsghdr *__cmsg_nxthdr(struct msghdr *mhdr, struct cmsghdr *cmsg);
+#define obstack_chunk_alloc malloc
+#define obstack_chunk_free free
 
 struct phdr_seen {
 	unsigned long phdr;
@@ -891,6 +906,36 @@ int main(int argc, char **argv) {
 	struct phdr_seen ps = {0, 0};
 	assert(dl_iterate_phdr(capture_main_phdr, &ps) == 1 && ps.phdr != 0 && ps.phnum > 0);
 	assert(getauxval(AT_PHDR) == ps.phdr && getauxval(AT_PHNUM) == ps.phnum);
+
+	struct obstack obs;
+	obstack_init(&obs);
+	assert(__obstack_printf_chk(&obs, 1, "chk:%d", 99) == 6);
+	obstack_1grow(&obs, '\0');
+	assert(strcmp((const char *)obstack_finish(&obs), "chk:99") == 0);
+	obstack_free(&obs, NULL);
+
+	char cbuf[CMSG_SPACE(sizeof(int)) * 2];
+	struct msghdr mh = { .msg_control = cbuf, .msg_controllen = sizeof(cbuf) };
+	struct cmsghdr *cm = CMSG_FIRSTHDR(&mh);
+	cm->cmsg_len = CMSG_LEN(sizeof(int));
+	assert(__cmsg_nxthdr(&mh, cm) != NULL);
+
+	assert(glob_pattern_p("foo/*.txt", 1) == 1);
+	assert(glob_pattern_p("foo/\\*.txt", 1) == 0);
+	assert(glob_pattern_p("literal", 0) == 0);
+
+	struct ntptimeval ntv = {0};
+	assert(ntp_gettimex(&ntv) >= 0);
+	struct utmp ut = {0};
+	login(&ut);
+	assert(logout("tty1") == 0);
+	logwtmp("tty1", "user", "host");
+
+	assert(innetgr("__nonexistent_netgroup__", NULL, NULL, NULL) == 0);
+	assert(ruserok_af("localhost", 0, "u", "u", AF_INET) == -1);
+	struct rpcent *rpc = getrpcbyname("portmapper");
+	(void)rpc;
+	endrpcent();
 
 	return 0;
 }
