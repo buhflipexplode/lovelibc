@@ -78,6 +78,7 @@ for sym in \
 	memcpy memmove memset strlen getcpu \
 	__open __close __read __lseek __res_search \
 	_dl_get_tls_static_info gnu_dev_major gnu_dev_minor gnu_dev_makedev \
+	process_mrelease \
 	strtol_l strtoul_l strtoll_l strtoull_l \
 	__libc_malloc __libc_calloc __libc_realloc __libc_free __libc_memalign \
 	posix_spawn_file_actions_addchdir posix_spawn_file_actions_addfchdir \
@@ -95,6 +96,20 @@ printf "%s\n" "$DYNSYMS" | grep -qx "_r_debug" || {
 	printf "verify-compat: missing _r_debug in %s\n" "$LIBC" >&2
 	exit 1
 }
+
+if command -v llvm-readelf >/dev/null 2>&1; then
+	READELF_TOOL="llvm-readelf"
+elif command -v readelf >/dev/null 2>&1; then
+	READELF_TOOL="readelf"
+else
+	READELF_TOOL=""
+fi
+if [ -n "$READELF_TOOL" ]; then
+	"$READELF_TOOL" -d "$LIBC" | grep -qE "\(SONAME\).*\[libc\.so\]" || {
+		printf "verify-compat: missing DT_SONAME libc.so in %s\n" "$LIBC" >&2
+		exit 1
+	}
+fi
 
 if [ "$ARCH" = "i386" ]; then
 	check_sym "__pthread_clockjoin_np_time64"
@@ -201,7 +216,9 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/single_threaded.h>
+#include <sys/syscall.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <ttyent.h>
 #include <unistd.h>
@@ -233,6 +250,22 @@ static int custom_printf_z_arginfo(const struct printf_info *info, size_t n, int
 	(void)info; (void)size;
 	if (n > 0) argtypes[0] = PA_INT;
 	return 1;
+}
+
+static int clone_tls_fn(void *arg) {
+	*(volatile int *)arg = 1;
+	return 0;
+}
+
+static void *thr_tcb_fn(void *arg) {
+	pthread_barrier_t *bar = (pthread_barrier_t *)arg;
+#ifdef __x86_64__
+	void *self_10 = NULL;
+	__asm__("mov %%fs:0x10,%0" : "=r"(self_10));
+	assert(self_10 == (void *)pthread_self());
+#endif
+	pthread_barrier_wait(bar);
+	return NULL;
 }
 
 static void *thr_fn(void *arg) {
@@ -437,6 +470,51 @@ int main(void) {
 	void *la = __libc_memalign(256, 64);
 	assert(la != NULL && (((uintptr_t)la) & 255) == 0);
 	__libc_free(la);
+
+	assert(sched_getscheduler(0) >= 0);
+	struct sched_param sp_chk = {0};
+	assert(sched_getparam(0, &sp_chk) == 0);
+	errno = 0;
+	assert(process_mrelease(-1, 0) == -1 && (errno == EBADF || errno == ENOSYS));
+
+	pthread_barrier_t tcb_bar;
+	assert(pthread_barrier_init(&tcb_bar, NULL, 2) == 0);
+	pthread_t tcb_thr;
+	assert(pthread_create(&tcb_thr, NULL, thr_tcb_fn, &tcb_bar) == 0);
+#ifdef __x86_64__
+	void *main_self_10 = NULL;
+	__asm__("mov %%fs:0x10,%0" : "=r"(main_self_10));
+	assert(main_self_10 == (void *)pthread_self());
+#endif
+	pthread_barrier_wait(&tcb_bar);
+	assert(pthread_join(tcb_thr, NULL) == 0);
+	pthread_barrier_destroy(&tcb_bar);
+
+	pthread_mutex_t rm = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+	assert(pthread_mutex_lock(&rm) == 0);
+#ifdef __LP64__
+	assert(((volatile int *)&rm)[2] == (int)syscall(SYS_gettid));
+#endif
+	assert(pthread_mutex_unlock(&rm) == 0);
+#ifdef __LP64__
+	assert(((volatile int *)&rm)[2] == 0);
+#endif
+	assert(pthread_mutex_destroy(&rm) == 0);
+
+	void *cstack = aligned_alloc(16, 16384);
+	void *ctls = aligned_alloc(64, 4096);
+	assert(cstack != NULL && ctls != NULL);
+	memset(ctls, 0, 4096);
+	volatile int cflag = 0;
+	int cpid = clone(clone_tls_fn, (char *)cstack + 16384,
+		CLONE_VM | CLONE_VFORK | CLONE_SETTLS | SIGCHLD,
+		(void *)&cflag, NULL, ctls, NULL);
+	assert(cpid > 0);
+	int wst = 0;
+	assert(waitpid(cpid, &wst, 0) == cpid && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+	assert(cflag == 1);
+	free(ctls);
+	free(cstack);
 	return 0;
 }
 EOF
@@ -582,6 +660,47 @@ int main(int argc, char **argv) {
 EOF
 	"$PREFIX/bin/musl-clang" -O2 "$TMPD/dl_local_next.c" -o "$TMPD/dl_local_next" -ldl
 	"$LIBC" "$TMPD/dl_local_next" "$TMPD/libctorarg.so" "$TMPD/libinterpose.so"
+
+	cat > "$TMPD/tls_mod.c" <<'EOF'
+__thread int tls_mod_val = 4242;
+int get_tls_mod_val(void) { return tls_mod_val; }
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/tls_mod.c" -o "$TMPD/libtlsmod.so"
+
+	cat > "$TMPD/mt_dl_tls.c" <<'EOF'
+#include <assert.h>
+#include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+static void *idle_worker(void *arg) {
+	pthread_barrier_t *bar = (pthread_barrier_t *)arg;
+	pthread_barrier_wait(bar);
+	pthread_barrier_wait(bar);
+	return NULL;
+}
+int main(int argc, char **argv) {
+	(void)argc;
+	assert(pthread_kill(pthread_self(), 0) == 0);
+	assert(raise(0) == 0);
+	pthread_barrier_t bar;
+	assert(pthread_barrier_init(&bar, NULL, 2) == 0);
+	pthread_t th;
+	assert(pthread_create(&th, NULL, idle_worker, &bar) == 0);
+	pthread_barrier_wait(&bar);
+	void *h = dlopen(argv[1], RTLD_NOW);
+	assert(h != NULL);
+	int (*fn)(void) = (int (*)(void))dlsym(h, "get_tls_mod_val");
+	assert(fn != NULL && fn() == 4242);
+	pthread_barrier_wait(&bar);
+	assert(pthread_join(th, NULL) == 0);
+	pthread_barrier_destroy(&bar);
+	dlclose(h);
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 "$TMPD/mt_dl_tls.c" -o "$TMPD/mt_dl_tls" -lpthread -ldl
+	"$LIBC" "$TMPD/mt_dl_tls" "$TMPD/libtlsmod.so"
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else

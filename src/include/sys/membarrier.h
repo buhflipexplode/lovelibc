@@ -5,5 +5,6 @@
 #include <features.h>
 
 hidden int __membarrier(int, int);
+hidden void __membarrier_signal_locked(void);
 
 #endif

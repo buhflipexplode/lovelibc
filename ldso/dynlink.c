@@ -3474,7 +3474,7 @@ static void install_new_tls(uintptr_t *newdtv_slab)
 
 	/* Broadcast barrier to ensure initialized TLS contents and DTV slots
 	 * are visible before publishing enlarged DTV pointers. */
-	__membarrier(MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0);
+	__membarrier_signal_locked();
 
 	if (newdtv_slab) {
 		for (i = 0, td = self; !i || td != self; i++, td = td->next) {

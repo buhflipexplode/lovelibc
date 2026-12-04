@@ -69,7 +69,7 @@ static void cancel_handler(int sig, siginfo_t *si, void *ctx)
 		return;
 	}
 
-	__syscall(SYS_tkill, self->tid, SIGCANCEL);
+	__syscall(SYS_tgkill, __syscall(SYS_getpid), self->tid, SIGCANCEL);
 }
 
 void __testcancel()

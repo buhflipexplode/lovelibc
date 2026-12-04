@@ -77,9 +77,10 @@ void __synccall(void (*func)(void *), void *ctx)
 	__libc_sigaction(SIGSYNCCALL, &sa, 0);
 
 
+	pid_t pid = __syscall(SYS_getpid);
 	for (td=self->next; td!=self; td=td->next) {
 		target_tid = td->tid;
-		while ((r = -__syscall(SYS_tkill, td->tid, SIGSYNCCALL)) == EAGAIN);
+		while ((r = -__syscall(SYS_tgkill, pid, td->tid, SIGSYNCCALL)) == EAGAIN);
 		if (r) {
 			/* If we failed to signal any thread, nop out the
 			 * callback to abort the synccall and just release
