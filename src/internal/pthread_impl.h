@@ -243,7 +243,11 @@ static inline void __clear_internal_sigs(unsigned long *bits)
 	}
 }
 
-#define DEFAULT_STACK_SIZE 131072
+#if LONG_MAX > 0x7fffffffL
+#define DEFAULT_STACK_SIZE (2<<20)
+#else
+#define DEFAULT_STACK_SIZE (512<<10)
+#endif
 #define DEFAULT_GUARD_SIZE 8192
 
 #define DEFAULT_STACK_MAX (8<<20)
