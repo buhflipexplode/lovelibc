@@ -75,7 +75,7 @@ for sym in \
 	rpmatch mtrace muntrace mcheck mcheck_pedantic mcheck_check_all mprobe \
 	re_syntax_options re_set_syntax re_compile_pattern re_compile_fastmap \
 	re_search re_search_2 re_match re_match_2 re_set_registers \
-	memcpy memmove memset strlen \
+	memcpy memmove memset strlen getcpu \
 	posix_spawn_file_actions_addchdir posix_spawn_file_actions_addfchdir \
 	mseal timespec_get timespec_getres umaxabs \
 	memset_explicit __memset_explicit_chk memalignment \
@@ -180,6 +180,7 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <resolv.h>
 #include <rpc/types.h>
 #include <rpc/xdr.h>
+#include <sched.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -394,6 +395,10 @@ int main(void) {
 	assert(fromfpx(2.5, FP_INT_TOWARDZERO, 8) == 2.0 && fetestexcept(FE_INEXACT));
 	feclearexcept(FE_ALL_EXCEPT);
 	assert(ufromfpx(4.0, FP_INT_TONEAREST, 8) == 4.0 && !fetestexcept(FE_INEXACT));
+
+	unsigned gc_cpu = ~0U, gc_node = ~0U;
+	assert(getcpu(&gc_cpu, &gc_node) == 0 && gc_cpu != ~0U && gc_node != ~0U);
+	assert(getcpu(NULL, NULL) == 0);
 	return 0;
 }
 EOF

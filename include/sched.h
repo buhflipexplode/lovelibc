@@ -91,6 +91,7 @@ int __sched_cpucount(size_t, const cpu_set_t *);
 cpu_set_t *__sched_cpualloc(size_t);
 void __sched_cpufree(cpu_set_t *);
 int sched_getcpu(void);
+int getcpu(unsigned *, unsigned *);
 int sched_getaffinity(pid_t, size_t, cpu_set_t *);
 int sched_setaffinity(pid_t, size_t, const cpu_set_t *);
 

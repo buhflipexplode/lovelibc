@@ -22,21 +22,26 @@ static void *volatile vdso_func = (void *)getcpu_init;
 
 #endif
 
-int sched_getcpu(void)
+int getcpu(unsigned *cpu, unsigned *node)
 {
 	int r;
-	unsigned cpu;
 
 #ifdef VDSO_GETCPU_SYM
 	getcpu_f f = (getcpu_f)vdso_func;
 	if (f) {
-		r = f(&cpu, 0, 0);
-		if (!r) return cpu;
+		r = f(cpu, node, 0);
+		if (!r) return 0;
 		if (r != -ENOSYS) return __syscall_ret(r);
 	}
 #endif
 
-	r = __syscall(SYS_getcpu, &cpu, 0, 0);
-	if (!r) return cpu;
+	r = __syscall(SYS_getcpu, cpu, node, 0);
 	return __syscall_ret(r);
+}
+
+int sched_getcpu(void)
+{
+	unsigned cpu;
+	int r = getcpu(&cpu, 0);
+	return r < 0 ? r : (int)cpu;
 }
