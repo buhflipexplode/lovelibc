@@ -75,13 +75,21 @@ for sym in \
 	rpmatch mtrace muntrace mcheck mcheck_pedantic mcheck_check_all mprobe \
 	re_syntax_options re_set_syntax re_compile_pattern re_compile_fastmap \
 	re_search re_search_2 re_match re_match_2 re_set_registers \
-	memcpy memmove memset strlen
+	memcpy memmove memset strlen \
+	posix_spawn_file_actions_addchdir posix_spawn_file_actions_addfchdir \
+	mseal timespec_get timespec_getres umaxabs \
+	memset_explicit __memset_explicit_chk memalignment \
+	fromfp fromfpf fromfpl fromfpf128 \
+	ufromfp ufromfpf ufromfpl ufromfpf128 \
+	fromfpx fromfpxf fromfpxl fromfpxf128 \
+	ufromfpx ufromfpxf ufromfpxl ufromfpxf128
 do
 	check_sym "$sym"
 done
 
 if [ "$ARCH" = "i386" ]; then
 	check_sym "__pthread_clockjoin_np_time64"
+	check_sym "__timespec_getres_time64"
 else
 	check_sym "pthread_clockjoin_np"
 fi
@@ -149,13 +157,16 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 	cat > "$TMPD/smoke.c" <<'EOF'
 #define _GNU_SOURCE
 #define _ISOC23_SOURCE
+#define _ISOC2Y_SOURCE
 #define __STDC_WANT_IEC_60559_TYPES_EXT__ 1
 #include <assert.h>
 #include <complex.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fenv.h>
 #include <iconv.h>
+#include <inttypes.h>
 #include <locale.h>
 #include <math.h>
 #include <mcheck.h>
@@ -170,6 +181,7 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <rpc/types.h>
 #include <rpc/xdr.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,6 +190,7 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/single_threaded.h>
+#include <time.h>
 #include <ttyent.h>
 #include <unistd.h>
 #include <wchar.h>
@@ -346,6 +359,41 @@ int main(void) {
 	assert(strlen(mvbuf) == sizeof mvbuf - 1);
 	memmove(mvbuf + 3, mvbuf, 96);
 	assert(mvbuf[3] == 'Q' && mvbuf[98] == 'Q');
+
+	posix_spawn_file_actions_t fa;
+	assert(posix_spawn_file_actions_init(&fa) == 0);
+	assert(posix_spawn_file_actions_addchdir(&fa, "/tmp") == 0);
+	assert(posix_spawn_file_actions_addfchdir(&fa, 0) == 0);
+	posix_spawn_file_actions_destroy(&fa);
+
+	errno = 0;
+	void *ms = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	assert(ms != MAP_FAILED);
+	int ms_rc = mseal(ms, 4096, 0);
+	assert(ms_rc == 0 || errno == ENOSYS || errno == EPERM);
+	if (ms_rc != 0) munmap(ms, 4096);
+
+	struct timespec ts_c23, res_c23;
+	assert(timespec_getres(NULL, TIME_MONOTONIC) == TIME_MONOTONIC);
+	assert(timespec_getres(&res_c23, TIME_ACTIVE) == TIME_ACTIVE);
+	assert(timespec_get(&ts_c23, TIME_THREAD_ACTIVE) == TIME_THREAD_ACTIVE);
+	assert(timespec_get(&ts_c23, TIME_MONOTONIC) == TIME_MONOTONIC);
+
+	assert(((struct { int a, b; }){1, 1}).b == 1);
+	assert(umaxabs(INTMAX_MIN) == (uintmax_t)INTMAX_MAX + 1ULL);
+
+	char secbuf[16];
+	assert(memset_explicit(secbuf, 0x55, sizeof secbuf) == secbuf);
+	assert(secbuf[0] == 0x55 && secbuf[15] == 0x55);
+	assert(memalignment(NULL) == 0);
+	assert(memalignment((void *)0x1008) == 8);
+
+	feclearexcept(FE_ALL_EXCEPT);
+	assert(fromfp(2.75, FP_INT_TOWARDZERO, 8) == 2.0);
+	assert(ufromfp(3.25, FP_INT_TONEAREST, 8) == 3.0);
+	assert(fromfpx(2.5, FP_INT_TOWARDZERO, 8) == 2.0 && fetestexcept(FE_INEXACT));
+	feclearexcept(FE_ALL_EXCEPT);
+	assert(ufromfpx(4.0, FP_INT_TONEAREST, 8) == 4.0 && !fetestexcept(FE_INEXACT));
 	return 0;
 }
 EOF
@@ -353,6 +401,67 @@ EOF
 	"$LIBC" "$TMPD/smoke_dyn"
 	"$PREFIX/bin/musl-clang" -O2 -D_FORTIFY_SOURCE=2 -DSTATIC_BUILD -static "$TMPD/smoke.c" -o "$TMPD/smoke_sta" -lpthread -lm
 	"$TMPD/smoke_sta"
+
+	C23_FLAG="-std=c2x"
+	if "$PREFIX/bin/musl-clang" -std=c23 -x c /dev/null -fsyntax-only >/dev/null 2>&1; then
+		C23_FLAG="-std=c23"
+	fi
+	cat > "$TMPD/smoke_c23.c" <<'EOF'
+#define _ISOC2Y_SOURCE
+#include <assert.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+static int cmp_int(const void *a, const void *b) {
+	return *(const int *)a - *(const int *)b;
+}
+
+int main(void) {
+	const char *cs = "hello world";
+	char msa[] = "hello world";
+	char *ms = msa;
+	const void *cv = cs;
+	void *mv = ms;
+	const wchar_t *cws = L"hello world";
+	wchar_t mwsa[] = L"hello world";
+	wchar_t *mws = mwsa;
+	const int ci = 2;
+	const int arr[] = {1, 2, 3};
+	int marr[] = {1, 2, 3};
+
+	_Static_assert(_Generic(memchr(cv, 'e', 5), const void *: 1, default: 0), "memchr const");
+	_Static_assert(_Generic(memchr(mv, 'e', 5), void *: 1, default: 0), "memchr mut");
+	_Static_assert(_Generic(strchr(cs, 'e'), const char *: 1, default: 0), "strchr const");
+	_Static_assert(_Generic(strchr(ms, 'e'), char *: 1, default: 0), "strchr mut");
+	_Static_assert(_Generic(strpbrk(cs, "eo"), const char *: 1, default: 0), "strpbrk const");
+	_Static_assert(_Generic(strpbrk(ms, "eo"), char *: 1, default: 0), "strpbrk mut");
+	_Static_assert(_Generic(strrchr(cs, 'o'), const char *: 1, default: 0), "strrchr const");
+	_Static_assert(_Generic(strrchr(ms, 'o'), char *: 1, default: 0), "strrchr mut");
+	_Static_assert(_Generic(strstr(cs, "wo"), const char *: 1, default: 0), "strstr const");
+	_Static_assert(_Generic(strstr(ms, "wo"), char *: 1, default: 0), "strstr mut");
+	_Static_assert(_Generic(bsearch(&ci, arr, 3, sizeof(int), cmp_int), const void *: 1, default: 0), "bsearch const");
+	_Static_assert(_Generic(bsearch(&ci, marr, 3, sizeof(int), cmp_int), void *: 1, default: 0), "bsearch mut");
+	_Static_assert(_Generic(wcschr(cws, L'e'), const wchar_t *: 1, default: 0), "wcschr const");
+	_Static_assert(_Generic(wcschr(mws, L'e'), wchar_t *: 1, default: 0), "wcschr mut");
+	_Static_assert(_Generic(wcspbrk(cws, L"eo"), const wchar_t *: 1, default: 0), "wcspbrk const");
+	_Static_assert(_Generic(wcspbrk(mws, L"eo"), wchar_t *: 1, default: 0), "wcspbrk mut");
+	_Static_assert(_Generic(wcsrchr(cws, L'o'), const wchar_t *: 1, default: 0), "wcsrchr const");
+	_Static_assert(_Generic(wcsrchr(mws, L'o'), wchar_t *: 1, default: 0), "wcsrchr mut");
+	_Static_assert(_Generic(wcsstr(cws, L"wo"), const wchar_t *: 1, default: 0), "wcsstr const");
+	_Static_assert(_Generic(wcsstr(mws, L"wo"), wchar_t *: 1, default: 0), "wcsstr mut");
+	_Static_assert(_Generic(wmemchr(cws, L'e', 5), const wchar_t *: 1, default: 0), "wmemchr const");
+	_Static_assert(_Generic(wmemchr(mws, L'e', 5), wchar_t *: 1, default: 0), "wmemchr mut");
+
+	assert((struct { int a, b; }){2, 3}.b == 3);
+	assert(strstr(ms, "world") == ms + 6);
+	assert(umaxabs(-7) == 7);
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" "$C23_FLAG" -O2 -D_FORTIFY_SOURCE=2 "$TMPD/smoke_c23.c" -o "$TMPD/smoke_c23"
+	"$LIBC" "$TMPD/smoke_c23"
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
 	printf "verify-compat: PASS (%s: symbols verified)\n" "$ARCH"
