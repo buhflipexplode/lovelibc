@@ -267,4 +267,42 @@ so they can be in null pointer constants
 #define tgamma(x)       __tg_real(tgamma, (x))
 #define trunc(x)        __tg_real(trunc, (x))
 
+#if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+ || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
+ || defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_BFP_EXT__)
+#undef fromfp
+#undef ufromfp
+#undef fromfpx
+#undef ufromfpx
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#if (defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_TYPES_EXT__) \
+	|| defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
+	|| __STDC_VERSION__ >= 202311L) \
+	&& (defined(__FLOAT128__) || defined(__SIZEOF_FLOAT128__) \
+		|| (defined(__FLT128_MANT_DIG__) && !defined(__DEFINED__Float128)))
+#define __tg_fromfp(fun, x, r, w) _Generic((x), \
+	float: fun ## f, \
+	long double: fun ## l, \
+	_Float128: fun ## f128, \
+	default: fun \
+)((x), (r), (w))
+#else
+#define __tg_fromfp(fun, x, r, w) _Generic((x), \
+	float: fun ## f, \
+	long double: fun ## l, \
+	default: fun \
+)((x), (r), (w))
+#endif
+#else
+#define __tg_fromfp(fun, x, r, w) (__RETCAST(x)( \
+	__FLT(x) ? fun ## f ((x), (r), (w)) : \
+	__LDBL(x) ? fun ## l ((x), (r), (w)) : \
+	fun((x), (r), (w)) ))
+#endif
+#define fromfp(x, r, w)  __tg_fromfp(fromfp, (x), (r), (w))
+#define ufromfp(x, r, w) __tg_fromfp(ufromfp, (x), (r), (w))
+#define fromfpx(x, r, w) __tg_fromfp(fromfpx, (x), (r), (w))
+#define ufromfpx(x, r, w) __tg_fromfp(ufromfpx, (x), (r), (w))
+#endif
+
 #endif

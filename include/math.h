@@ -327,6 +327,33 @@ long double roundl(long double);
 #if defined(_ISOC23_SOURCE) || defined(_ISOC2X_SOURCE) \
  || (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L) \
  || defined(_GNU_SOURCE) || defined(__STDC_WANT_IEC_60559_BFP_EXT__)
+enum
+{
+	FP_INT_UPWARD = 0,
+	FP_INT_DOWNWARD = 1,
+	FP_INT_TOWARDZERO = 2,
+	FP_INT_TONEARESTFROMZERO = 3,
+	FP_INT_TONEAREST = 4
+};
+#define FP_INT_UPWARD 0
+#define FP_INT_DOWNWARD 1
+#define FP_INT_TOWARDZERO 2
+#define FP_INT_TONEARESTFROMZERO 3
+#define FP_INT_TONEAREST 4
+
+double      fromfp(double, int, unsigned int);
+float       fromfpf(float, int, unsigned int);
+long double fromfpl(long double, int, unsigned int);
+double      ufromfp(double, int, unsigned int);
+float       ufromfpf(float, int, unsigned int);
+long double ufromfpl(long double, int, unsigned int);
+double      fromfpx(double, int, unsigned int);
+float       fromfpxf(float, int, unsigned int);
+long double fromfpxl(long double, int, unsigned int);
+double      ufromfpx(double, int, unsigned int);
+float       ufromfpxf(float, int, unsigned int);
+long double ufromfpxl(long double, int, unsigned int);
+
 double      roundeven(double);
 float       roundevenf(float);
 long double roundevenl(long double);
@@ -522,6 +549,8 @@ _Float128   fabsf128(_Float128);
 _Float128   floorf128(_Float128);
 _Float128   fmodf128(_Float128, _Float128);
 _Float128   frexpf128(_Float128, int *);
+_Float128   fromfpf128(_Float128, int, unsigned int);
+_Float128   fromfpxf128(_Float128, int, unsigned int);
 _Float128   ldexpf128(_Float128, int);
 long        lroundf128(_Float128);
 long long   llroundf128(_Float128);
@@ -529,6 +558,8 @@ _Float128   modff128(_Float128, _Float128 *);
 _Float128   roundf128(_Float128);
 _Float128   roundevenf128(_Float128);
 _Float128   truncf128(_Float128);
+_Float128   ufromfpf128(_Float128, int, unsigned int);
+_Float128   ufromfpxf128(_Float128, int, unsigned int);
 
 _Float128   erff128(_Float128);
 _Float128   erfcf128(_Float128);
@@ -540,6 +571,27 @@ _Float128   jnf128(int, _Float128);
 _Float128   y0f128(_Float128);
 _Float128   y1f128(_Float128);
 _Float128   ynf128(int, _Float128);
+
+typedef _Float128 _Float128_t;
+#endif
+#if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ == 0
+typedef long double long_double_t;
+typedef float _Float32_t;
+typedef double _Float64_t;
+#elif defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ == 1
+typedef long double long_double_t;
+typedef double _Float32_t;
+typedef double _Float64_t;
+#elif defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ == 128 \
+	&& (defined(__FLOAT128__) || defined(__FLT128_MANT_DIG__) \
+		|| (defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ == 113))
+typedef _Float128 long_double_t;
+typedef _Float128 _Float32_t;
+typedef _Float128 _Float64_t;
+#else
+typedef long double long_double_t;
+typedef long double _Float32_t;
+typedef long double _Float64_t;
 #endif
 #endif
 
