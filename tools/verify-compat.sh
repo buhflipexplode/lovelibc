@@ -76,6 +76,8 @@ for sym in \
 	re_syntax_options re_set_syntax re_compile_pattern re_compile_fastmap \
 	re_search re_search_2 re_match re_match_2 re_set_registers \
 	memcpy memmove memset strlen getcpu \
+	__open __close __read __lseek __res_search \
+	_dl_get_tls_static_info gnu_dev_major gnu_dev_minor gnu_dev_makedev \
 	posix_spawn_file_actions_addchdir posix_spawn_file_actions_addfchdir \
 	mseal timespec_get timespec_getres umaxabs \
 	memset_explicit __memset_explicit_chk memalignment \
@@ -86,6 +88,11 @@ for sym in \
 do
 	check_sym "$sym"
 done
+
+printf "%s\n" "$DYNSYMS" | grep -qx "_r_debug" || {
+	printf "verify-compat: missing _r_debug in %s\n" "$LIBC" >&2
+	exit 1
+}
 
 if [ "$ARCH" = "i386" ]; then
 	check_sym "__pthread_clockjoin_np_time64"
@@ -167,6 +174,7 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <fenv.h>
 #include <iconv.h>
 #include <inttypes.h>
+#include <link.h>
 #include <locale.h>
 #include <math.h>
 #include <mcheck.h>
@@ -191,6 +199,7 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/single_threaded.h>
+#include <sys/sysmacros.h>
 #include <time.h>
 #include <ttyent.h>
 #include <unistd.h>
@@ -201,6 +210,7 @@ extern int __pthread_key_create(pthread_key_t *, void (*)(void *));
 extern double gamma(double);
 extern void monstartup(unsigned long, unsigned long);
 extern void _mcleanup(void);
+extern void _dl_get_tls_static_info(size_t *, size_t *);
 
 static void *obs_alloc(size_t n) { return malloc(n); }
 static void obs_free(void *p) { free(p); }
@@ -226,6 +236,7 @@ static void *thr_fn(void *arg) {
 
 int main(void) {
 #ifndef STATIC_BUILD
+	assert(_r_debug.r_map != NULL);
 	void *hmvec = dlopen("libmvec.so.1", RTLD_LAZY);
 	assert(hmvec != NULL);
 	assert(dlclose(hmvec) == 0);
@@ -399,6 +410,12 @@ int main(void) {
 	unsigned gc_cpu = ~0U, gc_node = ~0U;
 	assert(getcpu(&gc_cpu, &gc_node) == 0 && gc_cpu != ~0U && gc_node != ~0U);
 	assert(getcpu(NULL, NULL) == 0);
+
+	dev_t dv = gnu_dev_makedev(259, 42);
+	assert(gnu_dev_major(dv) == 259 && gnu_dev_minor(dv) == 42);
+	size_t tls_sz = 0, tls_al = 0;
+	_dl_get_tls_static_info(&tls_sz, &tls_al);
+	assert(tls_sz > 0 && tls_al > 0);
 	return 0;
 }
 EOF

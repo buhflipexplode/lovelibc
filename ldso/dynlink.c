@@ -127,6 +127,7 @@ struct dso {
 	char in_syms;
 	char tmp_syms;
 	char unloading;
+	unsigned char dyn_adjusted;
 	unsigned long unload_gen;
 	size_t flags, flags1;
 	size_t direct_opencount;
@@ -253,7 +254,8 @@ static int noload;
 static int shutting_down;
 static jmp_buf *rtld_fail;
 static pthread_rwlock_t lock;
-static struct debug debug;
+struct r_debug _r_debug;
+#define debug _r_debug
 
 static int dynlink_rdlock(void)
 {
@@ -569,7 +571,7 @@ static struct dso **main_ctor_queue;
 static struct fdpic_loadmap *app_loadmap;
 static struct fdpic_dummy_loadmap app_dummy_loadmap;
 
-struct debug *_dl_debug_addr = &debug;
+struct debug *_dl_debug_addr = (struct debug *)&_r_debug;
 
 extern weak hidden char __ehdr_start[];
 
@@ -3036,6 +3038,53 @@ static void refresh_static_tls(struct dso *p)
 		init_tls_slot(static_tls_slot(__pthread_self(), p), &p->tls);
 }
 
+static void adjust_dyn_ptrs(struct dso *p)
+{
+	size_t i, dynv_vaddr;
+	int writable = 0;
+
+	if (DL_FDPIC || !p || p->dyn_adjusted || !p->base || !p->dynv || !p->phdr || p->phnum <= 0)
+		return;
+
+	dynv_vaddr = (size_t)((unsigned char *)p->dynv - p->base);
+	for (i = 0; i < (size_t)p->phnum; i++) {
+		Phdr *ph = (Phdr *)((char *)p->phdr + i * p->phentsize);
+		if (ph->p_type == PT_LOAD && (ph->p_flags & PF_W) &&
+		    dynv_vaddr >= ph->p_vaddr && ph->p_memsz >= sizeof(size_t) * 2 &&
+		    dynv_vaddr - ph->p_vaddr <= ph->p_memsz - sizeof(size_t) * 2) {
+			writable = 1;
+			break;
+		}
+	}
+	if (!writable) {
+		p->dyn_adjusted = 1;
+		return;
+	}
+
+	for (i = 0; p->dynv[i]; i += 2) {
+		switch (p->dynv[i]) {
+		case DT_HASH:
+		case DT_PLTGOT:
+		case DT_STRTAB:
+		case DT_SYMTAB:
+		case DT_JMPREL:
+		case DT_VERSYM:
+		case DT_GNU_HASH:
+#ifdef DT_RELR
+		case DT_RELR:
+#endif
+			p->dynv[i + 1] += (size_t)p->base;
+			break;
+		case DT_RELA:
+		case DT_REL:
+			if (p->dynv[i + 1] != 0)
+				p->dynv[i + 1] += (size_t)p->base;
+			break;
+		}
+	}
+	p->dyn_adjusted = 1;
+}
+
 static void reloc_one(struct dso *p)
 {
 	size_t dyn[DYN_CNT];
@@ -3075,6 +3124,7 @@ static void reloc_one(struct dso *p)
 			do_relocs(p, laddr(p, dyn[DT_RELA]), dyn[DT_RELASZ], 3, 2, 0);
 			refresh_static_tls(p);
 		}
+		adjust_dyn_ptrs(p);
 		if (p->relro_start != p->relro_end) {
 			long ret = __syscall(SYS_mprotect, laddr(p, p->relro_start),
 				p->relro_end-p->relro_start, PROT_READ);
@@ -4318,6 +4368,7 @@ void __dls3(size_t *sp, size_t *auxv)
 	 * copy relocations which depend on libraries' relocations. */
 	reloc_all(app.next);
 	reloc_all(&app);
+	adjust_dyn_ptrs(&ldso);
 
 	if (ldso_fail) _exit(127);
 	if (ldd_mode) _exit(0);
@@ -4335,11 +4386,11 @@ void __dls3(size_t *sp, size_t *auxv)
 	 * error. */
 	runtime = 1;
 
-	debug.ver = 1;
-	debug.bp = dl_debug_state;
-	debug.head = dso_ns[0].head;
-	debug.base = ldso.base;
-	debug.state = RT_CONSISTENT;
+	debug.r_version = 1;
+	debug.r_brk = (size_t)dl_debug_state;
+	debug.r_map = (void *)dso_ns[0].head;
+	debug.r_ldbase = (size_t)ldso.base;
+	debug.r_state = RT_CONSISTENT;
 	_dl_debug_state();
 
 	audit_activity(LM_ID_BASE, LA_ACT_CONSISTENT);
@@ -4420,7 +4471,7 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 		}
 	}
 
-	debug.state = RT_ADD;
+	debug.r_state = RT_ADD;
 	_dl_debug_state();
 
 	p = 0;
@@ -4644,7 +4695,7 @@ static void *dlopen_ns(Lmid_t nsid, const char *file, int mode, int caller_detec
 	orig_tail = ns->tail;
 end:
 	rtld_fail = saved_rtld_fail;
-	debug.state = RT_CONSISTENT;
+	debug.r_state = RT_CONSISTENT;
 	_dl_debug_state();
 	if (p) gencnt++;
 	if (!self_owns_wrlock) {
@@ -4908,7 +4959,7 @@ int dlclose(void *h)
 	}
 	closed_batch = 1;
 
-	debug.state = RT_DELETE;
+	debug.r_state = RT_DELETE;
 	_dl_debug_state();
 
 	struct dso **lp = &lazy_head;
@@ -4990,7 +5041,7 @@ int dlclose(void *h)
 	}
 	free(batch);
 	gencnt_subs++;
-	debug.state = RT_CONSISTENT;
+	debug.r_state = RT_CONSISTENT;
 	_dl_debug_state();
 
 out_ok:
