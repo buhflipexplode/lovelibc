@@ -17,3 +17,5 @@ int close(int fd)
 	if (r == -EINTR) r = 0;
 	return __syscall_ret(r);
 }
+
+weak_alias(close, __close);

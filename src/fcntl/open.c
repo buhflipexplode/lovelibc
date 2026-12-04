@@ -22,3 +22,5 @@ int open(const char *filename, int flags, ...)
 
 #undef open64
 weak_alias(open, open64);
+weak_alias(open, __open);
+weak_alias(open, __open64);

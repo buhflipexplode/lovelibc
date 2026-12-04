@@ -162,3 +162,9 @@ static void static_init_tls(size_t *aux)
 }
 
 weak_alias(static_init_tls, __init_tls);
+
+void _dl_get_tls_static_info(size_t *sizep, size_t *alignp)
+{
+	if (sizep) *sizep = libc.tls_size;
+	if (alignp) *alignp = libc.tls_align;
+}

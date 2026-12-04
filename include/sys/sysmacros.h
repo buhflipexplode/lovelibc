@@ -1,6 +1,21 @@
 #ifndef _SYS_SYSMACROS_H
 #define _SYS_SYSMACROS_H
 
+#define __NEED_dev_t
+#include <bits/alltypes.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+unsigned int gnu_dev_major(dev_t);
+unsigned int gnu_dev_minor(dev_t);
+dev_t gnu_dev_makedev(unsigned int, unsigned int);
+
+#ifdef __cplusplus
+}
+#endif
+
 #define major(x) \
 	((unsigned)( (((x)>>31>>1) & 0xfffff000) | (((x)>>8) & 0x00000fff) ))
 #define minor(x) \

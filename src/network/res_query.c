@@ -46,6 +46,7 @@ int res_query(const char *name, int class, int type, unsigned char *dest, int le
 }
 
 weak_alias(res_query, res_search);
+weak_alias(res_query, __res_search);
 
 int res_nquery(res_state statp, const char *dname, int class, int type,
 	unsigned char *answer, int anslen)
