@@ -63,7 +63,12 @@ char *strerror (int);
  || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
  || defined(_BSD_SOURCE)
 char *strtok_r (char *__restrict, const char *__restrict, char **__restrict);
+#ifdef _GNU_SOURCE
+char *strerror_r (int, char *, size_t);
+__REDIR(strerror_r, __gnu_strerror_r);
+#else
 int strerror_r (int, char *, size_t);
+#endif
 char *stpcpy(char *__restrict, const char *__restrict);
 char *stpncpy(char *__restrict, const char *__restrict, size_t);
 size_t strnlen (const char *, size_t);

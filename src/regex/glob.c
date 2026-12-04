@@ -34,8 +34,8 @@ static int append(struct match **tail, const char *name, size_t len, int mark)
 
 static int do_glob(char *buf, size_t pos, int type, char *pat, int flags, int (*errfunc)(const char *path, int err), struct match **tail, glob_t *g)
 {
-	/* If GLOB_MARK is unused, we don't care about type. */
-	if (!type && !(flags & GLOB_MARK)) type = DT_REG;
+	/* If neither GLOB_MARK nor GLOB_ONLYDIR is used, we don't care about type. */
+	if (!type && !(flags & (GLOB_MARK | GLOB_ONLYDIR))) type = DT_REG;
 
 	/* Special-case the remaining pattern being all slashes, in
 	 * which case we can use caller-passed type if it's a dir. */
@@ -100,7 +100,7 @@ static int do_glob(char *buf, size_t pos, int type, char *pat, int flags, int (*
 		 * or if that fails, use lstat for determining existence to
 		 * avoid false negatives in the case of broken symlinks. */
 		struct stat st;
-		if ((flags & GLOB_MARK) && (!type||type==DT_LNK) && !((flags & GLOB_ALTDIRFUNC) ? g->gl_stat(buf, &st) : stat(buf, &st))) {
+		if ((flags & (GLOB_MARK | GLOB_ONLYDIR)) && (!type||type==DT_LNK) && !((flags & GLOB_ALTDIRFUNC) ? g->gl_stat(buf, &st) : stat(buf, &st))) {
 			if (S_ISDIR(st.st_mode)) type = DT_DIR;
 			else type = DT_REG;
 		}
@@ -109,6 +109,8 @@ static int do_glob(char *buf, size_t pos, int type, char *pat, int flags, int (*
 				return GLOB_ABORTED;
 			return 0;
 		}
+		if ((flags & GLOB_ONLYDIR) && type != DT_DIR)
+			return 0;
 		if (append(tail, buf, pos, (flags & GLOB_MARK) && type==DT_DIR))
 			return GLOB_NOSPACE;
 		return 0;
@@ -133,8 +135,8 @@ static int do_glob(char *buf, size_t pos, int type, char *pat, int flags, int (*
 	int old_errno = errno;
 	struct dirent *de;
 	while (errno=0, de=((flags & GLOB_ALTDIRFUNC) ? g->gl_readdir(dir) : readdir(dir))) {
-		/* Quickly skip non-directories when there's pattern left. */
-		if (p2 && de->d_type && de->d_type!=DT_DIR && de->d_type!=DT_LNK)
+		/* Quickly skip non-directories when there's pattern left or GLOB_ONLYDIR is set. */
+		if ((p2 || (flags & GLOB_ONLYDIR)) && de->d_type && de->d_type!=DT_DIR && de->d_type!=DT_LNK)
 			continue;
 
 		size_t l = strlen(de->d_name);
@@ -226,6 +228,137 @@ static int expand_tilde(char **pat, char *buf, size_t *pos)
 	return 0;
 }
 
+static int find_brace(const char *pat, int noesc, const char **open_out, const char **close_out)
+{
+	for (const char *p = pat; *p; p++) {
+		if (!noesc && *p == '\\') {
+			if (!p[1]) break;
+			p++;
+			continue;
+		}
+		if (*p != '{') continue;
+		int depth = 1, has_comma = 0;
+		const char *q;
+		for (q = p + 1; *q && depth > 0; q++) {
+			if (!noesc && *q == '\\') {
+				if (!q[1]) break;
+				q++;
+				continue;
+			}
+			if (*q == '{') {
+				depth++;
+			} else if (*q == '}') {
+				if (--depth == 0) {
+					if (has_comma) {
+						*open_out = p;
+						*close_out = q;
+						return 1;
+					}
+					break;
+				}
+			} else if (*q == ',' && depth == 1) {
+				has_comma = 1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int has_magic(const char *pat, int flags)
+{
+	int noesc = flags & GLOB_NOESCAPE;
+	if (flags & GLOB_BRACE) {
+		const char *o, *c;
+		if (find_brace(pat, noesc, &o, &c))
+			return 1;
+	}
+	for (const char *p = pat; *p; p++) {
+		if (!noesc && *p == '\\') {
+			if (!p[1]) break;
+			p++;
+			continue;
+		}
+		if (*p == '*' || *p == '?')
+			return 1;
+		if (*p == '[') {
+			for (const char *q = p + 1; *q; q++) {
+				if (!noesc && *q == '\\') {
+					if (!q[1]) break;
+					q++;
+					continue;
+				}
+				if (*q == ']')
+					return 1;
+			}
+		}
+	}
+	return 0;
+}
+
+static int glob_one(const char *pat, char *buf, int flags, int (*errfunc)(const char *path, int err), struct match **tail, glob_t *g)
+{
+	if (!*pat) return 0;
+	char *p = strdup(pat);
+	if (!p) return GLOB_NOSPACE;
+	buf[0] = 0;
+	size_t pos = 0;
+	char *s = p;
+	int error = 0;
+	if ((flags & (GLOB_TILDE | GLOB_TILDE_CHECK)) && *p == '~')
+		error = expand_tilde(&s, buf, &pos);
+	if (!error)
+		error = do_glob(buf, pos, 0, s, flags, errfunc, tail, g);
+	free(p);
+	return error;
+}
+
+static int glob_brace(const char *pat, char *buf, int flags, int (*errfunc)(const char *path, int err), struct match **tail, glob_t *g, int depth)
+{
+	const char *open, *close;
+	int noesc = flags & GLOB_NOESCAPE;
+	if (depth >= 256 || !find_brace(pat, noesc, &open, &close))
+		return glob_one(pat, buf, flags, errfunc, tail, g);
+
+	size_t prefix_len = (size_t)(open - pat);
+	const char *suffix = close + 1;
+	size_t suffix_len = strlen(suffix);
+	const char *cur = open + 1;
+	int nested = 0;
+	int pending_err = 0;
+
+	for (const char *p = cur; p <= close; p++) {
+		if (p < close && !noesc && *p == '\\') {
+			if (p + 1 < close) p++;
+			continue;
+		}
+		if (p < close && *p == '{') {
+			nested++;
+			continue;
+		}
+		if (p < close && *p == '}') {
+			if (nested > 0) nested--;
+			continue;
+		}
+		if ((p < close && *p == ',' && nested == 0) || p == close) {
+			size_t alt_len = (size_t)(p - cur);
+			char *branch = malloc(prefix_len + alt_len + suffix_len + 1);
+			if (!branch) return GLOB_NOSPACE;
+			memcpy(branch, pat, prefix_len);
+			memcpy(branch + prefix_len, cur, alt_len);
+			memcpy(branch + prefix_len + alt_len, suffix, suffix_len + 1);
+
+			int r = glob_brace(branch, buf, flags, errfunc, tail, g, depth + 1);
+			free(branch);
+			if (r == GLOB_NOSPACE || r == GLOB_ABORTED)
+				return r;
+			if (r && !pending_err)
+				pending_err = r;
+			cur = p + 1;
+		}
+	}
+	return pending_err;
+}
+
 int glob(const char *restrict pat, int flags, int (*errfunc)(const char *path, int err), glob_t *restrict g)
 {
 	struct match head = { .next = NULL }, *tail = &head;
@@ -244,16 +377,10 @@ int glob(const char *restrict pat, int flags, int (*errfunc)(const char *path, i
 	}
 
 	if (*pat) {
-		char *p = strdup(pat);
-		if (!p) return GLOB_NOSPACE;
-		buf[0] = 0;
-		size_t pos = 0;
-		char *s = p;
-		if ((flags & (GLOB_TILDE | GLOB_TILDE_CHECK)) && *p == '~')
-			error = expand_tilde(&s, buf, &pos);
-		if (!error)
-			error = do_glob(buf, pos, 0, s, flags, errfunc, &tail, g);
-		free(p);
+		if (flags & GLOB_BRACE)
+			error = glob_brace(pat, buf, flags, errfunc, &tail, g, 0);
+		else
+			error = glob_one(pat, buf, flags, errfunc, &tail, g);
 	}
 
 	if (error == GLOB_NOSPACE) {
@@ -262,8 +389,11 @@ int glob(const char *restrict pat, int flags, int (*errfunc)(const char *path, i
 	}
 	
 	for (cnt=0, tail=head.next; tail; tail=tail->next, cnt++);
+	if (cnt && error == GLOB_NOMATCH)
+		error = 0;
 	if (!cnt) {
-		if (flags & GLOB_NOCHECK) {
+		if ((flags & GLOB_NOCHECK)
+		    || (!error && (flags & GLOB_NOMAGIC) && !has_magic(pat, flags))) {
 			tail = &head;
 			if (append(&tail, pat, strlen(pat), 0))
 				return GLOB_NOSPACE;

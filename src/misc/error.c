@@ -51,10 +51,7 @@ static void error_emit(int status, int errnum, const char *filename,
 
 	if (errnum) {
 		char errbuf[256];
-		if (strerror_r(errnum, errbuf, sizeof errbuf) == 0)
-			fprintf(f, ": %s", errbuf);
-		else
-			fprintf(f, ": %s", strerror(errnum));
+		fprintf(f, ": %s", strerror_r(errnum, errbuf, sizeof errbuf));
 	}
 
 	putc('\n', f);

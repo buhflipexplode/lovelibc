@@ -72,7 +72,6 @@ int scandirat(int, const char *__restrict, struct dirent ***__restrict, int (*)(
 #define dirent64 dirent
 #define off64_t off_t
 #define ino64_t ino_t
-#define getdents64 getdents
 struct dirent64 *readdir64(DIR *);
 int readdir64_r(DIR *__restrict, struct dirent64 *__restrict, struct dirent64 **__restrict);
 int scandir64(const char *__restrict, struct dirent64 ***__restrict, int (*)(const struct dirent64 *), int (*)(const struct dirent64 **, const struct dirent64 **));
@@ -84,6 +83,10 @@ ssize_t getdirentries64(int, char *__restrict, size_t, off64_t *__restrict);
 int scandirat64(int, const char *__restrict, struct dirent64 ***__restrict, int (*)(const struct dirent64 *), int (*)(const struct dirent64 **, const struct dirent64 **));
 int versionsort64(const struct dirent64 **, const struct dirent64 **);
 #endif
+#endif
+
+#if defined(_GNU_SOURCE) || defined(_LARGEFILE64_SOURCE)
+ssize_t getdents64(int, void *, size_t);
 #endif
 
 #ifdef __cplusplus

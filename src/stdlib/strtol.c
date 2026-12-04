@@ -1,6 +1,7 @@
 #include "stdio_impl.h"
 #include "intscan.h"
 #include "shgetc.h"
+#include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <ctype.h>
@@ -8,14 +9,16 @@
 
 static unsigned long long strtox(const char *s, char **p, int base, unsigned long long lim, int c23)
 {
+	int saved_errno = errno;
 	FILE f;
 	sh_fromstring(&f, s);
 	shlim(&f, 0);
 	unsigned long long y = c23 ? __intscan_c23(&f, base, 1, lim) : __intscan(&f, base, 1, lim);
-	if (p) {
-		size_t cnt = shcnt(&f);
+	size_t cnt = shcnt(&f);
+	if ((base == 0 || (base >= 2 && base <= 36)) && cnt == 0 && errno == EINVAL)
+		errno = saved_errno;
+	if (p)
 		*p = (char *)s + cnt;
-	}
 	return y;
 }
 

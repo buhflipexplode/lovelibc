@@ -163,13 +163,13 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 				else { mod = MOD_L; info.is_long = 1; }
 			} else if (*p == 'L') {
 				p++; mod = MOD_LD; info.is_long_double = 1;
-			} else if (*p == 'q' && p[1] && strchr("diouxXbB", p[1])) {
+			} else if (*p == 'q' && p[1] && strchr("diouxXbBn", p[1])) {
 				p++; mod = MOD_Q; info.is_long_double = 1;
 			} else if (*p == 'j') {
 				p++; mod = MOD_J;
 				if (sizeof(intmax_t) > sizeof(long)) info.is_long_double = 1;
 				else info.is_long = 1;
-			} else if (*p == 'z' || (*p == 'Z' && p[1] && strchr("diouxXbB", p[1]))) {
+			} else if (*p == 'z' || (*p == 'Z' && p[1] && strchr("diouxXbBn", p[1]))) {
 				p++; mod = MOD_Z;
 				if (sizeof(size_t) > sizeof(long)) info.is_long_double = 1;
 				else info.is_long = 1;

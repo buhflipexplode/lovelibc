@@ -47,6 +47,9 @@ void globfree(glob_t *);
 
 #if defined(_BSD_SOURCE) || defined(_GNU_SOURCE) || defined(_LARGEFILE64_SOURCE)
 #define GLOB_ALTDIRFUNC 0x200
+#define GLOB_BRACE      0x0400
+#define GLOB_NOMAGIC    0x0800
+#define GLOB_ONLYDIR    0x2000
 #endif
 
 #define GLOB_TILDE       0x1000

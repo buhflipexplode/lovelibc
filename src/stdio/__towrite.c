@@ -1,3 +1,4 @@
+#include <errno.h>
 #include "stdio_impl.h"
 
 int __towrite(FILE *f)
@@ -5,6 +6,7 @@ int __towrite(FILE *f)
 	f->mode |= f->mode-1;
 	if (f->flags & F_NOWR) {
 		f->flags |= F_ERR;
+		errno = EBADF;
 		return EOF;
 	}
 	/* Clear read buffer (easier than summoning nasal demons) */

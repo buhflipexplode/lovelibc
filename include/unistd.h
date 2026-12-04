@@ -200,6 +200,7 @@ pid_t gettid(void);
 #define CLOSE_RANGE_UNSHARE (1U << 1)
 #define CLOSE_RANGE_CLOEXEC (1U << 2)
 int close_range(unsigned int, unsigned int, int);
+int execveat(int, const char *, char *const [], char *const [], int);
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)
