@@ -201,6 +201,14 @@ pid_t gettid(void);
 #define CLOSE_RANGE_CLOEXEC (1U << 2)
 int close_range(unsigned int, unsigned int, int);
 int execveat(int, const char *, char *const [], char *const [], int);
+#ifndef TEMP_FAILURE_RETRY
+#define TEMP_FAILURE_RETRY(expression) \
+	(__extension__ \
+		({ long int __result; \
+		   do __result = (long int)(expression); \
+		   while (__result == -1L && errno == EINTR); \
+		   __result; }))
+#endif
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)

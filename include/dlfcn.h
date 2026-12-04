@@ -79,22 +79,20 @@ typedef struct {
 void *dlvsym(void *__restrict, const char *__restrict, const char *__restrict);
 int dladdr1(const void *, Dl_info *, void **, int);
 
-#include <elf.h>
-
 struct link_map;
 
 #if defined(__i386__)
 #define DLFO_STRUCT_HAS_EH_DBASE 1
 #define DLFO_STRUCT_HAS_EH_COUNT 0
-#define DLFO_EH_SEGMENT_TYPE PT_GNU_EH_FRAME
+#define DLFO_EH_SEGMENT_TYPE 0x6474e550
 #elif defined(__arm__) && !defined(__aarch64__)
 #define DLFO_STRUCT_HAS_EH_DBASE 0
 #define DLFO_STRUCT_HAS_EH_COUNT 1
-#define DLFO_EH_SEGMENT_TYPE PT_ARM_EXIDX
+#define DLFO_EH_SEGMENT_TYPE 0x70000001
 #else
 #define DLFO_STRUCT_HAS_EH_DBASE 0
 #define DLFO_STRUCT_HAS_EH_COUNT 0
-#define DLFO_EH_SEGMENT_TYPE PT_GNU_EH_FRAME
+#define DLFO_EH_SEGMENT_TYPE 0x6474e550
 #endif
 
 #define DLFO_FLAG_SFRAME ((__extension__ 1ULL) << 0)

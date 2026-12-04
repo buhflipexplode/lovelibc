@@ -29,10 +29,17 @@ extern "C" {
 
 #include <bits/stat.h>
 
+#if defined(_GNU_SOURCE) && defined(__has_include)
+#if __has_include(<linux/stat.h>)
+#include <linux/stat.h>
+#endif
+#endif
+
 #define st_atime st_atim.tv_sec
 #define st_mtime st_mtim.tv_sec
 #define st_ctime st_ctim.tv_sec
 
+#ifndef S_IFMT
 #define S_IFMT  0170000
 
 #define S_IFDIR 0040000
@@ -42,12 +49,14 @@ extern "C" {
 #define S_IFIFO 0010000
 #define S_IFLNK 0120000
 #define S_IFSOCK 0140000
+#endif
 
 #define S_TYPEISMQ(buf)  0
 #define S_TYPEISSEM(buf) 0
 #define S_TYPEISSHM(buf) 0
 #define S_TYPEISTMO(buf) 0
 
+#ifndef S_ISDIR
 #define S_ISDIR(mode)  (((mode) & S_IFMT) == S_IFDIR)
 #define S_ISCHR(mode)  (((mode) & S_IFMT) == S_IFCHR)
 #define S_ISBLK(mode)  (((mode) & S_IFMT) == S_IFBLK)
@@ -55,6 +64,7 @@ extern "C" {
 #define S_ISFIFO(mode) (((mode) & S_IFMT) == S_IFIFO)
 #define S_ISLNK(mode)  (((mode) & S_IFMT) == S_IFLNK)
 #define S_ISSOCK(mode) (((mode) & S_IFMT) == S_IFSOCK)
+#endif
 
 #ifndef S_IRUSR
 #define S_ISUID 04000
@@ -106,6 +116,7 @@ int lchmod(const char *, mode_t);
 #endif
 
 #if defined(_GNU_SOURCE)
+#if !defined(_LINUX_STAT_H) && !defined(_UAPI_LINUX_STAT_H)
 #define STATX_TYPE 1U
 #define STATX_MODE 2U
 #define STATX_NLINK 4U
@@ -177,6 +188,41 @@ struct statx {
 	uint64_t __pad2[8];
 
 };
+#else
+#ifndef STATX_MNT_ID
+#define STATX_MNT_ID 0x1000U
+#endif
+#ifndef STATX_DIOALIGN
+#define STATX_DIOALIGN 0x2000U
+#endif
+#ifndef STATX_MNT_ID_UNIQUE
+#define STATX_MNT_ID_UNIQUE 0x4000U
+#endif
+#ifndef STATX_SUBVOL
+#define STATX_SUBVOL 0x8000U
+#endif
+#ifndef STATX_WRITE_ATOMIC
+#define STATX_WRITE_ATOMIC 0x10000U
+#endif
+#ifndef STATX_DIO_READ_ALIGN
+#define STATX_DIO_READ_ALIGN 0x20000U
+#endif
+#ifndef STATX_ATTR_AUTOMOUNT
+#define STATX_ATTR_AUTOMOUNT 0x1000
+#endif
+#ifndef STATX_ATTR_MOUNT_ROOT
+#define STATX_ATTR_MOUNT_ROOT 0x2000
+#endif
+#ifndef STATX_ATTR_VERITY
+#define STATX_ATTR_VERITY 0x100000
+#endif
+#ifndef STATX_ATTR_DAX
+#define STATX_ATTR_DAX 0x200000
+#endif
+#ifndef STATX_ATTR_WRITE_ATOMIC
+#define STATX_ATTR_WRITE_ATOMIC 0x400000
+#endif
+#endif
 
 int statx(int, const char *__restrict, int, unsigned, struct statx *__restrict);
 #endif

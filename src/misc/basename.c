@@ -1,5 +1,6 @@
 #include <string.h>
 #include <libgen.h>
+#undef basename
 
 char *basename(char *s)
 {
@@ -12,3 +13,9 @@ char *basename(char *s)
 }
 
 weak_alias(basename, __xpg_basename);
+
+char *__gnu_basename(const char *s)
+{
+	const char *p = strrchr(s, '/');
+	return (char *)(p ? p + 1 : s);
+}

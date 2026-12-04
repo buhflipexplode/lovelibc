@@ -70,6 +70,30 @@ int   toascii(int);
 
 #endif
 
+#if defined(_GNU_SOURCE) || defined(__cplusplus)
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__) \
+ && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define _ISbit(bit) (1 << (bit))
+#else
+#define _ISbit(bit) ((bit) < 8 ? ((1 << (bit)) << 8) : ((1 << (bit)) >> 8))
+#endif
+
+#define _ISupper  _ISbit(0)
+#define _ISlower  _ISbit(1)
+#define _ISalpha  _ISbit(2)
+#define _ISdigit  _ISbit(3)
+#define _ISxdigit _ISbit(4)
+#define _ISspace  _ISbit(5)
+#define _ISprint  _ISbit(6)
+#define _ISgraph  _ISbit(7)
+#define _ISblank  _ISbit(8)
+#define _IScntrl  _ISbit(9)
+#define _ISpunct  _ISbit(10)
+#define _ISalnum  _ISbit(11)
+
+const unsigned short **__ctype_b_loc(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

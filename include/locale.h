@@ -57,11 +57,14 @@ struct lconv *localeconv(void);
 
 
 #if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
- || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) || defined(_BSD_SOURCE) \
+ || defined(__cplusplus)
 
 #define __NEED_locale_t
 
 #include <bits/alltypes.h>
+
+typedef locale_t __locale_t;
 
 #define LC_GLOBAL_LOCALE ((locale_t)-1)
 

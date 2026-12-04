@@ -120,6 +120,9 @@ const char *strerrordesc_np(int);
 const char *strerrorname_np(int);
 const char *sigabbrev_np(int);
 const char *sigdescr_np(int);
+#ifndef basename
+char *basename(const char *) __asm__("__gnu_basename");
+#endif
 #endif
 
 #ifdef __FORTIFY_LEVEL

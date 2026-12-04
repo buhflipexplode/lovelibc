@@ -7,8 +7,10 @@ extern "C" {
 
 #define __NEED_FILE
 #include <bits/alltypes.h>
+#include <paths.h>
 
-#define MOUNTED "/etc/mtab"
+#define MNTTAB	_PATH_MNTTAB
+#define MOUNTED	_PATH_MOUNTED
 
 #define MNTTYPE_IGNORE	"ignore"
 #define MNTTYPE_NFS	"nfs"
