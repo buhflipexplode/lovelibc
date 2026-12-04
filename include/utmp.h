@@ -36,6 +36,9 @@ void updwtmp(const char *, const struct utmp *);
 int utmpname(const char *);
 
 int login_tty(int);
+void login(const struct utmp *);
+int logout(const char *);
+void logwtmp(const char *, const char *, const char *);
 
 #define _PATH_UTMP "/dev/null/utmp"
 #define _PATH_WTMP "/dev/null/wtmp"

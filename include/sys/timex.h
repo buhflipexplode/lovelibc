@@ -14,6 +14,8 @@ extern "C" {
 struct ntptimeval {
 	struct timeval time;
 	long maxerror, esterror;
+	long tai;
+	long __pad[4];
 };
 
 struct timex {
@@ -90,6 +92,9 @@ struct timex {
 
 int adjtimex(struct timex *);
 int clock_adjtime(clockid_t, struct timex *);
+int ntp_gettime(struct ntptimeval *);
+int ntp_gettimex(struct ntptimeval *);
+int ntp_adjtime(struct timex *);
 
 #if _REDIR_TIME64
 __REDIR(adjtimex, __adjtimex_time64);

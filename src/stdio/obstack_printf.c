@@ -47,3 +47,20 @@ int obstack_printf(struct obstack *restrict h, const char *restrict fmt, ...)
 	va_end(ap);
 	return n;
 }
+
+int __obstack_vprintf_chk(struct obstack *restrict h, int flag, const char *restrict fmt, va_list ap)
+{
+	(void)flag;
+	return obstack_vprintf(h, fmt, ap);
+}
+
+int __obstack_printf_chk(struct obstack *restrict h, int flag, const char *restrict fmt, ...)
+{
+	va_list ap;
+	int n;
+	(void)flag;
+	va_start(ap, fmt);
+	n = obstack_vprintf(h, fmt, ap);
+	va_end(ap);
+	return n;
+}

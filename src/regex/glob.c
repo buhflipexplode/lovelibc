@@ -1,4 +1,4 @@
-#define _BSD_SOURCE
+#define _GNU_SOURCE
 #include <glob.h>
 #include <fnmatch.h>
 #include <sys/stat.h>
@@ -438,6 +438,13 @@ void globfree(glob_t *g)
 	free(g->gl_pathv);
 	g->gl_pathc = 0;
 	g->gl_pathv = NULL;
+}
+
+int glob_pattern_p(const char *pattern, int quote)
+{
+	if (!pattern)
+		return 0;
+	return has_magic(pattern, quote ? 0 : GLOB_NOESCAPE);
 }
 
 weak_alias(glob, glob64);

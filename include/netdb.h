@@ -129,6 +129,7 @@ int *__h_errno_location(void);
 #endif
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#include <rpc/netdb.h>
 #define NETDB_INTERNAL -1
 #define NETDB_SUCCESS 0
 void herror(const char *);
@@ -147,6 +148,15 @@ int getprotoent_r(struct protoent *__restrict, char *__restrict, size_t, struct 
 int getprotobyname_r(const char *__restrict, struct protoent *__restrict, char *__restrict, size_t, struct protoent **__restrict);
 int getprotobynumber_r(int, struct protoent *__restrict, char *__restrict, size_t, struct protoent **__restrict);
 int getservent_r(struct servent *__restrict, char *__restrict, size_t, struct servent **__restrict);
+int setnetgrent(const char *);
+void endnetgrent(void);
+int getnetgrent(char **, char **, char **);
+int getnetgrent_r(char **, char **, char **, char *, size_t);
+int innetgr(const char *, const char *, const char *, const char *);
+int ruserok(const char *, int, const char *, const char *);
+int ruserok_af(const char *, int, const char *, const char *, sa_family_t);
+int iruserok(uint32_t, int, const char *, const char *);
+int iruserok_af(const void *, int, const char *, const char *, sa_family_t);
 #define EAI_NODATA     -5
 #define EAI_ADDRFAMILY -9
 #define EAI_INPROGRESS -100

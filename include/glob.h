@@ -35,6 +35,9 @@ typedef struct {
 
 int  glob(const char *__restrict, int, int (*)(const char *, int), glob_t *__restrict);
 void globfree(glob_t *);
+#ifdef _GNU_SOURCE
+int  glob_pattern_p(const char *, int);
+#endif
 
 #define GLOB_ERR      0x01
 #define GLOB_MARK     0x02
