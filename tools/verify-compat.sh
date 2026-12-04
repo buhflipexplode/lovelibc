@@ -178,6 +178,34 @@ if [ "$ARCH" != "unknown" ] && [ -x "$SCRIPT_DIR/install-compat-links.sh" ]; the
 			;;
 	esac
 	rm -rf "$LINKS_TMP"
+
+	COEX_TMP="$(mktemp -d)"
+	mkdir -p "$COEX_TMP/usr/lib/lovelibc/lib"
+	ln -s "$ABS_LIBC" "$COEX_TMP/usr/lib/lovelibc/lib/libc.so"
+	DESTDIR="$COEX_TMP" ARCH="$ARCH" LIBDIR="/usr/lib/lovelibc/lib" SYSLIBDIR="/lib" sh "$SCRIPT_DIR/install-compat-links.sh" --coexist
+	for sl in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libmvec.so.1 libanl.so.1; do
+		if [ ! -L "$COEX_TMP/usr/lib/lovelibc/lib/$sl" ] || [ ! -e "$COEX_TMP/usr/lib/lovelibc/lib/$sl" ]; then
+			rm -rf "$COEX_TMP"
+			printf "verify-compat: broken coexist link %s (%s)\n" "$sl" "$ARCH" >&2
+			exit 1
+		fi
+	done
+	test -L "$COEX_TMP/lib/ld-lovelibc-${ARCH}.so.1" && test -e "$COEX_TMP/lib/ld-lovelibc-${ARCH}.so.1"
+	test -f "$COEX_TMP/etc/ld-lovelibc-${ARCH}.path"
+	test ! -e "$COEX_TMP/lib/ld-musl-${ARCH}.so.1"
+	test ! -e "$COEX_TMP/lib64/ld-linux-x86-64.so.2"
+	test ! -e "$COEX_TMP/lib/ld-linux-aarch64.so.1"
+	test ! -e "$COEX_TMP/lib/ld-linux.so.2"
+	rm -rf "$COEX_TMP"
+
+	MERGED_TMP="$(mktemp -d)"
+	mkdir -p "$MERGED_TMP/usr/lib/lovelibc/lib"
+	ln -s usr/lib "$MERGED_TMP/lib"
+	ln -s "$ABS_LIBC" "$MERGED_TMP/usr/lib/lovelibc/lib/libc.so"
+	DESTDIR="$MERGED_TMP" ARCH="$ARCH" LIBDIR="/usr/lib/lovelibc/lib" SYSLIBDIR="/lib" sh "$SCRIPT_DIR/install-compat-links.sh" --coexist
+	test -L "$MERGED_TMP/lib/ld-lovelibc-${ARCH}.so.1" && test -e "$MERGED_TMP/lib/ld-lovelibc-${ARCH}.so.1"
+	test "$(readlink "$MERGED_TMP/lib/ld-lovelibc-${ARCH}.so.1")" = "lovelibc/lib/libc.so"
+	rm -rf "$MERGED_TMP"
 fi
 
 HOST_ARCH="$(uname -m)"
@@ -1039,6 +1067,35 @@ int main(void) {
 EOF
 		"$PREFIX/bin/musl-clang" -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order1.c" -o "$TMPD/uapi_order1.o"
 		"$PREFIX/bin/musl-clang" -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order2.c" -o "$TMPD/uapi_order2.o"
+	fi
+
+	if [ -x "$PREFIX/bin/lovelibc-clang" ] && [ -x "$PREFIX/bin/lovelibc-run" ]; then
+		cat > "$TMPD/coexist_app.c" <<'EOF'
+#include <assert.h>
+#include <dlfcn.h>
+#include <stdio.h>
+int main(void) {
+	void *h1 = dlopen("ld-lovelibc-x86_64.so.1", RTLD_NOW);
+	void *h2 = dlopen("liblovelibc.so", RTLD_NOW);
+	void *hc = dlopen("libc.so.6", RTLD_NOW);
+	assert(h1 != NULL && h2 != NULL && hc != NULL);
+	assert(dlsym(h1, "strlen") == dlsym(hc, "strlen"));
+	assert(dlsym(h2, "strlen") == dlsym(hc, "strlen"));
+	dlclose(h1);
+	dlclose(h2);
+	dlclose(hc);
+	puts("COEXIST_WRAPPER_OK");
+	return 0;
+}
+EOF
+		"$PREFIX/bin/lovelibc-clang" -O2 -Wall -Werror "$TMPD/coexist_app.c" -o "$TMPD/coexist_app" -ldl
+		if [ -n "$READELF_TOOL" ]; then
+			"$READELF_TOOL" -l "$TMPD/coexist_app" | grep -q "ld-lovelibc-x86_64\.so\.1" || {
+				printf "verify-compat: lovelibc-clang binary missing ld-lovelibc PT_INTERP\n" >&2
+				exit 1
+			}
+		fi
+		"$PREFIX/bin/lovelibc-run" "$TMPD/coexist_app" | grep -qx "COEXIST_WRAPPER_OK"
 	fi
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
