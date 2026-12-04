@@ -4,11 +4,19 @@ libc_lib="@LIBDIR@"
 ldso="@LDSO@"
 cleared=
 shared=
+static_link=
+reloc=
+skip_next=
 userlinkdir=
 userlink=
 
 for x ; do
     test "$cleared" || set -- ; cleared=1
+
+    if test -n "$skip_next"; then
+        skip_next=
+        continue
+    fi
 
     case "$x" in
         -L-user-start)
@@ -33,6 +41,9 @@ for x ; do
             file=lib${x#-l}.a
             set -- "$@" $($cc -print-file-name=$file)
             ;;
+        -lc)
+            set -- "$@" -lc
+            ;;
         -l*)
             test "$userlink" && set -- "$@" "$x"
             ;;
@@ -40,7 +51,18 @@ for x ; do
             shared=1
             set -- "$@" -shared
             ;;
-        -sysroot=*|--sysroot=*)
+        -static|--no-dynamic-linker)
+            static_link=1
+            set -- "$@" "$x"
+            ;;
+        -r|--relocatable)
+            reloc=1
+            set -- "$@" "$x"
+            ;;
+        -dynamic-linker)
+            skip_next=1
+            ;;
+        -dynamic-linker=*|-sysroot=*|--sysroot=*)
             ;;
         *)
             set -- "$@" "$x"
@@ -56,8 +78,8 @@ else
     ld_extra="--allow-shlib-undefined"
 fi
 
-if [ -n "$shared" ]; then
-    exec "$ld" -nostdlib $ld_extra "$@" -lc
+if [ -n "$shared" ] || [ -n "$static_link" ] || [ -n "$reloc" ]; then
+    exec "$ld" -nostdlib $ld_extra "$@"
 else
-    exec "$ld" -nostdlib $ld_extra "$@" -lc -dynamic-linker "$ldso"
+    exec "$ld" -nostdlib $ld_extra "$@" -dynamic-linker "$ldso"
 fi

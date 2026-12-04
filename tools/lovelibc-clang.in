@@ -53,10 +53,10 @@ exec $cc \
     -nostdinc \
     --sysroot "$libc" \
     -L-user-start \
+    -L"$libc_lib" \
     $sflags \
     "$@" \
     -isystem "$libc_inc" \
     $eflags \
-    -L"$libc_lib" \
     $sys_libdirs \
     -L-user-end

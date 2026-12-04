@@ -66,3 +66,7 @@ ssize_t recvmsg(int fd, struct msghdr *msg, int flags)
 #endif
 	return r;
 }
+
+#if _REDIR_TIME64
+weak_alias(recvmsg, __recvmsg64);
+#endif

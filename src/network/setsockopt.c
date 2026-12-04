@@ -44,3 +44,7 @@ int setsockopt(int fd, int level, int optname, const void *optval, socklen_t opt
 	}
 	return __syscall_ret(r);
 }
+
+#if _REDIR_TIME64
+weak_alias(setsockopt, __setsockopt64);
+#endif

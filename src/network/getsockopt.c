@@ -39,3 +39,7 @@ int getsockopt(int fd, int level, int optname, void *restrict optval, socklen_t 
 	}
 	return __syscall_ret(r);
 }
+
+#if _REDIR_TIME64
+weak_alias(getsockopt, __getsockopt64);
+#endif

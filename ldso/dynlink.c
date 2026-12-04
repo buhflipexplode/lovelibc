@@ -2582,7 +2582,8 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	} else {
 		/* Search for the name to see if it's already loaded */
 		for (p = (nsid == 0 && ns->head) ? ns->head->next : ns->head; p; p = p->next) {
-			if (!p->unloading && p->shortname && !strcmp(p->shortname, name)) {
+			if (!p->unloading && ((p->shortname && !strcmp(p->shortname, name))
+			    || (p->soname && !strcmp(p->soname, name)))) {
 				return p;
 			}
 		}

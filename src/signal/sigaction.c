@@ -55,6 +55,9 @@ int __libc_sigaction(int sig, const struct sigaction *restrict sa, struct sigact
 	if (old && !r) {
 		old->sa_handler = ksa_old.handler;
 		old->sa_flags = ksa_old.flags;
+#ifdef SA_RESTORER
+		old->sa_restorer = (void (*)(void))ksa_old.restorer;
+#endif
 		memcpy(&old->sa_mask, &ksa_old.mask, _NSIG/8);
 	}
 	return __syscall_ret(r);

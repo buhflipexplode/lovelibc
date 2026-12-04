@@ -98,7 +98,8 @@ for sym in \
 	setrpcent endrpcent getrpcent getrpcbyname getrpcbynumber \
 	getrpcent_r getrpcbyname_r getrpcbynumber_r \
 	ruserok ruserok_af iruserok iruserok_af \
-	__gnu_basename __xpg_basename
+	__gnu_basename __xpg_basename \
+	isinff isnanf
 do
 	check_sym "$sym"
 done
@@ -125,6 +126,15 @@ fi
 if [ "$ARCH" = "i386" ]; then
 	check_sym "__pthread_clockjoin_np_time64"
 	check_sym "__timespec_getres_time64"
+	for t64sym in \
+		__gettimeofday64 __select64 __futimens64 __nanosleep64 \
+		__clock_getres64 __pthread_cond_timedwait64 __fcntl_time64 \
+		__ioctl_time64 __getsockopt64 __setsockopt64 __recvmsg64 \
+		__sendmsg64 __prctl_time64 __stat64_time64 __fstat64_time64 \
+		__lstat64_time64 __fstatat64_time64 __getrusage64 __shmctl64
+	do
+		check_sym "$t64sym"
+	done
 else
 	check_sym "pthread_clockjoin_np"
 fi
@@ -208,6 +218,21 @@ if [ "$ARCH" != "unknown" ] && [ -x "$SCRIPT_DIR/install-compat-links.sh" ]; the
 	rm -rf "$MERGED_TMP"
 fi
 
+if [ -x "$PREFIX/bin/musl-clang" ]; then
+	HDR_TMPD="$(mktemp -d)"
+	cat > "$HDR_TMPD/key_t_test.c" <<'EOF'
+#include <stdlib.h>
+key_t verify_key_t = (key_t)1;
+EOF
+	"$PREFIX/bin/musl-clang" -D_GNU_SOURCE -std=c11 -Wall -Wextra -Werror -Qunused-arguments -c "$HDR_TMPD/key_t_test.c" -o "$HDR_TMPD/key_t_gnu.o"
+	if "$PREFIX/bin/musl-clang" -std=c11 -c "$HDR_TMPD/key_t_test.c" -o "$HDR_TMPD/key_t_c11.o" >/dev/null 2>&1; then
+		rm -rf "$HDR_TMPD"
+		printf "verify-compat: stdlib.h exposed key_t under -std=c11 (%s)\n" "$ARCH" >&2
+		exit 1
+	fi
+	rm -rf "$HDR_TMPD"
+fi
+
 HOST_ARCH="$(uname -m)"
 RUN_NATIVE=0
 if [ "$ARCH" = "x86_64" ] && [ "$HOST_ARCH" = "x86_64" ] && [ -x "$PREFIX/bin/musl-clang" ]; then
@@ -249,6 +274,8 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
@@ -1129,9 +1156,302 @@ EOF
 			}
 		fi
 		"$PREFIX/bin/lovelibc-run" "$TMPD/coexist_app" | grep -qx "COEXIST_WRAPPER_OK"
+
+		cat > "$TMPD/nolibc_static_pie.c" <<'EOF'
+#include <sys/syscall.h>
+void _start(void) {
+#if defined(__x86_64__)
+	__asm__ volatile("syscall" :: "a"(SYS_exit_group), "D"(0) : "rcx", "r11", "memory");
+#elif defined(__i386__)
+	__asm__ volatile("int $0x80" :: "a"(SYS_exit_group), "b"(0) : "memory");
+#elif defined(__aarch64__)
+	register long x8 __asm__("x8") = SYS_exit_group;
+	register long x0 __asm__("x0") = 0;
+	__asm__ volatile("svc #0" :: "r"(x8), "r"(x0) : "memory");
+#endif
+	for (;;) {}
+}
+EOF
+		"$PREFIX/bin/lovelibc-clang" -nostartfiles -nodefaultlibs -static-pie "$TMPD/nolibc_static_pie.c" -o "$TMPD/nolibc_static_pie"
+		if [ -n "$READELF_TOOL" ]; then
+			! "$READELF_TOOL" -l "$TMPD/nolibc_static_pie" | grep -q "INTERP"
+			! "$READELF_TOOL" -d "$TMPD/nolibc_static_pie" | grep -q "NEEDED"
+		fi
+		"$TMPD/nolibc_static_pie"
 	fi
+
+	mkdir -p "$TMPD/soname_sub" "$TMPD/soname_user"
+	cat > "$TMPD/soname_dep.c" <<'EOF'
+int soname_dep_val(void) { return 314; }
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC -Wl,-soname,libsoname_dep_test.so "$TMPD/soname_dep.c" -o "$TMPD/soname_sub/libdep.so"
+	cat > "$TMPD/soname_user.c" <<'EOF'
+extern int soname_dep_val(void);
+int soname_user_val(void) { return soname_dep_val() + 1; }
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/soname_user.c" -L"$TMPD/soname_sub" -l:libdep.so -o "$TMPD/soname_user/libuser.so"
+	cat > "$TMPD/dl_soname_sig.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <dlfcn.h>
+#include <link.h>
+#include <signal.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static void sig_usr1_cb(int s) { (void)s; }
+
+struct restorer_match {
+	uintptr_t addr;
+	int found;
+};
+
+static int find_restorer_phdr(struct dl_phdr_info *info, size_t size, void *data) {
+	(void)size;
+	struct restorer_match *m = (struct restorer_match *)data;
+	for (ElfW(Half) i = 0; i < info->dlpi_phnum; i++) {
+		if (info->dlpi_phdr[i].p_type != PT_LOAD) continue;
+		uintptr_t start = (uintptr_t)info->dlpi_addr + info->dlpi_phdr[i].p_vaddr;
+		uintptr_t end = start + info->dlpi_phdr[i].p_memsz;
+		if (m->addr >= start && m->addr < end) {
+			m->found = 1;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+int main(int argc, char **argv) {
+	assert(argc >= 3);
+	void *hdep = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+	assert(hdep != NULL);
+	void *huser = dlopen(argv[2], RTLD_NOW);
+	assert(huser != NULL);
+	int (*fn)(void) = (int (*)(void))dlsym(huser, "soname_user_val");
+	assert(fn != NULL && fn() == 315);
+	dlclose(huser);
+	dlclose(hdep);
+
+	struct sigaction sa = {0}, old = {0};
+	sa.sa_handler = sig_usr1_cb;
+	sigemptyset(&sa.sa_mask);
+	assert(sigaction(SIGUSR1, &sa, NULL) == 0);
+	assert(sigaction(SIGUSR1, NULL, &old) == 0);
+	assert(old.sa_handler == sig_usr1_cb);
+#ifdef SA_RESTORER
+	assert(old.sa_restorer != NULL);
+	Dl_info dli;
+	assert(dladdr((void *)(uintptr_t)old.sa_restorer, &dli) != 0);
+	assert(dli.dli_fbase != NULL);
+	struct restorer_match rm = { (uintptr_t)old.sa_restorer, 0 };
+	assert(dl_iterate_phdr(find_restorer_phdr, &rm) == 1 && rm.found == 1);
+#endif
+#ifdef __x86_64__
+	{
+		unsigned long orig_fs = 0;
+		uintptr_t dummy_tcb[16] = {0};
+		dummy_tcb[5] = 0x123456789abcdef0ULL;
+		long gr = syscall(SYS_arch_prctl, 0x1003, &orig_fs);
+		assert(gr == 0 && orig_fs != 0);
+		long sr1 = syscall(SYS_arch_prctl, 0x1002, (unsigned long)dummy_tcb);
+		long sr2 = syscall(SYS_arch_prctl, 0x1002, orig_fs);
+		assert(sr1 == 0 && sr2 == 0);
+	}
+#endif
+	puts("DL_SONAME_SIG_RESTORER_OK");
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/dl_soname_sig.c" -o "$TMPD/dl_soname_sig" -ldl
+	"$LIBC" "$TMPD/dl_soname_sig" "$TMPD/soname_sub/libdep.so" "$TMPD/soname_user/libuser.so" | grep -qx "DL_SONAME_SIG_RESTORER_OK"
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
+	if [ "$ARCH" = "i386" ] && [ -x "$PREFIX/bin/musl-clang" ]; then
+		I386_RUN=""
+		if [ "$HOST_ARCH" = "i386" ] || [ "$HOST_ARCH" = "i686" ]; then
+			I386_RUN="env"
+		elif command -v qemu-i386 >/dev/null 2>&1; then
+			I386_RUN="qemu-i386"
+		fi
+		if [ -n "$I386_RUN" ]; then
+			I386_TMPD="$(mktemp -d)"
+			trap 'rm -rf "$I386_TMPD"' EXIT
+			cat > "$I386_TMPD/time64_i386.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/resource.h>
+#include <sys/select.h>
+#include <sys/shm.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+struct abi_ts64 {
+	int64_t tv_sec;
+	int32_t tv_nsec;
+	int32_t __pad;
+};
+
+struct abi_stat64_time64 {
+	uint64_t st_dev;
+	uint64_t st_ino;
+	uint32_t st_mode;
+	uint32_t st_nlink;
+	uint32_t st_uid;
+	uint32_t st_gid;
+	uint64_t st_rdev;
+	int64_t st_size;
+	int32_t st_blksize;
+	int64_t st_blocks;
+	struct abi_ts64 st_atim;
+	struct abi_ts64 st_mtim;
+	struct abi_ts64 st_ctim;
+};
+
+struct abi_tv64 {
+	int64_t tv_sec;
+	int64_t tv_usec;
+};
+
+struct abi_rusage64 {
+	struct abi_tv64 ru_utime;
+	struct abi_tv64 ru_stime;
+	long ru_fields[14];
+};
+
+struct abi_shmid_ds64 {
+	struct ipc_perm shm_perm;
+	uint32_t shm_segsz;
+	int64_t shm_atime;
+	int64_t shm_dtime;
+	int64_t shm_ctime;
+	int32_t shm_cpid;
+	int32_t shm_lpid;
+	uint32_t shm_nattch;
+	uint32_t __unused[2];
+};
+
+_Static_assert(sizeof(time_t) == 8, "time_t must be 64-bit");
+_Static_assert(sizeof(struct timeval) == 16, "timeval must be 16 bytes");
+_Static_assert(sizeof(struct abi_stat64_time64) == 108, "abi_stat64_time64 size");
+_Static_assert(offsetof(struct abi_stat64_time64, st_ino) == 8, "st_ino offset");
+_Static_assert(offsetof(struct abi_stat64_time64, st_size) == 40, "st_size offset");
+_Static_assert(offsetof(struct abi_stat64_time64, st_blksize) == 48, "st_blksize offset");
+_Static_assert(offsetof(struct abi_stat64_time64, st_blocks) == 52, "st_blocks offset");
+_Static_assert(offsetof(struct abi_stat64_time64, st_atim) == 60, "st_atim offset");
+_Static_assert(offsetof(struct abi_stat64_time64, st_mtim) == 76, "st_mtim offset");
+_Static_assert(offsetof(struct abi_stat64_time64, st_ctim) == 92, "st_ctim offset");
+_Static_assert(sizeof(struct abi_rusage64) == 88, "abi_rusage64 size");
+_Static_assert(offsetof(struct abi_rusage64, ru_fields) == 32, "ru_fields offset");
+_Static_assert(sizeof(struct abi_shmid_ds64) == 84, "abi_shmid_ds64 size");
+_Static_assert(offsetof(struct abi_shmid_ds64, shm_atime) == 40, "shm_atime offset");
+_Static_assert(offsetof(struct abi_shmid_ds64, shm_dtime) == 48, "shm_dtime offset");
+_Static_assert(offsetof(struct abi_shmid_ds64, shm_ctime) == 56, "shm_ctime offset");
+_Static_assert(offsetof(struct abi_shmid_ds64, shm_cpid) == 64, "shm_cpid offset");
+_Static_assert(offsetof(struct abi_shmid_ds64, shm_lpid) == 68, "shm_lpid offset");
+_Static_assert(offsetof(struct abi_shmid_ds64, shm_nattch) == 72, "shm_nattch offset");
+
+extern int __stat64_time64(const char *, struct abi_stat64_time64 *);
+extern int __fstat64_time64(int, struct abi_stat64_time64 *);
+extern int __lstat64_time64(const char *, struct abi_stat64_time64 *);
+extern int __fstatat64_time64(int, const char *, struct abi_stat64_time64 *, int);
+extern int __getrusage64(int, struct abi_rusage64 *);
+extern int __shmctl64(int, int, void *);
+extern int __gettimeofday64(struct timeval *, void *);
+extern int __select64(int, fd_set *, fd_set *, fd_set *, struct timeval *);
+extern int __fcntl_time64(int, int, ...);
+extern int __prctl_time64(int, ...);
+
+int main(int argc, char **argv) {
+	assert(argc >= 2);
+	char fpath[512], lpath[512];
+	snprintf(fpath, sizeof fpath, "%s/t64_file", argv[1]);
+	snprintf(lpath, sizeof lpath, "%s/t64_link", argv[1]);
+	int fd = open(fpath, O_CREAT | O_RDWR | O_TRUNC, 0644);
+	assert(fd >= 0);
+	assert(write(fd, "hello64", 7) == 7);
+	assert(symlink(fpath, lpath) == 0);
+
+	struct stat st_nat;
+	assert(stat(fpath, &st_nat) == 0);
+
+	struct abi_stat64_time64 s1 = {0}, s2 = {0}, s3 = {0}, s4 = {0};
+	assert(__stat64_time64(fpath, &s1) == 0);
+	assert(__fstat64_time64(fd, &s2) == 0);
+	assert(__lstat64_time64(lpath, &s3) == 0);
+	assert(__fstatat64_time64(AT_FDCWD, fpath, &s4, 0) == 0);
+	assert(s1.st_size == 7 && s2.st_size == 7 && s4.st_size == 7);
+	assert(S_ISREG(s1.st_mode) && S_ISLNK(s3.st_mode));
+	assert(s1.st_ino == st_nat.st_ino && s2.st_ino == st_nat.st_ino && s4.st_ino == st_nat.st_ino);
+	assert(s1.st_mtim.tv_sec == st_nat.st_mtim.tv_sec);
+	errno = 0;
+	assert(__stat64_time64(fpath, NULL) == -1 && errno == EFAULT);
+
+	assert(__fcntl_time64(fd, F_SETFD, FD_CLOEXEC) == 0);
+	assert((__fcntl_time64(fd, F_GETFD) & FD_CLOEXEC) != 0);
+	struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET, .l_start = 0, .l_len = 7 };
+	assert(__fcntl_time64(fd, F_SETLK, &fl) == 0);
+	fl.l_type = F_UNLCK;
+	assert(__fcntl_time64(fd, F_SETLK, &fl) == 0);
+	close(fd);
+
+	struct abi_rusage64 ru64 = {0};
+	assert(__getrusage64(RUSAGE_SELF, &ru64) == 0);
+	assert(ru64.ru_utime.tv_sec >= 0 && ru64.ru_fields[0] > 0);
+	errno = 0;
+	assert(__getrusage64(RUSAGE_SELF, NULL) == -1 && errno == EFAULT);
+
+	int shmid = shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600);
+	assert(shmid >= 0);
+	struct abi_shmid_ds64 ds64 = {0};
+	assert(__shmctl64(shmid, IPC_STAT, &ds64) == 0);
+	assert(ds64.shm_segsz == 4096 && ds64.shm_cpid == getpid() && ds64.shm_ctime > 1700000000LL);
+	ds64.shm_perm.mode = 0640;
+	assert(__shmctl64(shmid, IPC_SET, &ds64) == 0);
+	memset(&ds64, 0, sizeof ds64);
+	assert(__shmctl64(shmid, IPC_STAT, &ds64) == 0);
+	assert((ds64.shm_perm.mode & 0777) == 0640);
+	assert(__shmctl64(shmid, IPC_RMID, NULL) == 0);
+
+	struct timeval tv = {0};
+	assert(__gettimeofday64(&tv, NULL) == 0 && tv.tv_sec > 1700000000LL);
+
+	int pfd[2];
+	assert(pipe(pfd) == 0);
+	assert(write(pfd[1], "x", 1) == 1);
+	fd_set rfds;
+	FD_ZERO(&rfds);
+	FD_SET(pfd[0], &rfds);
+	struct timeval stv = { .tv_sec = 1, .tv_usec = 0 };
+	assert(__select64(pfd[0] + 1, &rfds, NULL, NULL, &stv) == 1 && FD_ISSET(pfd[0], &rfds));
+	close(pfd[0]);
+	close(pfd[1]);
+
+	char pname[16] = {0};
+	assert(__prctl_time64(PR_GET_NAME, pname, 0, 0, 0) == 0 && pname[0] != 0);
+
+	puts("I386_TIME64_OK");
+	return 0;
+}
+EOF
+			"$PREFIX/bin/musl-clang" -O2 -Wall -Werror -Wl,--image-base=0x08048000 "$I386_TMPD/time64_i386.c" -o "$I386_TMPD/time64_i386"
+			$I386_RUN "$LIBC" "$I386_TMPD/time64_i386" "$I386_TMPD" | grep -qx "I386_TIME64_OK"
+			rm -rf "$I386_TMPD"
+			trap - EXIT
+		fi
+	fi
 	printf "verify-compat: PASS (%s: symbols verified)\n" "$ARCH"
 fi

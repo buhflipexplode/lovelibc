@@ -149,3 +149,7 @@ int ioctl(int fd, int req, ...)
 	}
 	return __syscall_ret(r);
 }
+
+#if _REDIR_TIME64
+weak_alias(ioctl, __ioctl_time64);
+#endif

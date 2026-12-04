@@ -30,3 +30,7 @@ ssize_t sendmsg(int fd, const struct msghdr *msg, int flags)
 #endif
 	return socketcall_cp(sendmsg, fd, msg, flags, 0, 0, 0);
 }
+
+#if _REDIR_TIME64
+weak_alias(sendmsg, __sendmsg64);
+#endif

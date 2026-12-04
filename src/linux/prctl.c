@@ -12,3 +12,7 @@ int prctl(int op, ...)
 	va_end(ap);
 	return syscall(SYS_prctl, op, x[0], x[1], x[2], x[3]);
 }
+
+#if _REDIR_TIME64
+weak_alias(prctl, __prctl_time64);
+#endif

@@ -224,3 +224,7 @@ int pthread_cond_clockwait(pthread_cond_t *restrict c, pthread_mutex_t *restrict
 }
 
 weak_alias(__pthread_cond_timedwait, pthread_cond_timedwait);
+
+#if _REDIR_TIME64
+weak_alias(__pthread_cond_timedwait, __pthread_cond_timedwait64);
+#endif

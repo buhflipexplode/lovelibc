@@ -20,6 +20,7 @@ extern "C" {
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 #define __NEED_int32_t
 #define __NEED_uint32_t
+#define __NEED_key_t
 #endif
 
 #include <bits/alltypes.h>

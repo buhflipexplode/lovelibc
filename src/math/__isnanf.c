@@ -1,4 +1,5 @@
 #include "libm.h"
+#include "libc.h"
 
 int __isnanf(float x)
 {
@@ -8,3 +9,5 @@ int __isnanf(float x)
 	} u = { x };
 	return (u.i & 0x7fffffffU) > 0x7f800000U;
 }
+
+weak_alias(__isnanf, isnanf);

@@ -49,3 +49,7 @@ int fcntl(int fd, int cmd, ...)
 
 #undef fcntl64
 weak_alias(fcntl, fcntl64);
+
+#if _REDIR_TIME64
+weak_alias(fcntl, __fcntl_time64);
+#endif

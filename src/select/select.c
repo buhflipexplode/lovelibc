@@ -43,3 +43,7 @@ int select(int n, fd_set *restrict rfds, fd_set *restrict wfds, fd_set *restrict
 		tv ? ((long[]){s, ns}) : 0, ((syscall_arg_t[]){ 0, _NSIG/8 }));
 #endif
 }
+
+#if _REDIR_TIME64
+extern __typeof(select) __select64 __attribute__((__weak__, __alias__("__select_time64")));
+#endif
