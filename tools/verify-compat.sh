@@ -107,7 +107,8 @@ for sym in \
 	fgetpwent_r fgetspent_r getutmpx getutmp group_member \
 	on_exit __sigsetjmp \
 	__atan2_finite __pow_finite __exp_finite __log_finite __sqrt_finite \
-	strtoq strtouq __res_query dn_expand
+	strtoq strtouq __res_query dn_expand \
+	getaddrinfo_a gai_error gai_cancel gai_suspend
 do
 	check_sym "$sym"
 done
@@ -1495,6 +1496,7 @@ EOF
 #include <assert.h>
 #include <fcntl.h>
 #include <glob.h>
+#include <netdb.h>
 #include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1633,7 +1635,36 @@ int main(int argc, char **argv) {
 		assert(memchr(pg + off, 0xfd, 140) == NULL);
 		assert(memchr(pg + off, 0xfd, 141) == pg + off + 140);
 	}
+	for (size_t off = 1; off <= 160; off++) {
+		unsigned char *es = base + ps * 2 - off;
+		memset(es, 'X', off);
+		es[0] = '=';
+		assert(memchr(es, '=', 4096) == es);
+		if (off > 1) {
+			es[0] = 'X';
+			es[off - 1] = '=';
+			assert(memchr(es, '=', 4096) == es + off - 1);
+		}
+	}
 	munmap(base, (size_t)ps * 3);
+
+	/* getaddrinfo_a / gai_suspend / gai_error / gai_cancel */
+	struct addrinfo gai_hints = { .ai_family = AF_INET, .ai_flags = AI_NUMERICHOST };
+	struct gaicb gcb1 = { .ar_name = "127.0.0.1", .ar_service = "80", .ar_request = &gai_hints };
+	struct gaicb *glist1[1] = { &gcb1 };
+	assert(getaddrinfo_a(GAI_WAIT, glist1, 1, NULL) == 0);
+	assert(gai_error(&gcb1) == 0 && gcb1.ar_result != NULL);
+	assert(gai_cancel(&gcb1) == EAI_ALLDONE);
+	freeaddrinfo(gcb1.ar_result);
+	struct gaicb gcb2 = { .ar_name = "127.0.0.1", .ar_service = "443", .ar_request = &gai_hints };
+	struct gaicb *glist2[1] = { &gcb2 };
+	assert(getaddrinfo_a(GAI_NOWAIT, glist2, 1, NULL) == 0);
+	const struct gaicb *const slist[1] = { &gcb2 };
+	struct timespec gts = { .tv_sec = 5, .tv_nsec = 0 };
+	assert(gai_suspend(slist, 1, &gts) == 0);
+	assert(gai_error(&gcb2) == 0 && gcb2.ar_result != NULL);
+	assert(gai_cancel(&gcb2) == EAI_ALLDONE);
+	freeaddrinfo(gcb2.ar_result);
 
 	/* Math __*_finite wrappers & strtoq/strtouq */
 	extern double __atan2_finite(double, double);

@@ -79,6 +79,18 @@ __memchr_avx2:
 	jbe .Lavx2_notfound
 	sub %r9, %rdx
 	add $32, %rax
+.Lavx2_align128:
+	test $127, %al
+	jz .Lavx2_loop128
+	vpcmpeqb (%rax), %ymm0, %ymm1
+	vpmovmskb %ymm1, %r8d
+	test %r8d, %r8d
+	jnz .Lavx2_tail_hit
+	cmp $32, %rdx
+	jbe .Lavx2_notfound
+	sub $32, %rdx
+	add $32, %rax
+	jmp .Lavx2_align128
 .Lavx2_loop128:
 	cmp $128, %rdx
 	jb .Lavx2_loop32

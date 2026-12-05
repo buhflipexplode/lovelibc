@@ -10,6 +10,8 @@ extern "C" {
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 #define __NEED_size_t
+#define __NEED_time_t
+#define __NEED_struct_timespec
 #include <bits/alltypes.h>
 #endif
 
@@ -169,6 +171,26 @@ int rcmd_af(char **, unsigned short, const char *, const char *, const char *, i
 #define EAI_IDN_ENCODE -105
 #define NI_MAXHOST 255
 #define NI_MAXSERV 32
+#endif
+
+#ifdef _GNU_SOURCE
+#define GAI_WAIT   0
+#define GAI_NOWAIT 1
+
+struct gaicb {
+	const char *ar_name;
+	const char *ar_service;
+	const struct addrinfo *ar_request;
+	struct addrinfo *ar_result;
+	int __return;
+	int __reserved[5];
+};
+
+struct sigevent;
+int getaddrinfo_a(int, struct gaicb *__restrict const [], int, struct sigevent *__restrict);
+int gai_suspend(const struct gaicb *const [], int, const struct timespec *);
+int gai_error(struct gaicb *);
+int gai_cancel(struct gaicb *);
 #endif
 
 
