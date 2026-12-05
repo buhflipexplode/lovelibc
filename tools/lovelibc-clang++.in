@@ -23,29 +23,30 @@ set +f
 [ -n "$cxx" ] || cxx="clang++"
 
 cleared=
-skip_isystem=
+skip_inc=
 for x ; do
     test "$cleared" || set -- ; cleared=1
-    if test -n "$skip_isystem"; then
-        skip_isystem=
+    if test -n "$skip_inc"; then
+        flag="$skip_inc"
+        skip_inc=
         case "$x" in
             /usr/include|/usr/include/) continue ;;
-            *) set -- "$@" -isystem "$x"; continue ;;
+            *) set -- "$@" "$flag" "$x"; continue ;;
         esac
     fi
     case "$x" in
-        -isystem)
-            skip_isystem=1
+        -isystem|-I)
+            skip_inc="$x"
             ;;
-        -isystem/usr/include|-isystem/usr/include/)
+        -isystem/usr/include|-isystem/usr/include/|-I/usr/include|-I/usr/include/)
             ;;
         *)
             set -- "$@" "$x"
             ;;
     esac
 done
-if test -n "$skip_isystem"; then
-    set -- "$@" -isystem
+if test -n "$skip_inc"; then
+    set -- "$@" "$skip_inc"
 fi
 
 compile_only=0

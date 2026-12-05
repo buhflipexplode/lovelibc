@@ -1236,7 +1236,7 @@ int main(void) {
 	return 0;
 }
 EOF
-		"$PREFIX/bin/lovelibc-clang" -std=c11 -O2 -Wall -Werror \
+		"$PREFIX/bin/lovelibc-clang" -std=c11 -O2 -Wall -Werror -I/usr/include -I /usr/include \
 			"$TMPD/bundled_app.c" \
 			-L"$TMPD/bundled_dir" -L/usr/lib \
 			-Wl,--disable-new-dtags,-rpath,'$ORIGIN/bundled_dir' \
@@ -1248,6 +1248,12 @@ EOF
 			! "$READELF_TOOL" -d "$TMPD/bundled_app" | grep -q "libc\.so\.6"
 		fi
 		"$PREFIX/bin/lovelibc-run" "$TMPD/bundled_app" | grep -qx "BUNDLED_CORE_RPATH_OK"
+
+		"$PREFIX/bin/lovelibc-clang" -nostdlib -static -Wl,-no-pie,-Ttext-segment=0x700000,-e,_start "$TMPD/nolibc_static_pie.c" -o "$TMPD/ttext_static"
+		if [ -n "$READELF_TOOL" ]; then
+			"$READELF_TOOL" -l "$TMPD/ttext_static" | grep -qE "0x0+700000"
+		fi
+		"$TMPD/ttext_static"
 	fi
 
 	mkdir -p "$TMPD/soname_sub" "$TMPD/soname_user"
@@ -1410,6 +1416,42 @@ EOF
 	test "$rc" = 42
 	printf "CDEFS_SIGSETJMP_OK\nON_EXIT:second:42\nATEXIT_CB\nON_EXIT:first:42\n" > "$TMPD/cdefs_onexit.exp"
 	cmp "$TMPD/cdefs_onexit.out" "$TMPD/cdefs_onexit.exp"
+
+	cat > "$TMPD/sys_ptrace_cache_test.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <signal.h>
+#include <stdio.h>
+#include <sys/ptrace.h>
+#include <sys/types.h>
+#include <sys/user.h>
+#include <unistd.h>
+
+static void take_ptrace_op(enum __ptrace_request op) {
+	(void)op;
+}
+
+int main(void) {
+	loff_t off = 123;
+	assert(off == 123);
+	take_ptrace_op(PTRACE_GETSIGINFO);
+	take_ptrace_op(PTRACE_SYSEMU);
+	struct sigevent sev = {0};
+	sev.sigev_notify = SIGEV_THREAD_ID;
+	sev._sigev_un._tid = getpid();
+	assert(sev.sigev_notify_thread_id == getpid());
+	struct user_regs_struct regs = {0};
+	unsigned long long *rip_p = &regs.rip;
+	*rip_p = 0x1234ULL;
+	assert(regs.rip == 0x1234ULL);
+	long dline = sysconf(_SC_LEVEL1_DCACHE_LINESIZE);
+	assert(dline >= 0);
+	puts("SYS_PTRACE_CACHE_OK");
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/sys_ptrace_cache_test.c" -o "$TMPD/sys_ptrace_cache_test"
+	"$LIBC" "$TMPD/sys_ptrace_cache_test" | grep -qx "SYS_PTRACE_CACHE_OK"
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else

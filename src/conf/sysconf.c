@@ -1,6 +1,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/resource.h>
 #include <signal.h>
 #include <sys/sysinfo.h>
@@ -22,6 +23,77 @@
 #define JT_DELAYTIMER_MAX JT(11)
 #define JT_MINSIGSTKSZ JT(12)
 #define JT_SIGSTKSZ JT(13)
+#define JT_CACHE_INFO JT(14)
+
+static ssize_t read_sysfs_small(int index, const char *attr, char *buf, size_t cap)
+{
+	static const char prefix[] = "/sys/devices/system/cpu/cpu0/cache/index";
+	char path[96];
+	size_t p = 0, i;
+	for (i = 0; i < sizeof prefix - 1; i++)
+		path[p++] = prefix[i];
+	path[p++] = (char)('0' + index);
+	path[p++] = '/';
+	for (i = 0; attr[i] && p + 1 < sizeof path; i++)
+		path[p++] = attr[i];
+	path[p] = 0;
+	int fd = __syscall(SYS_openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC, 0);
+	if (fd < 0)
+		return -1;
+	ssize_t n = __syscall(SYS_read, fd, buf, cap - 1);
+	__syscall(SYS_close, fd);
+	if (n <= 0)
+		return -1;
+	buf[n] = 0;
+	return n;
+}
+
+static long parse_cache_val(const char *s, int is_size)
+{
+	long v = 0;
+	int seen = 0;
+	for (; *s >= '0' && *s <= '9'; s++) {
+		seen = 1;
+		v = v * 10 + (*s - '0');
+	}
+	if (!seen)
+		return 0;
+	if (is_size) {
+		if (*s == 'K' || *s == 'k') v *= 1024;
+		else if (*s == 'M' || *s == 'm') v *= 1024L * 1024L;
+		else if (*s == 'G' || *s == 'g') v *= 1024L * 1024L * 1024L;
+	}
+	return v;
+}
+
+static long query_cache_sysconf(int name)
+{
+	static const char *const attrs[3] = {
+		"size", "ways_of_associativity", "coherency_line_size"
+	};
+	int offset = name - _SC_LEVEL1_ICACHE_SIZE;
+	int group = offset / 3;
+	int prop = offset % 3;
+	int target_level = group <= 1 ? 1 : group;
+	char buf[32];
+
+	for (int idx = 0; idx < 8; idx++) {
+		if (read_sysfs_small(idx, "level", buf, sizeof buf) <= 0)
+			break;
+		if (parse_cache_val(buf, 0) != target_level)
+			continue;
+		if (read_sysfs_small(idx, "type", buf, sizeof buf) <= 0)
+			continue;
+		if (group == 0 && buf[0] != 'I')
+			continue;
+		if (group == 1 && buf[0] != 'D' && buf[0] != 'U')
+			continue;
+		if (read_sysfs_small(idx, attrs[prop], buf, sizeof buf) <= 0)
+			return 0;
+		return parse_cache_val(buf, prop == 0);
+	}
+	return 0;
+}
 
 #define RLIM(x) (-32768|(RLIMIT_ ## x))
 
@@ -153,6 +225,21 @@ long sysconf(int name)
 		[_SC_TRACE_EVENT_FILTER] = -1,
 		[_SC_TRACE_INHERIT] = -1,
 		[_SC_TRACE_LOG] = -1,
+		[_SC_LEVEL1_ICACHE_SIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL1_ICACHE_ASSOC] = JT_CACHE_INFO,
+		[_SC_LEVEL1_ICACHE_LINESIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL1_DCACHE_SIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL1_DCACHE_ASSOC] = JT_CACHE_INFO,
+		[_SC_LEVEL1_DCACHE_LINESIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL2_CACHE_SIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL2_CACHE_ASSOC] = JT_CACHE_INFO,
+		[_SC_LEVEL2_CACHE_LINESIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL3_CACHE_SIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL3_CACHE_ASSOC] = JT_CACHE_INFO,
+		[_SC_LEVEL3_CACHE_LINESIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL4_CACHE_SIZE] = JT_CACHE_INFO,
+		[_SC_LEVEL4_CACHE_ASSOC] = JT_CACHE_INFO,
+		[_SC_LEVEL4_CACHE_LINESIZE] = JT_CACHE_INFO,
 
 		[_SC_IPV6] = VER,
 		[_SC_RAW_SOCKETS] = VER,
@@ -232,6 +319,8 @@ long sysconf(int name)
 		return val;
 	case JT_ZERO & 255:
 		return 0;
+	case JT_CACHE_INFO & 255:
+		return query_cache_sysconf(name);
 	}
 	return values[name];
 }

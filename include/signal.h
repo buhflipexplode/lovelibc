@@ -236,17 +236,17 @@ struct sigevent {
 	int sigev_notify;
 	union {
 		char __pad[64 - 2*sizeof(int) - sizeof(union sigval)];
-		pid_t sigev_notify_thread_id;
+		pid_t _tid;
 		struct {
-			void (*sigev_notify_function)(union sigval);
-			pthread_attr_t *sigev_notify_attributes;
-		} __sev_thread;
-	} __sev_fields;
+			void (*_function)(union sigval);
+			pthread_attr_t *_attribute;
+		} _sigev_thread;
+	} _sigev_un;
 };
 
-#define sigev_notify_thread_id __sev_fields.sigev_notify_thread_id
-#define sigev_notify_function __sev_fields.__sev_thread.sigev_notify_function
-#define sigev_notify_attributes __sev_fields.__sev_thread.sigev_notify_attributes
+#define sigev_notify_thread_id _sigev_un._tid
+#define sigev_notify_function _sigev_un._sigev_thread._function
+#define sigev_notify_attributes _sigev_un._sigev_thread._attribute
 
 #define SIGEV_SIGNAL 0
 #define SIGEV_NONE 1

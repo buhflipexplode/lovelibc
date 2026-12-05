@@ -6,9 +6,9 @@ typedef struct user_fpregs_struct {
 } elf_fpregset_t;
 
 struct user_regs_struct {
-	unsigned long r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8;
-	unsigned long rax, rcx, rdx, rsi, rdi, orig_rax, rip;
-	unsigned long cs, eflags, rsp, ss, fs_base, gs_base, ds, es, fs, gs;
+	unsigned long long r15, r14, r13, r12, rbp, rbx, r11, r10, r9, r8;
+	unsigned long long rax, rcx, rdx, rsi, rdi, orig_rax, rip;
+	unsigned long long cs, eflags, rsp, ss, fs_base, gs_base, ds, es, fs, gs;
 };
 #define ELF_NGREG 27
 typedef unsigned long long elf_greg_t, elf_gregset_t[ELF_NGREG];

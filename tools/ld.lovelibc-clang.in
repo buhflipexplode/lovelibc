@@ -2,12 +2,21 @@
 cc="@CC@"
 libc_lib="@LIBDIR@"
 ldso="@LDSO@"
+if command -v ld.lld >/dev/null 2>&1; then
+    ld="ld.lld"
+    ld_extra=""
+else
+    ld=$($cc -print-prog-name=ld)
+    ld_extra="--allow-shlib-undefined"
+fi
+
 cleared=
 shared=
 static_link=
 reloc=
 skip_next=
 pending_L=
+pending_T=
 userlinkdir=
 userlink=
 sys_linkdirs=
@@ -17,6 +26,16 @@ for x ; do
 
     if test -n "$skip_next"; then
         skip_next=
+        continue
+    fi
+
+    if test -n "$pending_T"; then
+        pending_T=
+        if [ "$ld" = "ld.lld" ]; then
+            set -- "$@" "--image-base=$x"
+        else
+            set -- "$@" -Ttext-segment "$x"
+        fi
         continue
     fi
 
@@ -89,19 +108,21 @@ for x ; do
             ;;
         -dynamic-linker=*|-sysroot=*|--sysroot=*)
             ;;
+        -Ttext-segment)
+            pending_T=1
+            ;;
+        -Ttext-segment=*)
+            if [ "$ld" = "ld.lld" ]; then
+                set -- "$@" "--image-base=${x#-Ttext-segment=}"
+            else
+                set -- "$@" "$x"
+            fi
+            ;;
         *)
             set -- "$@" "$x"
             ;;
     esac
 done
-
-if command -v ld.lld >/dev/null 2>&1; then
-    ld="ld.lld"
-    ld_extra=""
-else
-    ld=$($cc -print-prog-name=ld)
-    ld_extra="--allow-shlib-undefined"
-fi
 
 if [ -n "$shared" ] || [ -n "$static_link" ] || [ -n "$reloc" ]; then
     exec "$ld" -nostdlib $ld_extra "$@"

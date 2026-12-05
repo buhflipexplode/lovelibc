@@ -195,6 +195,9 @@ char *get_current_dir_name(void);
 int syncfs(int);
 int euidaccess(const char *, int);
 int eaccess(const char *, int);
+#ifndef loff_t
+#define loff_t off_t
+#endif
 ssize_t copy_file_range(int, off_t *, int, off_t *, size_t, unsigned);
 pid_t gettid(void);
 #define CLOSE_RANGE_UNSHARE (1U << 1)
@@ -430,6 +433,21 @@ int group_member(gid_t);
 #define _SC_TRACE_EVENT_FILTER	182
 #define _SC_TRACE_INHERIT	183
 #define _SC_TRACE_LOG	184
+#define _SC_LEVEL1_ICACHE_SIZE	185
+#define _SC_LEVEL1_ICACHE_ASSOC	186
+#define _SC_LEVEL1_ICACHE_LINESIZE	187
+#define _SC_LEVEL1_DCACHE_SIZE	188
+#define _SC_LEVEL1_DCACHE_ASSOC	189
+#define _SC_LEVEL1_DCACHE_LINESIZE	190
+#define _SC_LEVEL2_CACHE_SIZE	191
+#define _SC_LEVEL2_CACHE_ASSOC	192
+#define _SC_LEVEL2_CACHE_LINESIZE	193
+#define _SC_LEVEL3_CACHE_SIZE	194
+#define _SC_LEVEL3_CACHE_ASSOC	195
+#define _SC_LEVEL3_CACHE_LINESIZE	196
+#define _SC_LEVEL4_CACHE_SIZE	197
+#define _SC_LEVEL4_CACHE_ASSOC	198
+#define _SC_LEVEL4_CACHE_LINESIZE	199
 
 #define _SC_IPV6	235
 #define _SC_RAW_SOCKETS	236

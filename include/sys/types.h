@@ -72,6 +72,12 @@ typedef unsigned long long u_quad_t;
 #include <sys/select.h>
 #endif
 
+#ifdef _GNU_SOURCE
+#ifndef loff_t
+#define loff_t off_t
+#endif
+#endif
+
 #if defined(_LARGEFILE64_SOURCE)
 #define blkcnt64_t blkcnt_t
 #define fsblkcnt64_t fsblkcnt_t
