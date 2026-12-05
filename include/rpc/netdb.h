@@ -10,11 +10,16 @@ extern "C" {
 #define __NEED_size_t
 #include <bits/alltypes.h>
 
+#if !defined(_RPC_RPCENT_H) || defined(HAVE_STRUCT_RPCENT)
+#ifndef _RPC_RPCENT_H
+#define _RPC_RPCENT_H
+#endif
 struct rpcent {
 	char *r_name;
 	char **r_aliases;
 	int r_number;
 };
+#endif
 
 void setrpcent(int);
 void endrpcent(void);
