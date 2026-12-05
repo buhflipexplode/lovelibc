@@ -2525,6 +2525,47 @@ static void attach_ldso_to_base_ns(void)
 	}
 }
 
+static struct dso *find_loaded_named_dso(struct dso_ns *ns, Lmid_t nsid, const char *name)
+{
+	for (struct dso *p = (nsid == 0 && ns->head) ? ns->head->next : ns->head; p; p = p->next) {
+		if (!p->unloading && ((p->shortname && !strcmp(p->shortname, name))
+		    || (p->soname && !strcmp(p->soname, name)))) {
+			return p;
+		}
+	}
+	return 0;
+}
+
+static int search_explicit_rpath(struct dso *needed_by, Lmid_t nsid, const char *name,
+	char *buf, size_t buf_size, int match_runpath)
+{
+	int fd = -1;
+	if (!needed_by) return -1;
+	if (!match_runpath) {
+		if (needed_by->has_runpath) return -1;
+		for (struct dso *p = needed_by; fd == -1 && p; p = p->needed_by) {
+			if (p->has_runpath) continue;
+			if (fixup_rpath(p, buf, buf_size) < 0)
+				return -2; /* Inhibit further search. */
+			if (p->rpath) {
+				if (ld_debug_mask & D_LIBS)
+					ld_dbg(D_LIBS, "find library=%s; searching rpath=%s (from %s)", name, p->rpath, p->name);
+				fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_RUNPATH, p->rpath, buf, buf_size);
+			}
+		}
+		return fd;
+	}
+	if (!needed_by->has_runpath) return -1;
+	if (fixup_rpath(needed_by, buf, buf_size) < 0)
+		return -2; /* Inhibit further search. */
+	if (needed_by->rpath) {
+		if (ld_debug_mask & D_LIBS)
+			ld_dbg(D_LIBS, "find library=%s; searching runpath=%s (from %s)", name, needed_by->rpath, needed_by->name);
+		fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_RUNPATH, needed_by->rpath, buf, buf_size);
+	}
+	return fd;
+}
+
 static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t nsid)
 {
 	struct dso_ns *ns = &dso_ns[nsid];
@@ -2532,7 +2573,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 	const char *pathname;
 	unsigned char *map;
 	struct dso *p, temp_dso = {0};
-	int fd;
+	int fd = -1;
 	struct stat st;
 	size_t alloc_size;
 	int n_th = 0;
@@ -2543,9 +2584,35 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 		return 0;
 	}
 
-	/* Catch and block attempts to reload the implementation itself */
+	/* Catch and block attempts to reload the implementation itself, unless
+	 * a dependent explicitly bundles an unversioned non-libc core library
+	 * (such as libdl.so or libpthread.so) via its RPATH/RUNPATH. */
 	int self_id = match_self_lib(name);
 	if (self_id >= 0) {
+		size_t nlen = strlen(name);
+		if (self_id >= 1 && self_id < 10 && !strchr(name, '/')
+		    && nlen > 3 && !strcmp(name + nlen - 3, ".so")) {
+			p = find_loaded_named_dso(ns, nsid, name);
+			if (p) return p;
+			if (!noload && needed_by && nlen <= NAME_MAX) {
+				int rfd = search_explicit_rpath(needed_by, nsid, name, buf, sizeof buf,
+					needed_by->has_runpath);
+				if (rfd >= 0) {
+					unsigned char magic[SELFMAG];
+					if (pread(rfd, magic, sizeof magic, 0) == sizeof magic
+					    && !memcmp(magic, ELFMAG, SELFMAG)
+					    && fstat(rfd, &st) == 0
+					    && !(ldso.ino && st.st_dev == ldso.dev && st.st_ino == ldso.ino)) {
+						fd = rfd;
+						pathname = buf;
+						if (ld_debug_mask & D_LIBS)
+							ld_dbg(D_LIBS, "found bundled core library=%s at %s", name, buf);
+						goto have_fd;
+					}
+					close(rfd);
+				}
+			}
+		}
 		if (ldd_mode && self_id < 15) {
 			/* Track which names have been resolved
 			 * and only report each one once. */
@@ -2581,41 +2648,18 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 		fd = open(name, O_RDONLY|O_CLOEXEC);
 	} else {
 		/* Search for the name to see if it's already loaded */
-		for (p = (nsid == 0 && ns->head) ? ns->head->next : ns->head; p; p = p->next) {
-			if (!p->unloading && ((p->shortname && !strcmp(p->shortname, name))
-			    || (p->soname && !strcmp(p->soname, name)))) {
-				return p;
-			}
-		}
+		p = find_loaded_named_dso(ns, nsid, name);
+		if (p) return p;
 		if (strlen(name) > NAME_MAX) return 0;
 		size_t nb_flags1 = needed_by ? needed_by->flags1 : 0;
-		fd = -1;
-		if (needed_by && !needed_by->has_runpath) {
-			for (p=needed_by; fd == -1 && p; p=p->needed_by) {
-				if (p->has_runpath) continue;
-				if (fixup_rpath(p, buf, sizeof buf) < 0)
-					fd = -2; /* Inhibit further search. */
-				else if (p->rpath) {
-					if (ld_debug_mask & D_LIBS)
-						ld_dbg(D_LIBS, "find library=%s; searching rpath=%s (from %s)", name, p->rpath, p->name);
-					fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_RUNPATH, p->rpath, buf, sizeof buf);
-				}
-			}
-		}
+		fd = search_explicit_rpath(needed_by, nsid, name, buf, sizeof buf, 0);
 		if (fd == -1 && env_path) {
 			if (ld_debug_mask & D_LIBS)
 				ld_dbg(D_LIBS, "find library=%s; searching LD_LIBRARY_PATH=%s", name, env_path);
 			fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_LIBPATH, env_path, buf, sizeof buf);
 		}
-		if (fd == -1 && needed_by && needed_by->has_runpath) {
-			if (fixup_rpath(needed_by, buf, sizeof buf) < 0)
-				fd = -2; /* Inhibit further search. */
-			else if (needed_by->rpath) {
-				if (ld_debug_mask & D_LIBS)
-					ld_dbg(D_LIBS, "find library=%s; searching runpath=%s (from %s)", name, needed_by->rpath, needed_by->name);
-				fd = audit_tier_path_open(needed_by, nsid, name, LA_SER_RUNPATH, needed_by->rpath, buf, sizeof buf);
-			}
-		}
+		if (fd == -1)
+			fd = search_explicit_rpath(needed_by, nsid, name, buf, sizeof buf, 1);
 		if (fd == -1 && !(nb_flags1 & DF_1_NODEFLIB)) {
 			ensure_sys_path();
 			if (sys_path_custom) {
@@ -2648,6 +2692,7 @@ static struct dso *load_library(const char *name, struct dso *needed_by, Lmid_t 
 		close(fd);
 		return 0;
 	}
+have_fd:
 	for (p = (nsid == 0 && ns->head) ? ns->head->next : ns->head; p; p = p->next) {
 		if (!p->unloading && p->dev == st.st_dev && p->ino == st.st_ino) {
 			/* If this library was previously loaded with a

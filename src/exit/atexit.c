@@ -18,6 +18,7 @@ static struct fl
 	void (*f[COUNT])(void *);
 	void *a[COUNT];
 	void *dso[COUNT];
+	unsigned char kind[COUNT];
 } builtin, *head;
 
 static int finished_atexit;
@@ -25,17 +26,28 @@ static int slot;
 static volatile int lock[1];
 volatile int *const __atexit_lockptr = lock;
 
-void __funcs_on_exit()
+static void invoke_exit_func(void (*func)(void *), void *arg, unsigned char kind, int code)
+{
+	if (kind)
+		((void (*)(int, void *))(uintptr_t)func)(code, arg);
+	else
+		func(arg);
+}
+
+void __funcs_on_exit(int code)
 {
 	void (*func)(void *), *arg;
+	unsigned char kind;
 	LOCK(lock);
 	for (; head; head=head->next, slot=COUNT) while(slot-->0) {
 		func = head->f[slot];
 		arg = head->a[slot];
+		kind = head->kind[slot];
 		if (!func) continue;
 		head->f[slot] = 0;
+		head->kind[slot] = 0;
 		UNLOCK(lock);
-		func(arg);
+		invoke_exit_func(func, arg, kind, code);
 		LOCK(lock);
 	}
 	/* Unlock to prevent deadlock if a global dtor
@@ -79,11 +91,13 @@ restart:
 				   || (func == call && (size_t)(uintptr_t)fl->a[idx] - start < len));
 			if (!match) continue;
 			void *arg = fl->a[idx];
+			unsigned char kind = fl->kind[idx];
 			fl->f[idx] = 0;
 			fl->a[idx] = 0;
 			fl->dso[idx] = 0;
+			fl->kind[idx] = 0;
 			UNLOCK(lock);
-			func(arg);
+			invoke_exit_func(func, arg, kind, 0);
 			goto restart;
 		}
 	}
@@ -108,7 +122,7 @@ void __cxa_finalize_range(size_t start, size_t len)
 	}
 }
 
-int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
+static int register_exit_func(void (*func)(void *), void *arg, void *dso, unsigned char kind)
 {
 	LOCK(lock);
 
@@ -138,10 +152,16 @@ int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
 	head->f[slot] = func;
 	head->a[slot] = arg;
 	head->dso[slot] = dso;
+	head->kind[slot] = kind;
 	slot++;
 
 	UNLOCK(lock);
 	return 0;
+}
+
+int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
+{
+	return register_exit_func(func, arg, dso, 0);
 }
 
 static void call(void *p)
@@ -151,5 +171,11 @@ static void call(void *p)
 
 int atexit(void (*func)(void))
 {
-	return __cxa_atexit(call, (void *)(uintptr_t)func, 0);
+	return register_exit_func(call, (void *)(uintptr_t)func, 0, 0);
+}
+
+int on_exit(void (*func)(int, void *), void *arg)
+{
+	if (!func) return -1;
+	return register_exit_func((void (*)(void *))(uintptr_t)func, arg, 0, 1);
 }

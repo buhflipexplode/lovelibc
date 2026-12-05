@@ -7,8 +7,10 @@ shared=
 static_link=
 reloc=
 skip_next=
+pending_L=
 userlinkdir=
 userlink=
+sys_linkdirs=
 
 for x ; do
     test "$cleared" || set -- ; cleared=1
@@ -18,12 +20,35 @@ for x ; do
         continue
     fi
 
+    if test -n "$pending_L"; then
+        pending_L=
+        case "$x" in
+            /lib|/lib/|/lib64|/lib64/|/lib32|/lib32/|/usr/lib|/usr/lib/|/usr/lib64|/usr/lib64/|/usr/lib32|/usr/lib32/|/usr/local/lib|/usr/local/lib/)
+                sys_linkdirs="$sys_linkdirs -L$x"
+                ;;
+            *)
+                set -- "$@" "-L$x"
+                ;;
+        esac
+        continue
+    fi
+
     case "$x" in
         -L-user-start)
             userlinkdir=1
             ;;
         -L-user-end)
             userlinkdir=
+            if test -n "$sys_linkdirs"; then
+                set -- "$@" $sys_linkdirs
+                sys_linkdirs=
+            fi
+            ;;
+        -L)
+            test "$userlinkdir" && pending_L=1
+            ;;
+        -L/lib|-L/lib/|-L/lib64|-L/lib64/|-L/lib32|-L/lib32/|-L/usr/lib|-L/usr/lib/|-L/usr/lib64|-L/usr/lib64/|-L/usr/lib32|-L/usr/lib32/|-L/usr/local/lib|-L/usr/local/lib/)
+            test "$userlinkdir" && sys_linkdirs="$sys_linkdirs $x"
             ;;
         -L*)
             test "$userlinkdir" && set -- "$@" "$x"

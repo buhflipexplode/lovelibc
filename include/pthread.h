@@ -292,6 +292,12 @@ void __pthread_register_cancel(__pthread_unwind_buf_t *);
 void __pthread_unregister_cancel(__pthread_unwind_buf_t *);
 _Noreturn void __pthread_unwind_next(__pthread_unwind_buf_t *);
 #endif
+struct __jmp_buf_tag;
+#if __GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 1)
+int __sigsetjmp(struct __jmp_buf_tag *, int) __attribute__((__returns_twice__));
+#else
+int __sigsetjmp(struct __jmp_buf_tag *, int);
+#endif
 #endif
 
 #if _REDIR_TIME64

@@ -94,4 +94,14 @@
 #endif
 #endif
 
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#ifndef __attribute_const__
+#if defined(__GNUC__) || defined(__clang__)
+#define __attribute_const__ __attribute__((__const__))
+#else
+#define __attribute_const__
+#endif
+#endif
+#endif
+
 #endif

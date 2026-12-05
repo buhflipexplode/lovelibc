@@ -9,9 +9,14 @@ static void dummy()
 {
 }
 
+static void dummy_exit(int code)
+{
+	(void)code;
+}
+
 /* atexit.c and __stdio_exit.c override these. the latter is linked
  * as a consequence of linking either __toread.c or __towrite.c. */
-weak_alias(dummy, __funcs_on_exit);
+weak_alias(dummy_exit, __funcs_on_exit);
 weak_alias(dummy, __cxa_thread_run_dtors);
 weak_alias(dummy, __stdio_exit);
 weak_alias(dummy, _fini);
@@ -42,7 +47,7 @@ _Noreturn void exit(int code)
 	else if (prev) for (;;) __sys_pause();
 
 	__cxa_thread_run_dtors();
-	__funcs_on_exit();
+	__funcs_on_exit(code);
 	__libc_exit_fini();
 	__stdio_exit();
 	_Exit(code);

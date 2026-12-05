@@ -47,7 +47,7 @@ hidden void __init_tls(size_t *);
 hidden void __init_iplt(size_t *);
 hidden void __init_ssp(void *);
 hidden void __libc_start_init(void);
-hidden void __funcs_on_exit(void);
+hidden void __funcs_on_exit(int);
 hidden void __funcs_on_quick_exit(void);
 hidden void __libc_exit_fini(void);
 hidden void __fork_handler(int, void *[2]);

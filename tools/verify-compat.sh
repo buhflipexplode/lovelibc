@@ -104,7 +104,8 @@ for sym in \
 	qecvt qfcvt qgcvt \
 	rcmd rcmd_af clntunix_create \
 	__nss_configure_lookup __ptsname_r_chk getpt \
-	fgetpwent_r fgetspent_r getutmpx getutmp group_member
+	fgetpwent_r fgetspent_r getutmpx getutmp group_member \
+	on_exit __sigsetjmp
 do
 	check_sym "$sym"
 done
@@ -1206,6 +1207,47 @@ EOF
 			! "$READELF_TOOL" -d "$TMPD/nolibc_static_pie" | grep -q "NEEDED"
 		fi
 		"$TMPD/nolibc_static_pie"
+
+		mkdir -p "$TMPD/bundled_dir"
+		cat > "$TMPD/bundled_dl.c" <<'EOF'
+int bundled_dl_marker(void) { return 771; }
+EOF
+		cat > "$TMPD/bundled_pt.c" <<'EOF'
+int bundled_pt_marker(void) { return 882; }
+EOF
+		"$PREFIX/bin/lovelibc-clang" -O2 -shared -fPIC -Wl,-soname,libdl.so "$TMPD/bundled_dl.c" -o "$TMPD/bundled_dir/libdl.so"
+		"$PREFIX/bin/lovelibc-clang" -O2 -shared -fPIC -Wl,-soname,libpthread.so "$TMPD/bundled_pt.c" -o "$TMPD/bundled_dir/libpthread.so"
+		cat > "$TMPD/bundled_app.c" <<'EOF'
+#include <assert.h>
+#include <dlfcn.h>
+#include <stdatomic.h>
+#include <stdio.h>
+extern int bundled_dl_marker(void);
+extern int bundled_pt_marker(void);
+int main(void) {
+	atomic_int v = 1;
+	assert(atomic_fetch_add(&v, 2) == 1 && atomic_load(&v) == 3);
+	assert(bundled_dl_marker() == 771);
+	assert(bundled_pt_marker() == 882);
+	void *hc = dlopen("libc.so", RTLD_NOW);
+	assert(hc != NULL && dlsym(hc, "strlen") != NULL);
+	dlclose(hc);
+	puts("BUNDLED_CORE_RPATH_OK");
+	return 0;
+}
+EOF
+		"$PREFIX/bin/lovelibc-clang" -std=c11 -O2 -Wall -Werror \
+			"$TMPD/bundled_app.c" \
+			-L"$TMPD/bundled_dir" -L/usr/lib \
+			-Wl,--disable-new-dtags,-rpath,'$ORIGIN/bundled_dir' \
+			-ldl -lpthread -lc -o "$TMPD/bundled_app"
+		if [ -n "$READELF_TOOL" ]; then
+			"$READELF_TOOL" -d "$TMPD/bundled_app" | grep -q "\[libdl\.so\]"
+			"$READELF_TOOL" -d "$TMPD/bundled_app" | grep -q "\[libpthread\.so\]"
+			"$READELF_TOOL" -d "$TMPD/bundled_app" | grep -q "\[libc\.so\]"
+			! "$READELF_TOOL" -d "$TMPD/bundled_app" | grep -q "libc\.so\.6"
+		fi
+		"$PREFIX/bin/lovelibc-run" "$TMPD/bundled_app" | grep -qx "BUNDLED_CORE_RPATH_OK"
 	fi
 
 	mkdir -p "$TMPD/soname_sub" "$TMPD/soname_user"
@@ -1329,6 +1371,45 @@ int main(int argc, char **argv) {
 EOF
 	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/atexit_main.c" -o "$TMPD/atexit_main" -ldl
 	"$LIBC" "$TMPD/atexit_main" "$TMPD/libatexit_dso.so" | grep -qx "ATEXIT_DLCLOSE_OK"
+
+	cat > "$TMPD/cdefs_onexit_test.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/cdefs.h>
+
+__BEGIN_DECLS
+__attribute_const__ static int add_one(int x) { return x + 1; }
+__END_DECLS
+
+static void on_exit_cb(int status, void *arg) {
+	printf("ON_EXIT:%s:%d\n", (const char *)arg, status);
+}
+static void atexit_cb(void) {
+	puts("ATEXIT_CB");
+}
+
+int main(void) {
+	assert(add_one(4) == 5);
+	__pthread_unwind_buf_t ubuf;
+	int r = __sigsetjmp((struct __jmp_buf_tag *)(void *)ubuf.__cancel_jmp_buf, 0);
+	assert(r == 0);
+	assert(on_exit(on_exit_cb, "first") == 0);
+	assert(atexit(atexit_cb) == 0);
+	assert(on_exit(on_exit_cb, "second") == 0);
+	puts("CDEFS_SIGSETJMP_OK");
+	exit(42);
+}
+EOF
+	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/cdefs_onexit_test.c" -o "$TMPD/cdefs_onexit_test"
+	rc=0
+	"$LIBC" "$TMPD/cdefs_onexit_test" > "$TMPD/cdefs_onexit.out" || rc=$?
+	test "$rc" = 42
+	printf "CDEFS_SIGSETJMP_OK\nON_EXIT:second:42\nATEXIT_CB\nON_EXIT:first:42\n" > "$TMPD/cdefs_onexit.exp"
+	cmp "$TMPD/cdefs_onexit.out" "$TMPD/cdefs_onexit.exp"
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else

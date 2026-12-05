@@ -181,10 +181,10 @@ exec $cxx $cc_rest \
     -nostdinc++ \
     --sysroot "$libc" \
     -L-user-start \
-    -L"$libc_lib" \
-    ${use_cxx_lib:+-L} ${use_cxx_lib:+"$cxx_lib"} \
     $sflags \
     "$@" \
+    -L"$libc_lib" \
+    ${use_cxx_lib:+-L} ${use_cxx_lib:+"$cxx_lib"} \
     ${has_cxx:+-isystem} ${has_cxx:+"$cxx_inc"} \
     -isystem "$libc_inc" \
     ${res_inc:+-isystem} ${res_inc:+"$res_inc"} \

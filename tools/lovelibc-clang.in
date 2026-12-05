@@ -43,12 +43,19 @@ if [ "$#" -eq 0 ]; then
     compile_only=1
 fi
 
+res_dir="$($cc -print-resource-dir 2>/dev/null || true)"
+res_inc=
+if [ -n "$res_dir" ] && [ -d "$res_dir/include" ]; then
+    res_inc="$res_dir/include"
+fi
+
 if [ "$compile_only" -eq 1 ]; then
     exec $cc \
         -nostdinc \
         --sysroot "$libc" \
         "$@" \
-        -isystem "$libc_inc"
+        -isystem "$libc_inc" \
+        ${res_inc:+-isystem} ${res_inc:+"$res_inc"}
 fi
 
 # prevent clang from running the linker (and erroring) on no input.
@@ -79,10 +86,11 @@ exec $cc \
     -nostdinc \
     --sysroot "$libc" \
     -L-user-start \
-    -L"$libc_lib" \
     $sflags \
     "$@" \
+    -L"$libc_lib" \
     -isystem "$libc_inc" \
+    ${res_inc:+-isystem} ${res_inc:+"$res_inc"} \
     $eflags \
     $sys_libdirs \
     -L-user-end

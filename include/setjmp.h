@@ -40,6 +40,10 @@ _Noreturn void longjmp (jmp_buf, int);
 
 #define setjmp setjmp
 
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+int __sigsetjmp (struct __jmp_buf_tag *, int) __setjmp_attr;
+#endif
+
 #undef __setjmp_attr
 
 #ifdef __FORTIFY_LEVEL
