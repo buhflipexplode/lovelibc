@@ -67,6 +67,13 @@ struct pthread {
 	int audit_depth;
 	int nss_depth;
 	int eh_frame_depth;
+#if defined(__x86_64__)
+	int __abi_stack_pad0;
+	unsigned char __abi_stack_pad[0x690 - 0x100];
+	void *abi_stackblock;
+	size_t abi_stackblock_size;
+	size_t abi_guardsize;
+#endif
 
 	/* Part 3 -- the positions of these fields relative to
 	 * the end of the structure is external and internal ABI. */

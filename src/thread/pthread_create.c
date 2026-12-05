@@ -337,6 +337,20 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	new->stack = stack;
 	new->stack_size = stack - stack_limit;
 	new->guard_size = guard;
+#if defined(__x86_64__)
+	typedef char __check_abi_stackblock[offsetof(struct pthread, abi_stackblock) == 0x690 ? 1 : -1];
+	typedef char __check_abi_stackblock_size[offsetof(struct pthread, abi_stackblock_size) == 0x698 ? 1 : -1];
+	typedef char __check_abi_guardsize[offsetof(struct pthread, abi_guardsize) == 0x6a0 ? 1 : -1];
+	if (attr._a_stackaddr) {
+		new->abi_stackblock = stack_limit;
+		new->abi_stackblock_size = (size_t)((unsigned char *)stack - stack_limit);
+		new->abi_guardsize = 0;
+	} else {
+		new->abi_stackblock = map;
+		new->abi_stackblock_size = (size_t)((unsigned char *)stack - map);
+		new->abi_guardsize = guard;
+	}
+#endif
 	new->self = new->self_alias = new;
 	new->tsd = (void *)tsd;
 	new->locale = &libc.global_locale;
