@@ -7,5 +7,7 @@ int __lstat(const char *restrict path, struct stat *restrict buf)
 }
 
 weak_alias(__lstat, lstat);
+#ifndef __i386__
 #undef lstat64
 weak_alias(__lstat, lstat64);
+#endif

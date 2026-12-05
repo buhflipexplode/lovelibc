@@ -15,8 +15,11 @@ void __post_Fork(int ret)
 	if (!ret) {
 		pthread_t self = __pthread_self();
 		self->tid = __syscall(SYS_set_tid_address, &__thread_list_lock);
-		self->robust_list.off = 0;
+		self->robust_list_prev = &self->robust_list.head;
+		self->robust_list.head = &self->robust_list.head;
+		self->robust_list.off = __ROBUST_LIST_OFF;
 		self->robust_list.pending = 0;
+		__syscall(SYS_set_robust_list, &self->robust_list, 3*sizeof(long));
 		self->next = self->prev = self;
 		__thread_list_lock = 0;
 		libc.threads_minus_1 = 0;

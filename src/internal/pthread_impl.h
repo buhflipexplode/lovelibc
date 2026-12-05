@@ -2,6 +2,7 @@
 #define _PTHREAD_IMPL_H
 
 #include <pthread.h>
+#include <stddef.h>
 #include <signal.h>
 #include <errno.h>
 #include <limits.h>
@@ -50,6 +51,7 @@ struct pthread {
 	struct __ptcb *cancelbuf;
 	void *cancel_unwind_buf;
 	void **tsd;
+	volatile void *volatile robust_list_prev;
 	struct {
 		volatile void *volatile head;
 		long off;
@@ -97,24 +99,25 @@ struct __attr_cpuset {
 	size_t size;
 	unsigned char data[];
 };
-#define _m_type __u.__i[0]
-#define _m_lock __u.__vi[1]
+#define _m_lock __u.__vi[0]
+#define _m_count __u.__i[1]
 #ifdef __LP64__
 #define _m_owner __u.__vi[2]
 #define _m_waiters __u.__vi[3]
+#define _m_type __u.__i[4]
+#define _m_type_vi __u.__vi[4]
+#define _m_prev __u.__p[3]
+#define _m_next __u.__p[4]
 #define _M_SET_OWNER(m, v) a_store(&(m)->_m_owner, (v))
 #else
 #define _m_waiters __u.__vi[2]
+#define _m_type __u.__i[3]
+#define _m_type_vi __u.__vi[3]
+#define _m_prev __u.__p[4]
+#define _m_next __u.__p[5]
 #define _M_SET_OWNER(m, v) ((void)0)
 #endif
-#define _m_prev __u.__p[3]
-#define _m_next __u.__p[4]
-#define _m_count __u.__i[5]
-#if defined(__LP64__) || defined(__x86_64__)
-#define _M_EXT_KIND(m) ((m)->__u.__vi[4])
-#else
-#define _M_EXT_KIND(m) ((m)->__u.__vi[3])
-#endif
+#define __ROBUST_LIST_OFF ((long)(-(ptrdiff_t)(sizeof(void *) == 8 ? 32 : 20)))
 #define _c_shared __u.__p[0]
 #define _c_seq __u.__vi[2]
 #define _c_waiters __u.__vi[3]
@@ -258,37 +261,8 @@ static inline void __clear_internal_sigs(unsigned long *bits)
 
 static inline void __pthread_mutex_promote(pthread_mutex_t *m)
 {
-	int kind = __atomic_load_n(&_M_EXT_KIND(m), __ATOMIC_ACQUIRE);
-	if (__builtin_expect((unsigned)(kind - 1) >= 3, 1))
-		return;
-	if (__atomic_load_n(&m->__u.__vi[0], __ATOMIC_ACQUIRE) != 0)
-		return;
-	if (__atomic_load_n(&m->_m_lock, __ATOMIC_RELAXED) != 0)
-		return;
-	if (__atomic_load_n(&m->_m_waiters, __ATOMIC_RELAXED) != 0)
-		return;
-	if (__atomic_load_n(&m->__u.__vi[5], __ATOMIC_RELAXED) != 0)
-		return;
-#if defined(__LP64__)
-	if (__atomic_load_n(&m->_m_owner, __ATOMIC_RELAXED) != 0)
-		return;
-	if (m->_m_prev || m->_m_next)
-		return;
-#elif defined(__x86_64__)
-	if (__atomic_load_n(&m->__u.__vi[3], __ATOMIC_RELAXED) != 0)
-		return;
-#else
-	if (__atomic_load_n(&m->__u.__vi[4], __ATOMIC_RELAXED) != 0)
-		return;
-#endif
-	int new_type = PTHREAD_MUTEX_NORMAL;
-	if (kind == 1)
-		new_type = PTHREAD_MUTEX_RECURSIVE;
-	else if (kind == 2)
-		new_type = PTHREAD_MUTEX_ERRORCHECK;
-	if (new_type != 0)
-		a_cas(&m->__u.__vi[0], 0, new_type);
-	a_cas(&_M_EXT_KIND(m), kind, 0);
+	if (__builtin_expect(__atomic_load_n(&m->_m_type_vi, __ATOMIC_ACQUIRE) == 3, 0))
+		a_cas(&m->_m_type_vi, 3, PTHREAD_MUTEX_NORMAL);
 }
 
 #endif

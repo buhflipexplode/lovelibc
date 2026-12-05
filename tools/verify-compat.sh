@@ -105,7 +105,9 @@ for sym in \
 	rcmd rcmd_af clntunix_create \
 	__nss_configure_lookup __ptsname_r_chk getpt \
 	fgetpwent_r fgetspent_r getutmpx getutmp group_member \
-	on_exit __sigsetjmp
+	on_exit __sigsetjmp \
+	__atan2_finite __pow_finite __exp_finite __log_finite __sqrt_finite \
+	strtoq strtouq __res_query dn_expand
 do
 	check_sym "$sym"
 done
@@ -139,7 +141,12 @@ if [ "$ARCH" = "i386" ]; then
 		__sendmsg64 __prctl_time64 __stat64_time64 __fstat64_time64 \
 		__lstat64_time64 __fstatat64_time64 __getrusage64 __shmctl64 \
 		__divdi3 __udivdi3 __moddi3 __umoddi3 \
-		__register_frame __deregister_frame
+		__register_frame __deregister_frame \
+		__rlim32_getrlimit __rlim32_setrlimit \
+		__xstat __lxstat __fxstat __fxstatat \
+		__abi32_stat __abi32_lstat __abi32_fstat __abi32_fstatat \
+		__abi32_statfs __abi32_fstatfs __abi32_statvfs __abi32_fstatvfs \
+		__abi32_ftruncate __abi32_lseek __abi32_mmap
 	do
 		check_sym "$t64sym"
 	done
@@ -352,6 +359,16 @@ static int clone_tls_fn(void *arg) {
 	return 0;
 }
 
+static void check_robust_list_init(void) {
+	void *head = NULL;
+	size_t rlen = 0;
+	assert(syscall(SYS_get_robust_list, 0, &head, &rlen) == 0);
+	assert(head != NULL && rlen == 3 * sizeof(long));
+	long off = *(const long *)((const char *)head + sizeof(void *));
+	assert(off == -(long)(sizeof(void *) == 8 ? 32 : 20));
+	assert(*(void *const *)((const char *)head - sizeof(void *)) == head);
+}
+
 static void *thr_tcb_fn(void *arg) {
 	pthread_barrier_t *bar = (pthread_barrier_t *)arg;
 #ifdef __x86_64__
@@ -359,6 +376,7 @@ static void *thr_tcb_fn(void *arg) {
 	__asm__("mov %%fs:0x10,%0" : "=r"(self_10));
 	assert(self_10 == (void *)pthread_self());
 #endif
+	check_robust_list_init();
 	pthread_barrier_wait(bar);
 	return NULL;
 }
@@ -595,6 +613,25 @@ int main(void) {
 	assert(((volatile int *)&rm)[2] == 0);
 #endif
 	assert(pthread_mutex_destroy(&rm) == 0);
+
+	check_robust_list_init();
+	pthread_mutexattr_t rma;
+	pthread_mutex_t robm;
+	assert(pthread_mutexattr_init(&rma) == 0);
+	assert(pthread_mutexattr_setrobust(&rma, PTHREAD_MUTEX_ROBUST) == 0);
+	assert(pthread_mutex_init(&robm, &rma) == 0);
+	assert(pthread_mutex_lock(&robm) == 0);
+	assert(pthread_mutex_unlock(&robm) == 0);
+	assert(pthread_mutex_destroy(&robm) == 0);
+	assert(pthread_mutexattr_destroy(&rma) == 0);
+	pid_t rf_pid = fork();
+	assert(rf_pid >= 0);
+	if (rf_pid == 0) {
+		check_robust_list_init();
+		_exit(0);
+	}
+	int rf_st = 0;
+	assert(waitpid(rf_pid, &rf_st, 0) == rf_pid && WIFEXITED(rf_st) && WEXITSTATUS(rf_st) == 0);
 
 	void *cstack = aligned_alloc(16, 16384);
 	void *ctls = aligned_alloc(64, 4096);
@@ -1598,6 +1635,20 @@ int main(int argc, char **argv) {
 	}
 	munmap(base, (size_t)ps * 3);
 
+	/* Math __*_finite wrappers & strtoq/strtouq */
+	extern double __atan2_finite(double, double);
+	extern double __pow_finite(double, double);
+	extern double __exp_finite(double);
+	extern double __log_finite(double);
+	extern double __sqrt_finite(double);
+	extern long long strtoq(const char *, char **, int);
+	extern unsigned long long strtouq(const char *, char **, int);
+	assert(__atan2_finite(1.0, 1.0) > 0.78 && __atan2_finite(1.0, 1.0) < 0.79);
+	assert(__pow_finite(2.0, 5.0) == 32.0);
+	assert(__exp_finite(0.0) == 1.0 && __log_finite(1.0) == 0.0 && __sqrt_finite(9.0) == 3.0);
+	assert(strtoq("-123456789012", NULL, 10) == -123456789012LL);
+	assert(strtouq("0xff", NULL, 0) == 255ULL);
+
 	puts("M6_COMPAT_REG_OK");
 	return 0;
 }
@@ -1612,6 +1663,39 @@ EOF
 		"$READELF_TOOL" -l "$TMPD/m6_compat_reg_lc" | grep -q "ld-lovelibc-"
 		"$TMPD/m6_compat_reg_lc" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
 	fi
+
+	# ldso path_open() must skip mismatched-architecture ELFs in mixed LD_LIBRARY_PATH
+	mkdir -p "$TMPD/bad_arch" "$TMPD/good_arch"
+	cat > "$TMPD/multi_good.c" <<'EOF'
+int multi_skip_val(void) { return 42; }
+EOF
+	"$PREFIX/bin/musl-clang" -shared -fPIC -O2 "$TMPD/multi_good.c" -o "$TMPD/good_arch/libmulti_skip.so"
+	if [ "$ARCH" = "i386" ]; then
+		BAD_EI_CLASS=2; BAD_EMACH=62
+	else
+		BAD_EI_CLASS=1; BAD_EMACH=3
+	fi
+	LC_ALL=C awk -v ec="$BAD_EI_CLASS" -v em="$BAD_EMACH" 'BEGIN {
+		printf "\x7fELF%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", ec,1,1,0,0,0,0,0,0,0,0,0,0,0,0,0;
+		printf "%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c%c", 3,0, em,0, 1,0,0,0, 0,0,0,0, 0,0,0,0;
+		for (i = 0; i < 32; i++) printf "%c", 0;
+	}' > "$TMPD/bad_arch/libmulti_skip.so"
+	cat > "$TMPD/multi_host.c" <<'EOF'
+#include <assert.h>
+#include <dlfcn.h>
+#include <stdio.h>
+int main(void) {
+	void *h = dlopen("libmulti_skip.so", RTLD_NOW);
+	assert(h != NULL);
+	int (*fn)(void) = (int (*)(void))dlsym(h, "multi_skip_val");
+	assert(fn != NULL && fn() == 42);
+	assert(dlclose(h) == 0);
+	puts("MULTI_SKIP_OK");
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/multi_host.c" -o "$TMPD/multi_host" -ldl
+	LD_LIBRARY_PATH="$TMPD/bad_arch:$TMPD/good_arch" "$LIBC" "$TMPD/multi_host" | grep -qx "MULTI_SKIP_OK"
 
 	cat > "$TMPD/empty_xopen_test.c" <<'EOF'
 #define _XOPEN_SOURCE
@@ -1730,6 +1814,23 @@ extern int __fcntl_time64(int, int, ...);
 extern int __prctl_time64(int, ...);
 extern void __register_frame(const void *);
 extern void __deregister_frame(const void *);
+extern int __rlim32_getrlimit(int, void *);
+extern int __rlim32_setrlimit(int, const void *);
+extern int __xstat(int, const char *, void *);
+extern int __lxstat(int, const char *, void *);
+extern int __fxstat(int, int, void *);
+extern int __fxstatat(int, int, const char *, void *, int);
+extern int __abi32_stat(const char *, void *);
+extern int __abi32_lstat(const char *, void *);
+extern int __abi32_fstat(int, void *);
+extern int __abi32_fstatat(int, const char *, void *, int);
+extern int __abi32_statfs(const char *, void *);
+extern int __abi32_fstatfs(int, void *);
+extern int __abi32_statvfs(const char *, void *);
+extern int __abi32_fstatvfs(int, void *);
+extern int __abi32_ftruncate(int, int32_t);
+extern int32_t __abi32_lseek(int, int32_t, int);
+extern void *__abi32_mmap(void *, size_t, int, int, int, int32_t);
 
 int main(int argc, char **argv) {
 	assert(argc >= 2);
@@ -1802,6 +1903,70 @@ int main(int argc, char **argv) {
 	static const unsigned int eh_zero = 0;
 	__register_frame(&eh_zero);
 	__deregister_frame(&eh_zero);
+
+	/* Legacy i386 non-LFS / time32 exact-size and guard-byte checks */
+	unsigned char st64_g[96 + 16];
+	memset(st64_g, 0xA5, sizeof st64_g);
+#ifdef stat64
+#undef stat64
+#endif
+	extern int stat64(const char *, void *);
+	assert(stat64(fpath, st64_g) == 0);
+	for (size_t i = 96; i < sizeof st64_g; i++)
+		assert(st64_g[i] == 0xA5);
+
+	unsigned char st32_g[88 + 16];
+	memset(st32_g, 0x5A, sizeof st32_g);
+	assert(__xstat(3, fpath, st32_g) == 0);
+	for (size_t i = 88; i < sizeof st32_g; i++)
+		assert(st32_g[i] == 0x5A);
+	int32_t sz32;
+	memcpy(&sz32, st32_g + 44, 4);
+	assert(sz32 == 7);
+	memset(st32_g, 0x5A, sizeof st32_g);
+	assert(__abi32_stat(fpath, st32_g) == 0);
+	for (size_t i = 88; i < sizeof st32_g; i++)
+		assert(st32_g[i] == 0x5A);
+
+	unsigned char sfs32_g[64 + 16];
+	memset(sfs32_g, 0x3C, sizeof sfs32_g);
+	assert(__abi32_statfs(argv[1], sfs32_g) == 0);
+	for (size_t i = 64; i < sizeof sfs32_g; i++)
+		assert(sfs32_g[i] == 0x3C);
+
+	unsigned char svfs32_g[72 + 16];
+	memset(svfs32_g, 0x4D, sizeof svfs32_g);
+	assert(__abi32_statvfs(argv[1], svfs32_g) == 0);
+	for (size_t i = 72; i < sizeof svfs32_g; i++)
+		assert(svfs32_g[i] == 0x4D);
+
+	uint32_t rl32[4] = { 0, 0, 0x55667788U, 0x11223344U };
+	assert(__rlim32_getrlimit(RLIMIT_NOFILE, rl32) == 0);
+	assert(rl32[2] == 0x55667788U && rl32[3] == 0x11223344U);
+	assert(rl32[0] > 0 && rl32[1] >= rl32[0]);
+	uint32_t orig_soft = rl32[0];
+	if (orig_soft > 64) {
+		rl32[0] = 64;
+		assert(__rlim32_setrlimit(RLIMIT_NOFILE, rl32) == 0);
+		rl32[0] = 0;
+		assert(__rlim32_getrlimit(RLIMIT_NOFILE, rl32) == 0 && rl32[0] == 64);
+		rl32[0] = orig_soft;
+		assert(__rlim32_setrlimit(RLIMIT_NOFILE, rl32) == 0);
+	}
+
+	char offp[512];
+	snprintf(offp, sizeof offp, "%s/off32_file", argv[1]);
+	int ofd = open(offp, O_CREAT | O_RDWR | O_TRUNC, 0644);
+	assert(ofd >= 0);
+	assert(__abi32_ftruncate(ofd, 4096) == 0);
+	assert(__abi32_lseek(ofd, 128, SEEK_SET) == 128);
+	void *om = __abi32_mmap(NULL, 4096, 3, 1, ofd, 0);
+	assert(om != (void *)-1);
+	((unsigned char *)om)[128] = 0x7A;
+	unsigned char ch = 0;
+	assert(read(ofd, &ch, 1) == 1 && ch == 0x7A);
+	assert(__abi32_lseek(ofd, 0, SEEK_END) == 4096);
+	close(ofd);
 
 	puts("I386_TIME64_OK");
 	return 0;

@@ -11,5 +11,7 @@ int __fstat(int fd, struct stat *st)
 }
 
 weak_alias(__fstat, fstat);
+#ifndef __i386__
 #undef fstat64
 weak_alias(__fstat, fstat64);
+#endif

@@ -52,3 +52,18 @@ int setrlimit(int resource, const struct rlimit *rlim)
 
 #undef setrlimit64
 weak_alias(setrlimit, setrlimit64);
+
+#ifdef __i386__
+int __rlim32_setrlimit(int resource, const unsigned int *r32)
+{
+	if (!r32) {
+		errno = EFAULT;
+		return -1;
+	}
+	struct rlimit r64 = {
+		.rlim_cur = (r32[0] == 0xffffffffU) ? RLIM_INFINITY : (rlim_t)r32[0],
+		.rlim_max = (r32[1] == 0xffffffffU) ? RLIM_INFINITY : (rlim_t)r32[1],
+	};
+	return setrlimit(resource, &r64);
+}
+#endif

@@ -1123,6 +1123,48 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 				def = find_sym_ns(dso->nsid, name, type==REL_PLT, &req);
 			}
 			if (!def.sym) def = get_lfs64(name);
+			if (!def.sym && strcmp(name, "__dn_expand") == 0)
+				def = find_sym_single(&ldso, "dn_expand", 1, 0);
+#ifdef __i386__
+			if (def.sym && def.dso == &ldso && req.mode == SYMVER_EXACT) {
+				static const struct {
+					const char *from;
+					const char *to;
+				} abi32_map[] = {
+					{ "getrlimit", "__rlim32_getrlimit" },
+					{ "setrlimit", "__rlim32_setrlimit" },
+					{ "stat", "__abi32_stat" },
+					{ "lstat", "__abi32_lstat" },
+					{ "fstat", "__abi32_fstat" },
+					{ "fstatat", "__abi32_fstatat" },
+					{ "statfs", "__abi32_statfs" },
+					{ "fstatfs", "__abi32_fstatfs" },
+					{ "statvfs", "__abi32_statvfs" },
+					{ "fstatvfs", "__abi32_fstatvfs" },
+					{ "ftruncate", "__abi32_ftruncate" },
+					{ "truncate", "__abi32_truncate" },
+					{ "lseek", "__abi32_lseek" },
+					{ "mmap", "__abi32_mmap" },
+					{ "pread", "__abi32_pread" },
+					{ "pwrite", "__abi32_pwrite" },
+					{ "fseeko", "__abi32_fseeko" },
+					{ "ftello", "__abi32_ftello" },
+					{ "lockf", "__abi32_lockf" },
+					{ "posix_fadvise", "__abi32_posix_fadvise" },
+					{ "posix_fallocate", "__abi32_posix_fallocate" },
+					{ "fallocate", "__abi32_fallocate" },
+					{ "sendfile", "__abi32_sendfile" },
+					{ "preadv", "__abi32_preadv" },
+					{ "pwritev", "__abi32_pwritev" },
+				};
+				for (size_t k = 0; k < sizeof abi32_map / sizeof abi32_map[0]; k++) {
+					if (strcmp(name, abi32_map[k].from) == 0) {
+						def = find_sym_single(&ldso, abi32_map[k].to, 1, 0);
+						break;
+					}
+				}
+			}
+#endif
 			if (!def.sym && (sym->st_shndx != SHN_UNDEF
 			    || sym->st_info>>4 != STB_WEAK)) {
 				if (pass == 2) continue;
@@ -1641,6 +1683,32 @@ error:
 	return 0;
 }
 
+static int elf_fd_matches_arch(int fd)
+{
+	struct stat st;
+	Ehdr eh;
+
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode))
+		return 0;
+	if (pread(fd, &eh, sizeof eh, 0) != (ssize_t)sizeof eh)
+		return 0;
+	if (memcmp(eh.e_ident, ELFMAG, SELFMAG) != 0
+	    || eh.e_ident[EI_CLASS] != (sizeof(void *) == 8 ? ELFCLASS64 : ELFCLASS32)
+	    || eh.e_ident[EI_DATA] != (__BYTE_ORDER == __LITTLE_ENDIAN ? ELFDATA2LSB : ELFDATA2MSB)
+	    || (eh.e_type != ET_DYN && eh.e_type != ET_EXEC))
+		return 0;
+#ifdef __x86_64__
+	if (eh.e_machine != EM_X86_64) return 0;
+#elif defined(__aarch64__)
+	if (eh.e_machine != EM_AARCH64) return 0;
+#elif defined(__i386__)
+	if (eh.e_machine != EM_386) return 0;
+#elif defined(__riscv)
+	if (eh.e_machine != EM_RISCV) return 0;
+#endif
+	return 1;
+}
+
 static int path_open(const char *name, const char *s, char *buf, size_t buf_size)
 {
 	size_t l;
@@ -1650,8 +1718,11 @@ static int path_open(const char *name, const char *s, char *buf, size_t buf_size
 		l = strcspn(s, ":\n");
 		if (l-1 >= INT_MAX) return -1;
 		if (snprintf(buf, buf_size, "%.*s/%s", (int)l, s, name) < buf_size) {
-			if ((fd = open(buf, O_RDONLY|O_CLOEXEC))>=0) return fd;
-			switch (errno) {
+			if ((fd = open(buf, O_RDONLY|O_CLOEXEC)) >= 0) {
+				if (elf_fd_matches_arch(fd))
+					return fd;
+				close(fd);
+			} else switch (errno) {
 			case ENOENT:
 			case ENOTDIR:
 			case EACCES:
@@ -1659,7 +1730,7 @@ static int path_open(const char *name, const char *s, char *buf, size_t buf_size
 				break;
 			default:
 				/* Any negative value but -1 will inhibit
-				 * futher path search. */
+				 * further path search. */
 				return -2;
 			}
 		}

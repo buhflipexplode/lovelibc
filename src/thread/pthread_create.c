@@ -218,6 +218,7 @@ static int start(void *p)
 		}
 	}
 	__rseq_register_thread();
+	__syscall(SYS_set_robust_list, &__pthread_self()->robust_list, 3*sizeof(long));
 	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
 	__pthread_exit(args->start_func(args->start_arg));
 	return 0;
@@ -228,6 +229,7 @@ static int start_c11(void *p)
 	struct start_args *args = p;
 	int (*start)(void*) = (int(*)(void*)) args->start_func;
 	__rseq_register_thread();
+	__syscall(SYS_set_robust_list, &__pthread_self()->robust_list, 3*sizeof(long));
 	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
 	__pthread_exit((void *)(uintptr_t)start(args->start_arg));
 	return 0;
@@ -343,7 +345,9 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	} else {
 		new->detach_state = DT_JOINABLE;
 	}
+	new->robust_list_prev = &new->robust_list.head;
 	new->robust_list.head = &new->robust_list.head;
+	new->robust_list.off = __ROBUST_LIST_OFF;
 	new->canary = self->canary;
 	new->sysinfo = self->sysinfo;
 

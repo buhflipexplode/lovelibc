@@ -195,3 +195,46 @@ int __fxstatat64(int ver, int dirfd, const char *path, struct __abi_stat64 *buf,
 		return -1;
 	return write_stat64(buf, &st);
 }
+
+#ifdef __i386__
+int __t32_stat64(const char *path, struct __abi_stat64 *buf)
+{
+	struct stat st;
+	if (stat(path, &st) < 0)
+		return -1;
+	return write_stat64(buf, &st);
+}
+
+int __t32_lstat64(const char *path, struct __abi_stat64 *buf)
+{
+	struct stat st;
+	if (lstat(path, &st) < 0)
+		return -1;
+	return write_stat64(buf, &st);
+}
+
+int __t32_fstat64(int fd, struct __abi_stat64 *buf)
+{
+	struct stat st;
+	if (fstat(fd, &st) < 0)
+		return -1;
+	return write_stat64(buf, &st);
+}
+
+int __t32_fstatat64(int dirfd, const char *path, struct __abi_stat64 *buf, int flags)
+{
+	struct stat st;
+	if (fstatat(dirfd, path, &st, flags) < 0)
+		return -1;
+	return write_stat64(buf, &st);
+}
+
+#undef stat64
+#undef lstat64
+#undef fstat64
+#undef fstatat64
+weak_alias(__t32_stat64, stat64);
+weak_alias(__t32_lstat64, lstat64);
+weak_alias(__t32_fstat64, fstat64);
+weak_alias(__t32_fstatat64, fstatat64);
+#endif

@@ -29,3 +29,19 @@ int getrlimit(int resource, struct rlimit *rlim)
 
 #undef getrlimit64
 weak_alias(getrlimit, getrlimit64);
+
+#ifdef __i386__
+int __rlim32_getrlimit(int resource, unsigned int *r32)
+{
+	struct rlimit r64;
+	if (!r32) {
+		errno = EFAULT;
+		return -1;
+	}
+	if (getrlimit(resource, &r64) < 0)
+		return -1;
+	r32[0] = r64.rlim_cur >= 0xffffffffULL ? 0xffffffffU : (unsigned int)r64.rlim_cur;
+	r32[1] = r64.rlim_max >= 0xffffffffULL ? 0xffffffffU : (unsigned int)r64.rlim_max;
+	return 0;
+}
+#endif
