@@ -5,6 +5,32 @@ libc_inc="@INCDIR@"
 libc_lib="@LIBDIR@"
 thisdir="`cd "$(dirname "$0")"; pwd`"
 
+cleared=
+skip_isystem=
+for x ; do
+    test "$cleared" || set -- ; cleared=1
+    if test -n "$skip_isystem"; then
+        skip_isystem=
+        case "$x" in
+            /usr/include|/usr/include/) continue ;;
+            *) set -- "$@" -isystem "$x"; continue ;;
+        esac
+    fi
+    case "$x" in
+        -isystem)
+            skip_isystem=1
+            ;;
+        -isystem/usr/include|-isystem/usr/include/)
+            ;;
+        *)
+            set -- "$@" "$x"
+            ;;
+    esac
+done
+if test -n "$skip_isystem"; then
+    set -- "$@" -isystem
+fi
+
 compile_only=0
 for x ; do
     case "$x" in

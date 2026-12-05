@@ -5,6 +5,8 @@
 extern "C" {
 #endif
 
+#include <features.h>
+
 #define	__NEED_FILE
 #define __NEED_size_t
 
@@ -28,6 +30,9 @@ void setspent(void);
 void endspent(void);
 struct spwd *getspent(void);
 struct spwd *fgetspent(FILE *);
+#ifdef _GNU_SOURCE
+int fgetspent_r(FILE *__restrict, struct spwd *__restrict, char *__restrict, size_t, struct spwd **__restrict);
+#endif
 int putspent(const struct spwd *, FILE *);
 
 struct spwd *getspnam(const char *);

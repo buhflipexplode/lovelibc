@@ -157,6 +157,8 @@ int ruserok(const char *, int, const char *, const char *);
 int ruserok_af(const char *, int, const char *, const char *, sa_family_t);
 int iruserok(uint32_t, int, const char *, const char *);
 int iruserok_af(const void *, int, const char *, const char *, sa_family_t);
+int rcmd(char **, unsigned short, const char *, const char *, const char *, int *);
+int rcmd_af(char **, unsigned short, const char *, const char *, const char *, int *, sa_family_t);
 #define EAI_NODATA     -5
 #define EAI_ADDRFAMILY -9
 #define EAI_INPROGRESS -100

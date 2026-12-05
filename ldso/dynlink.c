@@ -1154,7 +1154,7 @@ static void do_relocs(struct dso *dso, size_t *rel, size_t rel_size, size_t stri
 			}
 		} else {
 			if (!is_ifunc) continue;
-			if (def.dso != dso && !def.dso->relocated) {
+			if (def.dso != dso && def.dso != &ldso && !def.dso->relocated) {
 				error("Error relocating %s: %s: IFUNC defined in unrelocated object %s",
 					dso->name, name, def.dso->name);
 				if (runtime) longjmp(*rtld_fail, 1);
@@ -3138,7 +3138,7 @@ static void reloc_one(struct dso *p)
 
 	if (dso_ns[0].head != &ldso && p->deps) {
 		for (size_t i = 0; p->deps[i]; i++) {
-			if (p->nsid > 0 && p->deps[i] == &ldso) continue;
+			if (p->deps[i] == &ldso) continue;
 			reloc_one(p->deps[i]);
 		}
 	}
@@ -3184,8 +3184,10 @@ static void reloc_one(struct dso *p)
 
 static void reloc_all(struct dso *p)
 {
-	for (; p; p=p->next)
+	for (; p; p=p->next) {
+		if (p == &ldso && dso_ns[0].head != &ldso) continue;
 		reloc_one(p);
+	}
 }
 
 static void kernel_mapped_dso(struct dso *p)
@@ -4428,6 +4430,7 @@ void __dls3(size_t *sp, size_t *auxv)
 	 * copy relocations which depend on libraries' relocations. */
 	reloc_all(app.next);
 	reloc_all(&app);
+	reloc_one(&ldso);
 	adjust_dyn_ptrs(&ldso);
 
 	if (ldso_fail) _exit(127);

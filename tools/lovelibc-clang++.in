@@ -1,0 +1,194 @@
+#!/bin/sh
+raw_cc="@CC@"
+libc="@PREFIX@"
+libc_inc="@INCDIR@"
+libc_lib="@LIBDIR@"
+thisdir="`cd "$(dirname "$0")"; pwd`"
+
+cxx=
+cc_rest=
+set -f
+for tok in $raw_cc; do
+    if [ -z "$cxx" ]; then
+        case "$tok" in
+            *clang++) cxx="$tok" ;;
+            *clang*) cxx="${tok%clang*}clang++${tok##*clang}" ;;
+            *) cxx="clang++" ;;
+        esac
+    else
+        cc_rest="$cc_rest $tok"
+    fi
+done
+set +f
+[ -n "$cxx" ] || cxx="clang++"
+
+cleared=
+skip_isystem=
+for x ; do
+    test "$cleared" || set -- ; cleared=1
+    if test -n "$skip_isystem"; then
+        skip_isystem=
+        case "$x" in
+            /usr/include|/usr/include/) continue ;;
+            *) set -- "$@" -isystem "$x"; continue ;;
+        esac
+    fi
+    case "$x" in
+        -isystem)
+            skip_isystem=1
+            ;;
+        -isystem/usr/include|-isystem/usr/include/)
+            ;;
+        *)
+            set -- "$@" "$x"
+            ;;
+    esac
+done
+if test -n "$skip_isystem"; then
+    set -- "$@" -isystem
+fi
+
+compile_only=0
+is_static=0
+is_static_libstdcxx=0
+no_stdlib=0
+no_defaultlibs=0
+no_stdlibxx=0
+sflags=
+eflags=
+target_flags=
+next_target=0
+
+for x ; do
+    if [ "$next_target" -eq 1 ]; then
+        target_flags="$target_flags -target $x"
+        next_target=0
+        continue
+    fi
+    case "$x" in
+        -c|-E|-S|-M|-MM|-fsyntax-only|--version|-dumpversion|-dumpmachine|-print-*)
+            compile_only=1
+            ;;
+        -static)
+            is_static=1
+            ;;
+        -static-libstdc++)
+            is_static_libstdcxx=1
+            ;;
+        -nostdlib)
+            no_stdlib=1
+            ;;
+        -nodefaultlibs)
+            no_defaultlibs=1
+            ;;
+        -nostdlib++)
+            no_stdlibxx=1
+            ;;
+        -l*)
+            sflags="-l-user-start"
+            eflags="-l-user-end"
+            ;;
+        -target)
+            next_target=1
+            ;;
+        --target=*|-m32|-m64)
+            target_flags="$target_flags $x"
+            ;;
+    esac
+done
+if [ "$#" -eq 0 ]; then
+    compile_only=1
+fi
+
+cxx_prefix="${LOVELIBC_CXX_PREFIX:-$libc}"
+cxx_inc="$cxx_prefix/include/c++/v1"
+cxx_lib="$cxx_prefix/lib"
+has_cxx=
+[ -d "$cxx_inc" ] && has_cxx=1
+use_cxx_lib=
+if [ -n "$has_cxx" ] && [ "$cxx_lib" != "$libc_lib" ]; then
+    use_cxx_lib=1
+fi
+
+res_dir="$($cxx $cc_rest -print-resource-dir 2>/dev/null || true)"
+res_inc=
+if [ -n "$res_dir" ] && [ -d "$res_dir/include" ]; then
+    res_inc="$res_dir/include"
+fi
+
+if [ "$compile_only" -eq 1 ]; then
+    exec $cxx $cc_rest \
+        -nostdinc \
+        -nostdinc++ \
+        --sysroot "$libc" \
+        "$@" \
+        ${has_cxx:+-isystem} ${has_cxx:+"$cxx_inc"} \
+        -isystem "$libc_inc" \
+        ${res_inc:+-isystem} ${res_inc:+"$res_inc"}
+fi
+
+triple="$($cxx $cc_rest $target_flags -dumpmachine 2>/dev/null || true)"
+rt_arch=
+case "$triple" in
+    i?86*) rt_arch=i386 ;;
+    x86_64-x32*|*x32*) rt_arch=x32 ;;
+    x86_64*) rt_arch=x86_64 ;;
+    aarch64*) rt_arch=aarch64 ;;
+    arm*) rt_arch=armhf ;;
+esac
+
+rt_res_dir=
+rt_lib_flag="-static-libgcc"
+if [ -n "$rt_arch" ] && [ -f "$cxx_lib/linux/libclang_rt.builtins-${rt_arch}.a" ] && [ -f "$cxx_lib/linux/clang_rt.crtbegin-${rt_arch}.o" ]; then
+    rt_res_dir="$cxx_prefix"
+    rt_lib_flag="-rtlib=compiler-rt"
+elif [ -n "$res_dir" ] && [ -n "$triple" ] && [ -f "$res_dir/lib/${triple}/libclang_rt.builtins.a" ]; then
+    rt_lib_flag="-rtlib=compiler-rt"
+fi
+
+unwind_flag=
+if [ -n "$has_cxx" ] && { [ -f "$cxx_lib/libunwind.so" ] || [ -f "$cxx_lib/libunwind.a" ]; }; then
+    unwind_flag="--unwindlib=libunwind"
+fi
+
+extra_cxx_libs=
+if [ -n "$has_cxx" ] && [ "$no_stdlib" -eq 0 ] && [ "$no_defaultlibs" -eq 0 ] && [ "$no_stdlibxx" -eq 0 ]; then
+    if [ "$is_static" -eq 1 ]; then
+        extra_cxx_libs="-lc++ -lc++abi -lunwind -lm -lpthread"
+        sflags="-l-user-start"
+        eflags="-l-user-end"
+    elif [ "$is_static_libstdcxx" -eq 1 ]; then
+        extra_cxx_libs="-Wl,-Bstatic -lc++ -lc++abi -Wl,-Bdynamic -lunwind -lm -lpthread"
+        sflags="-l-user-start"
+        eflags="-l-user-end"
+    fi
+fi
+
+sys_libdirs=
+case "$raw_cc" in
+    *--target=*) ;;
+    *) sys_libdirs="-L/usr/local/lib -L/usr/lib" ;;
+esac
+
+exec $cxx $cc_rest \
+    -B"$thisdir" \
+    -fuse-ld=lovelibc-clang \
+    ${rt_res_dir:+-resource-dir} ${rt_res_dir:+"$rt_res_dir"} \
+    ${has_cxx:+-stdlib=libc++} \
+    $rt_lib_flag \
+    $unwind_flag \
+    -nostdinc \
+    -nostdinc++ \
+    --sysroot "$libc" \
+    -L-user-start \
+    -L"$libc_lib" \
+    ${use_cxx_lib:+-L} ${use_cxx_lib:+"$cxx_lib"} \
+    $sflags \
+    "$@" \
+    ${has_cxx:+-isystem} ${has_cxx:+"$cxx_inc"} \
+    -isystem "$libc_inc" \
+    ${res_inc:+-isystem} ${res_inc:+"$res_inc"} \
+    $extra_cxx_libs \
+    $eflags \
+    $sys_libdirs \
+    -L-user-end

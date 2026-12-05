@@ -33,6 +33,8 @@ typedef enum nss_status nss_gethostbyname3_r(const char *, int,
 typedef enum nss_status nss_gethostbyname4_r(const char *,
 	struct gaih_addrtuple **, char *, size_t, int *, int *, int32_t *);
 
+int __nss_configure_lookup(const char *, const char *);
+
 #ifdef __cplusplus
 }
 #endif

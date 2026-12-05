@@ -190,6 +190,10 @@ obj/%-clang: $(srcdir)/tools/%-clang.in config.mak
 	sed -e 's!@CC@!$(WRAPCC_CLANG)!g' -e 's!@PREFIX@!$(prefix)!g' -e 's!@INCDIR@!$(includedir)!g' -e 's!@LIBDIR@!$(libdir)!g' -e 's!@LDSO@!$(LDSO_PATHNAME)!g' $< > $@
 	chmod +x $@
 
+obj/lovelibc-clang++: $(srcdir)/tools/lovelibc-clang++.in config.mak
+	sed -e 's!@CC@!$(WRAPCC_CLANG)!g' -e 's!@PREFIX@!$(prefix)!g' -e 's!@INCDIR@!$(includedir)!g' -e 's!@LIBDIR@!$(libdir)!g' -e 's!@LDSO@!$(LDSO_PATHNAME)!g' $< > $@
+	chmod +x $@
+
 obj/lovelibc-run: $(srcdir)/tools/lovelibc-run.in config.mak
 	sed -e 's!@LDSO@!$(LDSO_PATHNAME)!g' -e 's!@LIBDIR@!$(libdir)!g' $< > $@
 	chmod +x $@

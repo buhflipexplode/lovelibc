@@ -99,7 +99,12 @@ for sym in \
 	getrpcent_r getrpcbyname_r getrpcbynumber_r \
 	ruserok ruserok_af iruserok iruserok_af \
 	__gnu_basename __xpg_basename \
-	isinff isnanf
+	isinff isnanf \
+	isinf isnan isinfl isnanl \
+	qecvt qfcvt qgcvt \
+	rcmd rcmd_af clntunix_create \
+	__nss_configure_lookup __ptsname_r_chk getpt \
+	fgetpwent_r fgetspent_r getutmpx getutmp group_member
 do
 	check_sym "$sym"
 done
@@ -131,7 +136,9 @@ if [ "$ARCH" = "i386" ]; then
 		__clock_getres64 __pthread_cond_timedwait64 __fcntl_time64 \
 		__ioctl_time64 __getsockopt64 __setsockopt64 __recvmsg64 \
 		__sendmsg64 __prctl_time64 __stat64_time64 __fstat64_time64 \
-		__lstat64_time64 __fstatat64_time64 __getrusage64 __shmctl64
+		__lstat64_time64 __fstatat64_time64 __getrusage64 __shmctl64 \
+		__divdi3 __udivdi3 __moddi3 __umoddi3 \
+		__register_frame __deregister_frame
 	do
 		check_sym "$t64sym"
 	done
@@ -231,6 +238,27 @@ EOF
 		exit 1
 	fi
 	rm -rf "$HDR_TMPD"
+fi
+
+if command -v clang++ >/dev/null 2>&1; then
+	CXX_TARGET=""
+	case "$ARCH" in
+		x86_64) CXX_TARGET="--target=x86_64-linux-musl" ;;
+		i386) CXX_TARGET="--target=i386-linux-musl" ;;
+		aarch64) CXX_TARGET="--target=aarch64-linux-musl" ;;
+	esac
+	CXX_HDR_TMPD="$(mktemp -d)"
+	cat > "$CXX_HDR_TMPD/isoc23_stdlib.cpp" <<'EOF'
+#include <stdlib.h>
+long test_isoc23_cxx(const char *s) {
+	return strtol(s, NULL, 10)
+		+ (long)strtoul(s, NULL, 10)
+		+ (long)strtoll(s, NULL, 10)
+		+ (long)strtoull(s, NULL, 10);
+}
+EOF
+	clang++ $CXX_TARGET -D_ISOC23_SOURCE -std=c++20 -nostdinc -nostdinc++ -isystem "$INC" -Wall -Wextra -Werror -fsyntax-only "$CXX_HDR_TMPD/isoc23_stdlib.cpp"
+	rm -rf "$CXX_HDR_TMPD"
 fi
 
 HOST_ARCH="$(uname -m)"
@@ -1268,6 +1296,40 @@ EOF
 	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/dl_soname_sig.c" -o "$TMPD/dl_soname_sig" -ldl
 	"$LIBC" "$TMPD/dl_soname_sig" "$TMPD/soname_sub/libdep.so" "$TMPD/soname_user/libuser.so" | grep -qx "DL_SONAME_SIG_RESTORER_OK"
 
+	cat > "$TMPD/atexit_dso.c" <<'EOF'
+#include <stdlib.h>
+static int *dso_cleanup_flag = NULL;
+static void dso_cleanup(void) {
+	if (dso_cleanup_flag) *dso_cleanup_flag += 1;
+}
+void register_dso_atexit(int *flag) {
+	dso_cleanup_flag = flag;
+	atexit(dso_cleanup);
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/atexit_dso.c" -o "$TMPD/libatexit_dso.so"
+	cat > "$TMPD/atexit_main.c" <<'EOF'
+#include <assert.h>
+#include <dlfcn.h>
+#include <stdio.h>
+int main(int argc, char **argv) {
+	assert(argc >= 2);
+	int cleaned = 0;
+	void *h = dlopen(argv[1], RTLD_NOW);
+	assert(h != NULL);
+	void (*reg)(int *) = (void (*)(int *))dlsym(h, "register_dso_atexit");
+	assert(reg != NULL);
+	reg(&cleaned);
+	assert(cleaned == 0);
+	assert(dlclose(h) == 0);
+	assert(cleaned == 1);
+	puts("ATEXIT_DLCLOSE_OK");
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/atexit_main.c" -o "$TMPD/atexit_main" -ldl
+	"$LIBC" "$TMPD/atexit_main" "$TMPD/libatexit_dso.so" | grep -qx "ATEXIT_DLCLOSE_OK"
+
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
 	if [ "$ARCH" = "i386" ] && [ -x "$PREFIX/bin/musl-clang" ]; then
@@ -1374,6 +1436,8 @@ extern int __gettimeofday64(struct timeval *, void *);
 extern int __select64(int, fd_set *, fd_set *, fd_set *, struct timeval *);
 extern int __fcntl_time64(int, int, ...);
 extern int __prctl_time64(int, ...);
+extern void __register_frame(const void *);
+extern void __deregister_frame(const void *);
 
 int main(int argc, char **argv) {
 	assert(argc >= 2);
@@ -1443,10 +1507,17 @@ int main(int argc, char **argv) {
 	char pname[16] = {0};
 	assert(__prctl_time64(PR_GET_NAME, pname, 0, 0, 0) == 0 && pname[0] != 0);
 
+	static const unsigned int eh_zero = 0;
+	__register_frame(&eh_zero);
+	__deregister_frame(&eh_zero);
+
 	puts("I386_TIME64_OK");
 	return 0;
 }
 EOF
+			if [ -n "$READELF_TOOL" ]; then
+				! "$READELF_TOOL" -r "$LIBC" | grep -q "TLS_DTPMOD"
+			fi
 			"$PREFIX/bin/musl-clang" -O2 -Wall -Werror -Wl,--image-base=0x08048000 "$I386_TMPD/time64_i386.c" -o "$I386_TMPD/time64_i386"
 			$I386_RUN "$LIBC" "$I386_TMPD/time64_i386" "$I386_TMPD" | grep -qx "I386_TIME64_OK"
 			rm -rf "$I386_TMPD"

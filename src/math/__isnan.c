@@ -1,4 +1,5 @@
 #include "libm.h"
+#include "libc.h"
 
 int __isnan(double x)
 {
@@ -8,3 +9,5 @@ int __isnan(double x)
 	} u = { x };
 	return (u.i & (-1ULL >> 1)) > (0x7ffULL << 52);
 }
+
+weak_alias(__isnan, isnan);

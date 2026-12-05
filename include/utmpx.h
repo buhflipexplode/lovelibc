@@ -55,6 +55,11 @@ int utmpxname(const char *);
 #define ACCOUNTING 9
 #endif
 
+#ifdef _GNU_SOURCE
+void getutmpx(const struct utmpx *, struct utmpx *);
+void getutmp(const struct utmpx *, struct utmpx *);
+#endif
+
 #define EMPTY           0
 #define RUN_LVL         1
 #define BOOT_TIME       2

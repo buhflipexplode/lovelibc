@@ -1,4 +1,5 @@
 #include "libm.h"
+#include "libc.h"
 
 #if LDBL_MANT_DIG == 53 && LDBL_MAX_EXP == 1024
 int __isinfl(long double x)
@@ -33,3 +34,5 @@ int __isinfl(long double x)
 	return sign ? -1 : 1;
 }
 #endif
+
+weak_alias(__isinfl, isinfl);

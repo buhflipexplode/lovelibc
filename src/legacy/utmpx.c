@@ -2,6 +2,7 @@
 #include <utmpx.h>
 #include <stddef.h>
 #include <errno.h>
+#include <string.h>
 
 void endutxent(void)
 {
@@ -50,3 +51,15 @@ weak_alias(pututxline, pututline);
 weak_alias(updwtmpx, updwtmp);
 weak_alias(__utmpxname, utmpname);
 weak_alias(__utmpxname, utmpxname);
+
+void getutmpx(const struct utmpx *ut, struct utmpx *utx)
+{
+	if (utx != ut)
+		memcpy(utx, ut, sizeof *utx);
+}
+
+void getutmp(const struct utmpx *utx, struct utmpx *ut)
+{
+	if (ut != utx)
+		memcpy(ut, utx, sizeof *ut);
+}

@@ -201,6 +201,7 @@ pid_t gettid(void);
 #define CLOSE_RANGE_CLOEXEC (1U << 2)
 int close_range(unsigned int, unsigned int, int);
 int execveat(int, const char *, char *const [], char *const [], int);
+int group_member(gid_t);
 #ifndef TEMP_FAILURE_RETRY
 #define TEMP_FAILURE_RETRY(expression) \
 	(__extension__ \

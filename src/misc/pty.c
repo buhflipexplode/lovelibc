@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include "syscall.h"
+#include "libc.h"
 
 int posix_openpt(int flags)
 {
@@ -33,3 +34,14 @@ int __ptsname_r(int fd, char *buf, size_t len)
 }
 
 weak_alias(__ptsname_r, ptsname_r);
+
+int getpt(void)
+{
+	return posix_openpt(O_RDWR);
+}
+
+int __ptsname_r_chk(int fd, char *buf, size_t buflen, size_t bos)
+{
+	if (buflen > bos) __chk_fail();
+	return __ptsname_r(fd, buf, buflen);
+}

@@ -203,6 +203,7 @@ size_t memalignment(const void *);
 
 #ifdef _GNU_SOURCE
 int ptsname_r(int, char *, size_t);
+int getpt(void);
 char *ecvt(double, int, int *, int *);
 char *fcvt(double, int, int *, int *);
 char *gcvt(double, int, char *);
@@ -212,6 +213,12 @@ float strtof_l(const char *__restrict, char **__restrict, struct __locale_struct
 double strtod_l(const char *__restrict, char **__restrict, struct __locale_struct *);
 long double strtold_l(const char *__restrict, char **__restrict, struct __locale_struct *);
 char *canonicalize_file_name(const char *);
+#endif
+
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+char *qecvt(long double, int, int *, int *);
+char *qfcvt(long double, int, int *, int *);
+char *qgcvt(long double, int, char *);
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)
@@ -284,10 +291,10 @@ long __isoc23_strtol(const char *__restrict, char **__restrict, int);
 unsigned long __isoc23_strtoul(const char *__restrict, char **__restrict, int);
 long long __isoc23_strtoll(const char *__restrict, char **__restrict, int);
 unsigned long long __isoc23_strtoull(const char *__restrict, char **__restrict, int);
-__REDIR(strtol, __isoc23_strtol);
-__REDIR(strtoul, __isoc23_strtoul);
-__REDIR(strtoll, __isoc23_strtoll);
-__REDIR(strtoull, __isoc23_strtoull);
+long strtol(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtol");
+unsigned long strtoul(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtoul");
+long long strtoll(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtoll");
+unsigned long long strtoull(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtoull");
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 long long strtoq(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtoll");
 unsigned long long strtouq(const char *__restrict, char **__restrict, int) __asm__("__isoc23_strtoull");
@@ -311,6 +318,7 @@ unsigned long long strtoull_l(const char *__restrict, char **__restrict, int, st
 #endif
 
 #ifdef __FORTIFY_LEVEL
+int __ptsname_r_chk(int, char *, size_t, size_t);
 int __wctomb_chk(char *, wchar_t, size_t);
 size_t __mbstowcs_chk(wchar_t *__restrict, const char *__restrict, size_t, size_t);
 size_t __wcstombs_chk(char *__restrict, const wchar_t *__restrict, size_t, size_t);

@@ -41,8 +41,8 @@ for x ; do
             file=lib${x#-l}.a
             set -- "$@" $($cc -print-file-name=$file)
             ;;
-        -lc)
-            set -- "$@" -lc
+        -lc++|-lc++abi|-lunwind|-l:libunwind.a|-lm|-lpthread|-lrt|-ldl|-lc)
+            set -- "$@" "$x"
             ;;
         -l*)
             test "$userlink" && set -- "$@" "$x"

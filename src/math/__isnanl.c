@@ -1,4 +1,5 @@
 #include "libm.h"
+#include "libc.h"
 
 #if LDBL_MANT_DIG == 53 && LDBL_MAX_EXP == 1024
 int __isnanl(long double x)
@@ -26,3 +27,5 @@ int __isnanl(long double x)
 	return e == 0x7fff && (u.i2.lo | u.i2.hi) != 0;
 }
 #endif
+
+weak_alias(__isnanl, isnanl);

@@ -60,6 +60,8 @@ void __unregister_at_quick_exit_range(size_t, size_t);
 weak_alias(dummy_unregister, __unregister_at_quick_exit);
 weak_alias(dummy_unregister_range, __unregister_at_quick_exit_range);
 
+static void call(void *p);
+
 static void cxa_finalize_match(void *dso, size_t start, size_t len)
 {
 	struct fl *fl;
@@ -73,7 +75,8 @@ restart:
 			int match = dso
 				? (fl->dso[idx] == dso)
 				: (((size_t)(uintptr_t)fl->dso[idx] - start < len)
-				   || ((size_t)(uintptr_t)func - start < len));
+				   || ((size_t)(uintptr_t)func - start < len)
+				   || (func == call && (size_t)(uintptr_t)fl->a[idx] - start < len));
 			if (!match) continue;
 			void *arg = fl->a[idx];
 			fl->f[idx] = 0;

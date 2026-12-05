@@ -1,4 +1,5 @@
 #include "libm.h"
+#include "libc.h"
 
 int __isinf(double x)
 {
@@ -10,3 +11,5 @@ int __isinf(double x)
 		return 0;
 	return (u.i >> 63) ? -1 : 1;
 }
+
+weak_alias(__isinf, isinf);
