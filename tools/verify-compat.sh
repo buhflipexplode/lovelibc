@@ -1613,6 +1613,15 @@ EOF
 		"$TMPD/m6_compat_reg_lc" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
 	fi
 
+	cat > "$TMPD/empty_xopen_test.c" <<'EOF'
+#define _XOPEN_SOURCE
+#include <pthread.h>
+#include <spawn.h>
+int main(void) { return 0; }
+EOF
+	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/empty_xopen_test.c" -o "$TMPD/empty_xopen_test"
+	"$LIBC" "$TMPD/empty_xopen_test"
+
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
 	if [ "$ARCH" = "i386" ] && [ -x "$PREFIX/bin/musl-clang" ]; then
