@@ -11,7 +11,7 @@ int pthread_kill(pthread_t t, int sig)
 	__block_all_sigs(&set);
 	LOCK(t->killlock);
 	r = t->tid ? -__syscall(SYS_tgkill, __syscall(SYS_getpid), t->tid, sig)
-		: (sig+0U >= _NSIG ? EINVAL : 0);
+		: (sig+0U >= _NSIG ? EINVAL : ESRCH);
 	UNLOCK(t->killlock);
 	__restore_sigs(&set);
 	return r;

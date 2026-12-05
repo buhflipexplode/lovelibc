@@ -5378,6 +5378,63 @@ static void *do_dlsym(struct dso *p, const char *s, const char *v, int has_ver, 
 	return resolved;
 }
 
+static const char *ldso_dladdr_fname(void)
+{
+	static char buf[PATH_MAX];
+	static volatile int state;
+	static const char *cached;
+
+	if (state == 2) {
+		a_barrier();
+		return cached;
+	}
+	while (a_cas(&state, 0, 1) != 0) {
+		if (state == 2) {
+			a_barrier();
+			return cached;
+		}
+		a_spin();
+	}
+
+	const char *name = ldso.name;
+	const char *slash = name ? strrchr(name, '/') : 0;
+	const char *base = slash ? slash + 1 : name;
+	if (base && !strncmp(base, "libc.so", 7) && (!base[7] || base[7] == '.')) {
+		cached = name;
+	} else if (name && name[0] == '/') {
+		char cur[PATH_MAX], link[PATH_MAX];
+		size_t n = strnlen(name, sizeof cur);
+		if (n < sizeof cur) {
+			memcpy(cur, name, n + 1);
+			for (int hop = 0; hop < 8; hop++) {
+				ssize_t r = __syscall(SYS_readlinkat, AT_FDCWD, cur, link, sizeof link - 1);
+				if (r <= 0) break;
+				link[r] = 0;
+				if (link[0] == '/') {
+					memcpy(cur, link, (size_t)r + 1);
+				} else {
+					char *s = strrchr(cur, '/');
+					size_t dirlen = s ? (size_t)(s - cur + 1) : 0;
+					if (dirlen + (size_t)r >= sizeof cur) break;
+					memcpy(cur + dirlen, link, (size_t)r + 1);
+				}
+				const char *cs = strrchr(cur, '/');
+				const char *cb = cs ? cs + 1 : cur;
+				if (!strncmp(cb, "libc.so", 7) && (!cb[7] || cb[7] == '.')) {
+					memcpy(buf, cur, strlen(cur) + 1);
+					cached = buf;
+					break;
+				}
+			}
+		}
+		if (!cached) cached = ldso.shortname ? ldso.shortname : name;
+	} else {
+		cached = ldso.shortname ? ldso.shortname : name;
+	}
+	a_store(&state, 2);
+	return cached;
+}
+
 static int do_dladdr(const void *addr_arg, Dl_info *info, void **extra_info, int flags)
 {
 	size_t addr = (size_t)addr_arg;
@@ -5437,7 +5494,7 @@ static int do_dladdr(const void *addr_arg, Dl_info *info, void **extra_info, int
 			break;
 	}
 
-	info->dli_fname = p->name;
+	info->dli_fname = (p == &ldso) ? ldso_dladdr_fname() : p->name;
 	info->dli_fbase = p->map;
 
 	if (!best) {

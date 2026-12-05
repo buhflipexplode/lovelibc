@@ -102,5 +102,6 @@ int pthread_cancel(pthread_t t)
 			pthread_exit(PTHREAD_CANCELED);
 		return 0;
 	}
-	return pthread_kill(t, SIGCANCEL);
+	int r = pthread_kill(t, SIGCANCEL);
+	return r == ESRCH ? 0 : r;
 }

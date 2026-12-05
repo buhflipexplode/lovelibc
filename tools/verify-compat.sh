@@ -614,6 +614,16 @@ int main(void) {
 	assert(main_self_10 == (void *)pthread_self());
 #endif
 	pthread_barrier_wait(&tcb_bar);
+	int pk_rc = 0;
+	for (int pk_i = 0; pk_i < 200; pk_i++) {
+		pk_rc = pthread_kill(tcb_thr, 0);
+		if (pk_rc == ESRCH) break;
+		struct timespec pk_ts = { 0, 5000000 };
+		nanosleep(&pk_ts, NULL);
+	}
+	assert(pk_rc == ESRCH);
+	assert(pthread_kill(tcb_thr, -1) == EINVAL);
+	assert(pthread_cancel(tcb_thr) == 0);
 	assert(pthread_join(tcb_thr, NULL) == 0);
 	pthread_barrier_destroy(&tcb_bar);
 
@@ -909,6 +919,9 @@ EOF
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
+_Static_assert(FTW_F == 0 && FTW_D == 1 && FTW_DNR == 2 && FTW_NS == 3 &&
+               FTW_SL == 4 && FTW_DP == 5 && FTW_SLN == 6,
+               "FTW_* typeflag ABI mismatch");
 #include <glob.h>
 #include <gshadow.h>
 #include <link.h>
@@ -1379,7 +1392,10 @@ int main(int argc, char **argv) {
 	assert(old.sa_restorer != NULL);
 	Dl_info dli;
 	assert(dladdr((void *)(uintptr_t)old.sa_restorer, &dli) != 0);
-	assert(dli.dli_fbase != NULL);
+	assert(dli.dli_fbase != NULL && dli.dli_fname != NULL);
+	const char *dli_base = strrchr(dli.dli_fname, '/');
+	dli_base = dli_base ? dli_base + 1 : dli.dli_fname;
+	assert(strncmp(dli_base, "libc.so", 7) == 0 && (dli_base[7] == '\0' || dli_base[7] == '.'));
 	struct restorer_match rm = { (uintptr_t)old.sa_restorer, 0 };
 	assert(dl_iterate_phdr(find_restorer_phdr, &rm) == 1 && rm.found == 1);
 #endif
