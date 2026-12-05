@@ -65,7 +65,7 @@ for sym in \
 	__pthread_register_cancel pkey_get epoll_pwait2 fspick \
 	__cxa_at_quick_exit wcslcpy obstack_printf \
 	scandirat getttyent getpwent_r getprotobyname_r \
-	logf128 cabsf128 j0l monstartup _mcleanup \
+	logf128 cabsf128 j0l __monstartup monstartup moncontrol _mcleanup \
 	roundeven roundevenf roundevenl roundevenf128 \
 	feenableexcept fedisableexcept fegetexcept \
 	register_printf_specifier register_printf_function \
@@ -330,7 +330,9 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 extern void *__libc_stack_end;
 extern int __pthread_key_create(pthread_key_t *, void (*)(void *));
 extern double gamma(double);
+extern void __monstartup(unsigned long, unsigned long);
 extern void monstartup(unsigned long, unsigned long);
+extern void moncontrol(int);
 extern void _mcleanup(void);
 extern void _dl_get_tls_static_info(size_t *, size_t *);
 extern void *__libc_malloc(size_t);
@@ -429,7 +431,10 @@ int main(void) {
 	assert(fabs(gamma(5.0) - lgamma(5.0)) < 1e-12);
 
 	assert(__libc_stack_end != NULL);
+	__monstartup(0, 0);
 	monstartup(0, 0);
+	moncontrol(0);
+	moncontrol(1);
 	_mcleanup();
 
 	pthread_rwlockattr_t rwa;
