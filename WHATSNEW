@@ -2633,6 +2633,14 @@ runtime, networking, NSS, and headers:
 - header compatibility: <features.h> including <stdc-predef.h> for
   __STDC_ISO_10646__ under Clang, _GNU_SOURCE implying POSIX/XOPEN/BSD/
   DEFAULT/LARGEFILE64 defaults, +0 guards on _XOPEN_SOURCE/_POSIX_C_SOURCE,
+  __USE_FORTIFY_LEVEL and Clang extern gnu_inline fortify fixes,
   <sys/cdefs.h>, <sys/ptrace.h> enum __ptrace_request, _SC_LEVEL1..4_*
-  cache sysconf queries, sigevent._sigev_un._tid, loff_t, UAPI statx and
-  C++ header coordination, GNU/XPG basename, and TEMP_FAILURE_RETRY
+  cache sysconf queries, sigevent._sigev_un._tid, loff_t, UAPI statx,
+  <net/if.h>, <sys/prctl.h>, LFS64 <stdio.h> off_t, and C++ header
+  coordination, GNU/XPG basename, and TEMP_FAILURE_RETRY
+- additional extensions & runtime fixes: sgetspent/sgetspent_r,
+  getutent_r, _PATH_UTMPX/_PATH_WTMPX, __getlogin_r_chk,
+  posix_spawnattr_{set,get}cgroup_np (POSIX_SPAWN_SETCGROUP), extended
+  LC_PAPER..LC_IDENTIFICATION locale categories and _NL_* langinfo items,
+  rseq post-fork registration preservation, fts cycle-hash backward-shift
+  deletion, and re_compile_pattern buffer field initialization

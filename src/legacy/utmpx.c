@@ -125,6 +125,26 @@ struct utmpx *getutxent(void)
 	return ret;
 }
 
+int getutent_r(struct utmpx *buffer, struct utmpx **result)
+{
+	if (!buffer || !result) {
+		errno = EINVAL;
+		return -1;
+	}
+	*result = NULL;
+	LOCK(ut_lock);
+	if (ensure_open_locked(0) == 0) {
+		if (read_full(ut_fd, buffer, sizeof *buffer) == 1)
+			*result = buffer;
+	}
+	UNLOCK(ut_lock);
+	if (!*result) {
+		errno = ESRCH;
+		return -1;
+	}
+	return 0;
+}
+
 struct utmpx *getutxid(const struct utmpx *ut)
 {
 	struct utmpx *ret = NULL;

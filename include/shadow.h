@@ -30,8 +30,10 @@ void setspent(void);
 void endspent(void);
 struct spwd *getspent(void);
 struct spwd *fgetspent(FILE *);
+struct spwd *sgetspent(const char *);
 #ifdef _GNU_SOURCE
 int fgetspent_r(FILE *__restrict, struct spwd *__restrict, char *__restrict, size_t, struct spwd **__restrict);
+int sgetspent_r(const char *__restrict, struct spwd *__restrict, char *__restrict, size_t, struct spwd **__restrict);
 #endif
 int putspent(const struct spwd *, FILE *);
 

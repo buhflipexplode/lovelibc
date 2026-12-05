@@ -1,5 +1,6 @@
 #include <locale.h>
 #include <langinfo.h>
+#include <stdint.h>
 #include "locale_impl.h"
 
 static const char c_time[] =
@@ -35,8 +36,12 @@ char *__nl_langinfo_l(nl_item item, locale_t loc)
 	if (item == CODESET) return loc->cat[LC_CTYPE] ? "UTF-8" : "ASCII";
 
 	/* _NL_LOCALE_NAME extension */
-	if (idx == 65535 && cat < LC_ALL)
-		return loc->cat[cat] ? (char *)loc->cat[cat]->name : "C";
+	if (idx == 65535) {
+		if (cat < LC_ALL)
+			return loc->cat[cat] ? (char *)loc->cat[cat]->name : "C";
+		if (cat >= 7 && cat <= 12)
+			return "C";
+	}
 	
 	switch (cat) {
 	case LC_NUMERIC:
@@ -55,6 +60,30 @@ char *__nl_langinfo_l(nl_item item, locale_t loc)
 		if (idx > 3) return "";
 		str = c_messages;
 		break;
+	case 7:
+		if (idx == 0) return (char *)(uintptr_t)297;
+		if (idx == 1) return (char *)(uintptr_t)210;
+		if (idx == 2) return loc->cat[LC_CTYPE] ? "UTF-8" : "ASCII";
+		return "";
+	case 8:
+		if (idx == 0) return "%p%t%g%t%m%t%f";
+		if (idx == 6) return loc->cat[LC_CTYPE] ? "UTF-8" : "ASCII";
+		return "";
+	case 9:
+		if (idx == 0) return "%a%N%f%N%d%N%b%N%s %h %e %r%N%C-%z %T%N%c%N";
+		if (idx == 12) return loc->cat[LC_CTYPE] ? "UTF-8" : "ASCII";
+		return "";
+	case 10:
+		if (idx == 0) return "+%c %a %l";
+		if (idx == 4) return loc->cat[LC_CTYPE] ? "UTF-8" : "ASCII";
+		return "";
+	case 11:
+		if (idx == 0) return "\1";
+		if (idx == 1) return loc->cat[LC_CTYPE] ? "UTF-8" : "ASCII";
+		return "";
+	case 12:
+		if (idx == 15) return loc->cat[LC_CTYPE] ? "UTF-8" : "ASCII";
+		return "";
 	default:
 		return "";
 	}

@@ -26,7 +26,11 @@ void if_freenameindex (struct if_nameindex *);
 
 #include <sys/socket.h>
 
-#if (!defined(_LINUX_IF_H) && !defined(_UAPI_LINUX_IF_H)) || (defined(__UAPI_DEF_IF_NET_DEVICE_FLAGS) && !__UAPI_DEF_IF_NET_DEVICE_FLAGS)
+#if !defined(_UAPI_LINUX_IF_H) && !(defined(_LINUX_IF_H) && (defined(IFALIASZ) || defined(__UAPI_DEF_IF_NET_DEVICE_FLAGS)))
+#define __LOVELIBC_NEED_IF_DEFS 1
+#endif
+
+#if defined(__LOVELIBC_NEED_IF_DEFS) || (defined(__UAPI_DEF_IF_NET_DEVICE_FLAGS) && !__UAPI_DEF_IF_NET_DEVICE_FLAGS)
 #define IFF_UP	0x1
 #define IFF_BROADCAST 0x2
 #define IFF_DEBUG 0x4
@@ -47,7 +51,7 @@ void if_freenameindex (struct if_nameindex *);
 #define __UAPI_DEF_IF_NET_DEVICE_FLAGS                          0
 #endif
 
-#if (!defined(_LINUX_IF_H) && !defined(_UAPI_LINUX_IF_H)) || (defined(__UAPI_DEF_IF_NET_DEVICE_FLAGS_LOWER_UP_DORMANT_ECHO) && !__UAPI_DEF_IF_NET_DEVICE_FLAGS_LOWER_UP_DORMANT_ECHO)
+#if defined(__LOVELIBC_NEED_IF_DEFS) || (defined(__UAPI_DEF_IF_NET_DEVICE_FLAGS_LOWER_UP_DORMANT_ECHO) && !__UAPI_DEF_IF_NET_DEVICE_FLAGS_LOWER_UP_DORMANT_ECHO)
 #define IFF_LOWER_UP 0x10000
 #define IFF_DORMANT 0x20000
 #define IFF_ECHO 0x40000
@@ -73,7 +77,7 @@ struct ifaddr {
 #define ifa_broadaddr	ifa_ifu.ifu_broadaddr
 #define ifa_dstaddr	ifa_ifu.ifu_dstaddr
 
-#if (!defined(_LINUX_IF_H) && !defined(_UAPI_LINUX_IF_H)) || (defined(__UAPI_DEF_IF_IFMAP) && !__UAPI_DEF_IF_IFMAP)
+#if defined(__LOVELIBC_NEED_IF_DEFS) || (defined(__UAPI_DEF_IF_IFMAP) && !__UAPI_DEF_IF_IFMAP)
 struct ifmap {
 	unsigned long int mem_start;
 	unsigned long int mem_end;
@@ -86,13 +90,15 @@ struct ifmap {
 #define __UAPI_DEF_IF_IFMAP                                     0
 #endif
 
-#if (!defined(_LINUX_IF_H) && !defined(_UAPI_LINUX_IF_H)) || (defined(__UAPI_DEF_IF_IFNAMSIZ) && !__UAPI_DEF_IF_IFNAMSIZ)
+#if defined(__LOVELIBC_NEED_IF_DEFS) || (defined(__UAPI_DEF_IF_IFNAMSIZ) && !__UAPI_DEF_IF_IFNAMSIZ)
+#ifndef IFNAMSIZ
 #define IFNAMSIZ	IF_NAMESIZE
+#endif
 #undef __UAPI_DEF_IF_IFNAMSIZ
 #define __UAPI_DEF_IF_IFNAMSIZ                                  0
 #endif
 
-#if (!defined(_LINUX_IF_H) && !defined(_UAPI_LINUX_IF_H)) || (defined(__UAPI_DEF_IF_IFREQ) && !__UAPI_DEF_IF_IFREQ)
+#if defined(__LOVELIBC_NEED_IF_DEFS) || (defined(__UAPI_DEF_IF_IFREQ) && !__UAPI_DEF_IF_IFREQ)
 #define IFHWADDRLEN	6
 
 struct ifreq {
@@ -138,7 +144,7 @@ struct ifreq {
 #define _IOT_ifreq_short _IOT(_IOTS(char),IFNAMSIZ,_IOTS(short),1,0,0)
 #define _IOT_ifreq_int	_IOT(_IOTS(char),IFNAMSIZ,_IOTS(int),1,0,0)
 
-#if (!defined(_LINUX_IF_H) && !defined(_UAPI_LINUX_IF_H)) || (defined(__UAPI_DEF_IF_IFCONF) && !__UAPI_DEF_IF_IFCONF)
+#if defined(__LOVELIBC_NEED_IF_DEFS) || (defined(__UAPI_DEF_IF_IFCONF) && !__UAPI_DEF_IF_IFCONF)
 struct ifconf {
 	int ifc_len;		
 	union {
@@ -153,6 +159,7 @@ struct ifconf {
 #define __UAPI_DEF_IF_IFCONF                                    0
 #endif
 #define _IOT_ifconf _IOT(_IOTS(struct ifconf),1,0,0,0,0)
+#undef __LOVELIBC_NEED_IF_DEFS
 
 #endif
 

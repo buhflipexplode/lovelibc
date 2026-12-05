@@ -121,7 +121,7 @@ static int cycle_rehash(FTS *sp, size_t new_cap)
 	size_t mask = new_cap - 1;
 	for (size_t i = 0; i < ocap; i++) {
 		FTSENT *e = ot[i];
-		if (!e || e == (FTSENT *)(uintptr_t)-1)
+		if (!e)
 			continue;
 		size_t idx = (size_t)cycle_hash(e->fts_dev, e->fts_ino) & mask;
 		while (nt[idx])
@@ -138,17 +138,18 @@ static FTSENT *cycle_find(FTS *sp, FTSENT *p)
 {
 	if (sp->fts_cycle_ht && sp->fts_cycle_cap) {
 		FTSENT **ht = sp->fts_cycle_ht;
-		size_t mask = sp->fts_cycle_cap - 1;
+		size_t cap = sp->fts_cycle_cap;
+		size_t mask = cap - 1;
 		size_t idx = (size_t)cycle_hash(p->fts_dev, p->fts_ino) & mask;
-		for (;;) {
+		for (size_t step = 0; step < cap; step++) {
 			FTSENT *e = ht[idx];
 			if (!e)
 				return 0;
-			if (e != (FTSENT *)(uintptr_t)-1 &&
-			    e->fts_dev == p->fts_dev && e->fts_ino == p->fts_ino)
+			if (e->fts_dev == p->fts_dev && e->fts_ino == p->fts_ino)
 				return e;
 			idx = (idx + 1) & mask;
 		}
+		return 0;
 	}
 	for (FTSENT *a = p->fts_parent; a && a->fts_level >= FTS_ROOTLEVEL; a = a->fts_parent) {
 		if (a->fts_dev == p->fts_dev && a->fts_ino == p->fts_ino)
@@ -167,25 +168,21 @@ static int cycle_insert(FTS *sp, FTSENT *p)
 			return -1;
 	}
 	FTSENT **ht = sp->fts_cycle_ht;
-	size_t mask = sp->fts_cycle_cap - 1;
+	size_t cap = sp->fts_cycle_cap;
+	size_t mask = cap - 1;
 	size_t idx = (size_t)cycle_hash(p->fts_dev, p->fts_ino) & mask;
-	size_t tomb = (size_t)-1;
-	for (;;) {
+	for (size_t step = 0; step < cap; step++) {
 		FTSENT *e = ht[idx];
 		if (!e) {
-			size_t dst = (tomb != (size_t)-1) ? tomb : idx;
-			ht[dst] = p;
+			ht[idx] = p;
 			sp->fts_cycle_cnt++;
 			return 0;
 		}
-		if (e == (FTSENT *)(uintptr_t)-1) {
-			if (tomb == (size_t)-1)
-				tomb = idx;
-		} else if (e == p) {
+		if (e == p)
 			return 0;
-		}
 		idx = (idx + 1) & mask;
 	}
+	return -1;
 }
 
 static void cycle_remove(FTS *sp, FTSENT *p)
@@ -193,14 +190,25 @@ static void cycle_remove(FTS *sp, FTSENT *p)
 	if (!sp->fts_cycle_ht || !sp->fts_cycle_cap)
 		return;
 	FTSENT **ht = sp->fts_cycle_ht;
-	size_t mask = sp->fts_cycle_cap - 1;
+	size_t cap = sp->fts_cycle_cap;
+	size_t mask = cap - 1;
 	size_t idx = (size_t)cycle_hash(p->fts_dev, p->fts_ino) & mask;
-	for (;;) {
+	for (size_t step = 0; step < cap; step++) {
 		FTSENT *e = ht[idx];
 		if (!e)
 			return;
 		if (e == p) {
-			ht[idx] = (FTSENT *)(uintptr_t)-1;
+			size_t hole = idx;
+			size_t cur = (hole + 1) & mask;
+			while (ht[cur]) {
+				size_t home = (size_t)cycle_hash(ht[cur]->fts_dev, ht[cur]->fts_ino) & mask;
+				if (((hole - home) & mask) < ((cur - home) & mask)) {
+					ht[hole] = ht[cur];
+					hole = cur;
+				}
+				cur = (cur + 1) & mask;
+			}
+			ht[hole] = 0;
 			if (sp->fts_cycle_cnt)
 				sp->fts_cycle_cnt--;
 			return;

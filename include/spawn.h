@@ -23,6 +23,7 @@ struct sched_param;
 #define POSIX_SPAWN_SETSCHEDULER 32
 #define POSIX_SPAWN_USEVFORK 64
 #define POSIX_SPAWN_SETSID 128
+#define POSIX_SPAWN_SETCGROUP 256
 
 typedef struct {
 	int __flags;
@@ -30,7 +31,8 @@ typedef struct {
 	sigset_t __def, __mask;
 	int __prio, __pol;
 	void *__fn;
-	char __pad[64-sizeof(void *)];
+	int __cgroup;
+	char __pad[64-sizeof(void *)-sizeof(int)];
 } posix_spawnattr_t;
 
 typedef struct {
@@ -82,6 +84,8 @@ int posix_spawn_file_actions_addfchdir(posix_spawn_file_actions_t *, int);
 int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *__restrict, const char *__restrict);
 int posix_spawn_file_actions_addfchdir_np(posix_spawn_file_actions_t *, int);
 int posix_spawn_file_actions_addclosefrom_np(posix_spawn_file_actions_t *, int);
+int posix_spawnattr_setcgroup_np(posix_spawnattr_t *, int);
+int posix_spawnattr_getcgroup_np(const posix_spawnattr_t *__restrict, int *__restrict);
 int pidfd_spawn(int *__restrict, const char *__restrict,
 	const posix_spawn_file_actions_t *__restrict,
 	const posix_spawnattr_t *__restrict,

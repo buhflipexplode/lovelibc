@@ -121,7 +121,6 @@ void __rseq_unregister_thread(void)
 void __rseq_fork_child(void)
 {
 	struct rseq_abi *r;
-	uint32_t saved_cpu;
 	long ret;
 	if (!__rseq_tls_reserve) return;
 	r = (struct rseq_abi *)(__get_tp() + __rseq_offset);
@@ -129,19 +128,12 @@ void __rseq_fork_child(void)
 		r->cpu_id = (uint32_t)-2;
 		return;
 	}
-	saved_cpu = r->cpu_id;
-	r->cpu_id = (uint32_t)-1;
 #ifdef SYS_rseq
+	/* Do not clobber r->cpu_id while rseq may already be registered
+	 * (Linux >= 5.11 preserves rseq registration across fork). */
 	ret = __syscall(SYS_rseq, r, rseq_reg_len, 0, RSEQ_SIG);
-	if (ret == 0) {
-		r->rseq_cs = 0;
-		r->flags = 0;
+	if (ret == 0 || ret == -EBUSY)
 		return;
-	}
-	if (ret == -EBUSY) {
-		r->cpu_id = saved_cpu;
-		return;
-	}
 #endif
 	r->cpu_id = (uint32_t)-2;
 }

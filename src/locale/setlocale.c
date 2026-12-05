@@ -6,8 +6,10 @@
 #include "lock.h"
 
 #define LC_EXT_CNT 12
+#define LC_EXT_EXTRA (LC_EXT_CNT - LC_ALL)
 
 static char buf[LC_EXT_CNT*(sizeof("LC_IDENTIFICATION=")+LOCALE_NAME_MAX)];
+static const struct __locale_map *ext_cats[LC_EXT_EXTRA];
 
 static const char *const lc_names[LC_EXT_CNT] = {
 	[LC_CTYPE]    = "LC_CTYPE",
@@ -28,7 +30,7 @@ char *setlocale(int cat, const char *name)
 {
 	const struct __locale_map *lm;
 
-	if ((unsigned)cat > LC_ALL) return 0;
+	if ((unsigned)cat > LC_ALL + LC_EXT_EXTRA) return 0;
 
 	LOCK(__locale_lock);
 
@@ -40,6 +42,8 @@ char *setlocale(int cat, const char *name)
 		int i;
 		if (name) {
 			struct __locale_struct tmp_locale = libc.global_locale;
+			const struct __locale_map *tmp_ext[LC_EXT_EXTRA];
+			memcpy(tmp_ext, ext_cats, sizeof tmp_ext);
 			char part[LOCALE_NAME_MAX+1] = "C.UTF-8";
 			if (strchr(name, '=')) {
 				const char *p = name;
@@ -64,14 +68,15 @@ char *setlocale(int cat, const char *name)
 					}
 					memcpy(part, eq + 1, z - (eq + 1));
 					part[z - (eq + 1)] = 0;
-					if (cat_idx < LC_ALL) {
-						lm = __get_locale(cat_idx, part);
-						if (lm == LOC_MAP_FAILED) {
-							UNLOCK(__locale_lock);
-							return 0;
-						}
-						tmp_locale.cat[cat_idx] = lm;
+					lm = __get_locale(cat_idx < LC_ALL ? cat_idx : LC_CTYPE, part);
+					if (lm == LOC_MAP_FAILED) {
+						UNLOCK(__locale_lock);
+						return 0;
 					}
+					if (cat_idx < LC_ALL)
+						tmp_locale.cat[cat_idx] = lm;
+					else
+						tmp_ext[cat_idx - LC_ALL] = lm;
 					p = *z ? z + 1 : z;
 				}
 			} else {
@@ -90,8 +95,13 @@ char *setlocale(int cat, const char *name)
 					}
 					tmp_locale.cat[i] = lm;
 				}
+				lm = __get_locale(LC_CTYPE, part);
+				if (lm == LOC_MAP_FAILED) lm = tmp_locale.cat[0];
+				for (i=0; i<LC_EXT_EXTRA; i++)
+					tmp_ext[i] = lm;
 			}
 			libc.global_locale = tmp_locale;
+			memcpy(ext_cats, tmp_ext, sizeof ext_cats);
 		}
 		char *s = buf;
 		const char *single = libc.global_locale.cat[0]
@@ -99,11 +109,11 @@ char *setlocale(int cat, const char *name)
 		int same = 0;
 		for (i=0; i<LC_EXT_CNT; i++) {
 			const struct __locale_map *lm = i < LC_ALL
-				? libc.global_locale.cat[i] : 0;
+				? libc.global_locale.cat[i] : ext_cats[i - LC_ALL];
 			const char *part = lm ? lm->name : "C";
 			size_t kl = strlen(lc_names[i]);
 			size_t vl = strlen(part);
-			if (i < LC_ALL && lm == libc.global_locale.cat[0]) same++;
+			if (lm == libc.global_locale.cat[0]) same++;
 			memcpy(s, lc_names[i], kl);
 			s[kl] = '=';
 			memcpy(s+kl+1, part, vl);
@@ -112,7 +122,24 @@ char *setlocale(int cat, const char *name)
 		}
 		*--s = 0;
 		UNLOCK(__locale_lock);
-		return same==LC_ALL ? (char *)single : buf;
+		return same==LC_EXT_CNT ? (char *)single : buf;
+	}
+
+	if (cat > LC_ALL) {
+		int idx = cat - (LC_ALL + 1);
+		if (name) {
+			lm = __get_locale(LC_CTYPE, name);
+			if (lm == LOC_MAP_FAILED) {
+				UNLOCK(__locale_lock);
+				return 0;
+			}
+			ext_cats[idx] = lm;
+		} else {
+			lm = ext_cats[idx];
+		}
+		char *ret = lm ? (char *)lm->name : "C";
+		UNLOCK(__locale_lock);
+		return ret;
 	}
 
 	if (name) {

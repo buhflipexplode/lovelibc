@@ -11,7 +11,8 @@ int posix_spawnattr_setflags(posix_spawnattr_t *attr, short flags)
 		POSIX_SPAWN_SETSCHEDPARAM |
 		POSIX_SPAWN_SETSCHEDULER |
 		POSIX_SPAWN_USEVFORK |
-		POSIX_SPAWN_SETSID;
+		POSIX_SPAWN_SETSID |
+		POSIX_SPAWN_SETCGROUP;
 	if (flags & ~all_flags) return EINVAL;
 	attr->__flags = flags;
 	return 0;

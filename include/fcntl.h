@@ -32,10 +32,8 @@ struct flock {
 
 int creat(const char *, mode_t);
 int fcntl(int, int, ...);
-#if !defined(__clang__) || !defined(__FORTIFY_LEVEL)
 int open(const char *, int, ...);
 int openat(int, const char *, int, ...);
-#endif
 int posix_fadvise(int, off_t, off_t, int);
 int posix_fallocate(int, off_t, off_t);
 
@@ -229,7 +227,7 @@ ssize_t tee(int, int, size_t, unsigned);
 #define F_SETLK64 F_SETLK
 #define F_SETLKW64 F_SETLKW
 #define flock64 flock
-#ifndef __FORTIFY_LEVEL
+#if !defined(__FORTIFY_LEVEL) || defined(__clang__)
 #define open64 open
 #define openat64 openat
 #endif
@@ -244,33 +242,12 @@ int lockf64(int, int, off_t);
 #endif
 #endif
 
-#ifdef __FORTIFY_LEVEL
+#if defined(__FORTIFY_LEVEL) && !defined(__clang__)
 int __open_2(const char *, int);
 int __openat_2(int, const char *, int);
 int __fortify_open(const char *, int, ...) __asm__("open");
 int __fortify_openat(int, const char *, int, ...) __asm__("openat");
 
-#ifdef __clang__
-__fortify_inline int open(const char *__p, int __f)
-{
-	return __open_2(__p, __f);
-}
-
-__fortify_inline int open(const char *__p, int __f, mode_t __m)
-{
-	return __fortify_open(__p, __f, __m);
-}
-
-__fortify_inline int openat(int __fd, const char *__p, int __f)
-{
-	return __openat_2(__fd, __p, __f);
-}
-
-__fortify_inline int openat(int __fd, const char *__p, int __f, mode_t __m)
-{
-	return __fortify_openat(__fd, __p, __f, __m);
-}
-#else
 __fortify_inline int open(const char *__p, int __f, ...)
 {
 	if (__builtin_va_arg_pack_len() < 1)
@@ -284,7 +261,6 @@ __fortify_inline int openat(int __fd, const char *__p, int __f, ...)
 		return __openat_2(__fd, __p, __f);
 	return __fortify_openat(__fd, __p, __f, __builtin_va_arg_pack());
 }
-#endif
 
 #if defined(_LARGEFILE64_SOURCE)
 int __open64_2(const char *, int);
@@ -292,27 +268,6 @@ int __openat64_2(int, const char *, int);
 int __fortify_open64(const char *, int, ...) __asm__("open64");
 int __fortify_openat64(int, const char *, int, ...) __asm__("openat64");
 
-#ifdef __clang__
-__fortify_inline int open64(const char *__p, int __f)
-{
-	return __open64_2(__p, __f);
-}
-
-__fortify_inline int open64(const char *__p, int __f, mode_t __m)
-{
-	return __fortify_open64(__p, __f, __m);
-}
-
-__fortify_inline int openat64(int __fd, const char *__p, int __f)
-{
-	return __openat64_2(__fd, __p, __f);
-}
-
-__fortify_inline int openat64(int __fd, const char *__p, int __f, mode_t __m)
-{
-	return __fortify_openat64(__fd, __p, __f, __m);
-}
-#else
 __fortify_inline int open64(const char *__p, int __f, ...)
 {
 	if (__builtin_va_arg_pack_len() < 1)
@@ -326,7 +281,6 @@ __fortify_inline int openat64(int __fd, const char *__p, int __f, ...)
 		return __openat64_2(__fd, __p, __f);
 	return __fortify_openat64(__fd, __p, __f, __builtin_va_arg_pack());
 }
-#endif
 #endif
 #endif
 

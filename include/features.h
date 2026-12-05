@@ -64,6 +64,7 @@
 #else
 #define __FORTIFY_LEVEL 1
 #endif
+#define __USE_FORTIFY_LEVEL __FORTIFY_LEVEL
 
 #if defined(__has_builtin)
 #define __fortify_has_builtin(x) __has_builtin(x)
@@ -87,11 +88,7 @@
 
 #ifdef __clang__
 #define __fortify_inline static __inline__ __attribute__((__always_inline__, __unused__, __overloadable__))
-#if __fortify_has_attribute(__enable_if__)
-#define __fortify_gnu_inline static __inline__ __attribute__((__always_inline__, __unused__, __overloadable__, __enable_if__(1, "")))
-#else
 #define __fortify_gnu_inline extern __inline__ __attribute__((__always_inline__, __gnu_inline__))
-#endif
 #if __FORTIFY_LEVEL >= 3 && __fortify_has_attribute(__pass_dynamic_object_size__)
 #define __fortify_pos(n) __attribute__((__pass_dynamic_object_size__(n)))
 #elif __fortify_has_attribute(__pass_object_size__)

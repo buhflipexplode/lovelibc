@@ -1143,8 +1143,11 @@ const char *re_compile_pattern(const char *pattern, size_t length,
 	bufp->syntax = c.syntax;
 	bufp->re_nsub = prog->re_nsub;
 	bufp->can_be_null = prog->can_be_null;
+	bufp->regs_allocated = REGS_UNALLOCATED;
 	bufp->fastmap_accurate = 0;
 	bufp->no_sub = (c.syntax & RE_NO_SUB) ? 1 : 0;
+	bufp->not_bol = 0;
+	bufp->not_eol = 0;
 	bufp->newline_anchor = 1;
 	return NULL;
 

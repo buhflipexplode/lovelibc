@@ -521,6 +521,7 @@ size_t __confstr_chk(int, char *, size_t, size_t);
 int __getgroups_chk(int, gid_t [], size_t);
 int __ttyname_r_chk(int, char *, size_t, size_t);
 int __gethostname_chk(char *, size_t, size_t);
+int __getlogin_r_chk(char *, size_t, size_t);
 
 ssize_t __fortify_read(int, void *, size_t) __asm__("read");
 ssize_t __fortify_pread(int, void *, size_t, off_t) __asm__("pread");
@@ -606,6 +607,15 @@ __fortify_inline int gethostname(char *const __buf __fortify_pos1, size_t __len)
 	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
 		return __gethostname_chk(__buf, __len, __sz);
 	return __fortify_gethostname(__buf, __len);
+}
+
+int __fortify_getlogin_r(char *, size_t) __asm__("getlogin_r");
+__fortify_inline int getlogin_r(char *const __buf __fortify_pos1, size_t __len)
+{
+	size_t __sz = __bos(__buf);
+	if (__sz != (size_t)-1 && (!__builtin_constant_p(__len) || __len > __sz))
+		return __getlogin_r_chk(__buf, __len, __sz);
+	return __fortify_getlogin_r(__buf, __len);
 }
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)

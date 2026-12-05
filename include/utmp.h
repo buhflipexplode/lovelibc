@@ -27,6 +27,7 @@ struct lastlog {
 
 void         endutent(void);
 struct utmp *getutent(void);
+int          getutent_r(struct utmp *, struct utmp **);
 struct utmp *getutid(const struct utmp *);
 struct utmp *getutline(const struct utmp *);
 struct utmp *pututline(const struct utmp *);

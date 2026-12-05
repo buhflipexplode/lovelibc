@@ -7,6 +7,13 @@ extern "C" {
 
 #include <stdint.h>
 
+#if defined(__has_include)
+#if __has_include(<linux/prctl.h>)
+#include <linux/prctl.h>
+#endif
+#endif
+
+#ifndef _LINUX_PRCTL_H
 #define PR_SET_PDEATHSIG  1
 #define PR_GET_PDEATHSIG  2
 #define PR_GET_DUMPABLE   3
@@ -213,6 +220,7 @@ struct prctl_mm_map {
 #define PR_SHADOW_STACK_WRITE (1UL << 1)
 #define PR_SHADOW_STACK_PUSH (1UL << 2)
 #define PR_LOCK_SHADOW_STACK_STATUS 76
+#endif
 
 int prctl (int, ...);
 

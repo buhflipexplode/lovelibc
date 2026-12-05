@@ -23,6 +23,10 @@ extern "C" {
 #define __NEED_va_list
 #endif
 
+#if defined(_LARGEFILE_SOURCE) || defined(_LARGEFILE64_SOURCE)
+#define __NEED_off_t
+#endif
+
 #include <bits/alltypes.h>
 
 #if __cplusplus >= 201103L
@@ -213,6 +217,14 @@ FILE *fopencookie(void *, const char *, cookie_io_functions_t);
 struct obstack;
 int obstack_printf(struct obstack *__restrict, const char *__restrict, ...);
 int obstack_vprintf(struct obstack *__restrict, const char *__restrict, __isoc_va_list);
+#endif
+
+#if defined(_LARGEFILE_SOURCE) \
+ && !defined(_POSIX_SOURCE) && !defined(_POSIX_C_SOURCE) \
+ && !defined(_XOPEN_SOURCE) && !defined(_GNU_SOURCE) \
+ && !defined(_BSD_SOURCE)
+int fseeko(FILE *, off_t, int);
+off_t ftello(FILE *);
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)
