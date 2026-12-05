@@ -1,48 +1,48 @@
 
-Quick Installation Guide for musl libc
-======================================
+Quick Installation Guide for lovelibc
+=====================================
 
-There are many different ways to install musl depending on your usage
-case. This document covers only the build and installation of musl by
-itself, which is useful for upgrading an existing musl-based system or
-compiler toolchain, or for using the provided musl-gcc wrapper with an
-existing non-musl-based compiler.
+There are many different ways to install lovelibc depending on your
+usage case. This document covers the build, installation, coexistence
+packaging, and verification of lovelibc by itself, which is useful for
+deploying a coexisting libc prefix, building software via the provided
+lovelibc-clang / lovelibc-clang++ / musl-gcc wrappers, or running
+unmodified dynamically linked programs against a compatibility sysroot.
 
 Building complete native or cross-compiler toolchains is outside the
-scope of this INSTALL file. More information can be found on the musl
-website and community wiki.
+scope of this INSTALL file.
 
 
 Build Prerequisites
 -------------------
 
-The only build-time prerequisites for musl are GNU Make and a
+The only build-time prerequisites for lovelibc are GNU Make and a
 freestanding C99 compiler toolchain targeting the desired instruction
 set architecture and ABI, with support for a minimal subset of "GNU C"
 extensions consisting mainly of gcc-style inline assembly, weak
 aliases, hidden visibility, and stand-alone assembly source files.
 
-GCC, LLVM/clang, Firm/cparser, and PCC have all successfully built
-musl, but GCC is the most widely used/tested. Recent compiler (and
-binutils) versions should be used if possible since some older
-versions have bugs which affect musl.
+Clang/LLVM (clang, lld, llvm-ar, llvm-ranlib) and GCC have both
+successfully built lovelibc. Using recent Clang/LLVM or GCC and binutils
+versions is recommended.
 
-The system used to build musl does not need to be Linux-based, nor do
-the Linux kernel headers need to be available.
+The system used to build lovelibc does not need to be Linux-based, nor
+do the Linux kernel headers need to be available.
 
 
 
 Supported Targets
 -----------------
 
-musl can be built for the following CPU instruction set architecture
-and ABI combinations:
+lovelibc supports the following CPU instruction set architecture and ABI
+combinations:
 
 * i386
     * Minimum CPU model is actually 80486 unless kernel emulation of
       the `cmpxchg` instruction is added
 
 * x86_64
+    * Primary dynamically and statically verified target
     * ILP32 ABI (x32) is available as a separate arch but is still
       experimental
 
@@ -112,15 +112,41 @@ and ABI combinations:
 Build and Installation Procedure
 --------------------------------
 
-To build and install musl:
+To build and install lovelibc in-tree or out-of-tree:
 
-1. Run the provided configure script from the top-level source
-   directory, passing on its command line any desired options.
+1. Run the provided configure script, passing on its command line any
+   desired options.
 
-2. Run "make" to compile.
+2. Run "make" (e.g. `make -j"$(nproc)"`) to compile.
 
 3. Run "make install" with appropriate privileges to write to the
    target locations.
+
+Out-of-tree Clang/LLVM native build:
+
+    mkdir -p build && cd build
+    /path/to/lovelibc/configure --prefix=/path/to/install \
+        CC=clang AR=llvm-ar RANLIB=llvm-ranlib
+    make -j"$(nproc)"
+    make install
+
+Out-of-tree cross-compilation examples for aarch64 and i386:
+
+    mkdir -p build-aarch64 && cd build-aarch64
+    /path/to/lovelibc/configure --target=aarch64-linux-musl \
+        --prefix=/path/to/install-aarch64 \
+        CC="clang --target=aarch64-linux-musl -fuse-ld=lld" \
+        AR=llvm-ar RANLIB=llvm-ranlib LIBCC=/path/to/aarch64/libgcc.a
+    make -j"$(nproc)"
+    make install
+
+    mkdir -p ../build-i386 && cd ../build-i386
+    /path/to/lovelibc/configure --target=i386-linux-musl \
+        --prefix=/path/to/install-i386 \
+        CC="clang --target=i386-linux-musl -fuse-ld=lld" \
+        AR=llvm-ar RANLIB=llvm-ranlib LIBCC=/path/to/i386/libgcc.a
+    make -j"$(nproc)"
+    make install
 
 The configure script attempts to determine automatically the correct
 target architecture based on the compiler being used. For some
@@ -132,36 +158,32 @@ By default, configure installs to a prefix of "/usr/local/musl". This
 differs from the behavior of most configure scripts, and is chosen
 specifically to avoid clashing with libraries already present on the
 system. DO NOT set the prefix to "/usr", "/usr/local", or "/" unless
-you're upgrading libc on an existing musl-based system. Doing so will
-break your existing system when you run "make install" and it may be
-difficult to recover.
+you are installing into an isolated sysroot, container, or dedicated
+lovelibc-based system. Doing so on a live host will overwrite the
+host dynamic linker and C library and may render the system unusable.
 
 
 
 Notes on Dynamic Linking
 ------------------------
 
-If dynamic linking is enabled, one file needs to be installed outside
-of the installation prefix: /lib/ld-musl-$ARCH.so.1. This is the
-dynamic linker. Its pathname is hard-coded into all dynamic-linked
-programs, so for the sake of being able to share binaries between
-systems, a consistent location should be used everywhere. Note that
-the same applies to glibc and its dynamic linker, which is named
-/lib/ld-linux.so.2 on i386 systems.
+If dynamic linking is enabled, one file needs to be installed in the
+dynamic linker directory: /lib/ld-lovelibc-$ARCH.so.1. This is the
+default coexisting dynamic linker pathname hard-coded into programs
+linked with lovelibc-clang and lovelibc-clang++ so they run alongside a
+host system C library without loader collisions.
 
 If for some reason it is impossible to install the dynamic linker in
 its standard location (for example, if you are installing without root
-privileges), the --syslibdir option to configure can be used to
-provide a different location
+privileges), the --syslibdir option to configure can be used to provide
+a different location, or --with-coexist-loader can specify an alternate
+loader path.
 
-At runtime, the dynamic linker needs to know the paths to search for
-shared libraries. You should create a text file named
-/etc/ld-musl-$ARCH.path (where $ARCH matches the architecture name
-used in the dynamic linker) containing a list of directories where you
-want the dynamic linker to search for shared libraries, separated by
-colons or newlines. If the dynamic linker has been installed in a
-non-default location, the path file also needs to reside at that
-location (../etc relative to the chosen syslibdir).
+At runtime, the dynamic linker searches for shared libraries using the
+paths listed in /etc/ld-lovelibc-$ARCH.path (or ../etc relative to
+--syslibdir when installed in a non-default location) containing
+directories separated by colons or newlines, as well as /etc/ld.so.cache
+when compatibility lookup is enabled.
 
 If you do not intend to use dynamic linking, you may disable it by
 passing --disable-shared to configure; this also cuts the build time
@@ -169,28 +191,63 @@ in half.
 
 
 
+Coexistence, Compatibility Links, and Sysroot Packaging
+-------------------------------------------------------
+
+To populate a drop-in compatibility sysroot with relative loader and
+shared library SONAME symlinks (ld-linux-*.so.* / ld-linux.so.2,
+libc.so.6, libm.so.6, libpthread.so.0, libdl.so.2, librt.so.1,
+libresolv.so.2, libmvec.so.1, libanl.so.1, libutil.so.1 -> libc.so),
+optionally run:
+
+    make install-compat-links DESTDIR=/path/to/sysroot
+
+To package a self-contained, relocatable sysroot tarball (tar.gz,
+tar.xz, or tar.zst) with verified relative compatibility links and
+deterministic SHA-256 output:
+
+    sh /path/to/lovelibc/tools/package-sysroot.sh \
+        --prefix /path/to/install --format tar.gz \
+        --output lovelibc-sysroot.tar.gz
+
+For drop-in rootfs or container testing on x86_64, install into a
+temporary rootfs staging tree with `prefix=/usr libdir=/usr/lib
+syslibdir=/usr/lib`, add compatibility links (`LIBDIR=/usr/lib
+LOADER_DIR=/usr/lib64`), and copy or bind-mount the staged libc.so and
+relative symlinks into /usr/lib and /usr/lib64 so unmodified dynamic
+executables execute natively via PT_INTERP.
+
+For Arch Linux coexistence packaging under /usr/lib/lovelibc (including
+lovelibc.cmake, lovelibc-meson-native.ini, and lovelibc.pc.in), see
+packaging/arch/PKGBUILD.
+
+
+
 Checking for Successful Installation
 ------------------------------------
 
-After installing, you should be able to use musl via the musl-gcc
-wrapper. For example:
+After installing, compile and run C/C++ programs against lovelibc via
+lovelibc-clang, lovelibc-clang++, and lovelibc-run:
 
-cat > hello.c <<EOF
-#include <stdio.h>
-int main()
-{
-	printf("hello, world!\n");
-	return 0;
-}
-EOF
-/usr/local/musl/bin/musl-gcc hello.c
-./a.out
+    cat > hello.c <<EOF
+    #include <stdio.h>
+    int main(void)
+    {
+        printf("hello, world!\n");
+        return 0;
+    }
+    EOF
+    /path/to/install/bin/lovelibc-clang hello.c -o hello
+    /path/to/install/bin/lovelibc-run ./hello
 
-To configure autoconf-based program to compile and link against musl,
-set the CC variable to musl-gcc when running configure, as in:
+To configure autoconf-, CMake-, or Meson-based projects to compile and
+link against lovelibc, pass CC=lovelibc-clang and CXX=lovelibc-clang++
+(or use packaging/arch/lovelibc.cmake / lovelibc-meson-native.ini) and
+use --prefix so dependencies install under a separate prefix rather than
+the host system library directories.
 
-CC=musl-gcc ./configure ...
+To verify exports, compatibility links, and run the self-contained
+compatibility smoke suite against an installed sysroot (also validated
+by .github/workflows/ci.yml across x86_64, aarch64, and i386):
 
-You will probably also want to use --prefix when building libraries to
-ensure that they are installed under the musl prefix and not in the
-main host system library directories.
+    sh /path/to/lovelibc/tools/verify-compat.sh /path/to/install

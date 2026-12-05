@@ -2491,3 +2491,148 @@ arch-specific bugs fixed:
 - arm and aarch64 crti/n files had wrong alignment
 - m68k POLLWRNORM and POLLWRBAND values were incorrect
 - x32 mq ABI was mismatched
+
+
+
+
+2.0.0 release notes:
+
+new features:
+- coexisting default dynamic linker path /lib/ld-lovelibc-<arch>.so.1
+  with loader self-matching, isolated library path config
+  (/etc/ld-lovelibc-<arch>.path), and clean search order
+- Clang/LLVM coexistence toolchain wrappers: lovelibc-clang,
+  lovelibc-clang++, ld.lovelibc-clang, and lovelibc-run with -lgcc_s
+  resolution, symlinked wrapper path resolution, host -I/usr/include
+  leak filtering, and -Ttext-segment translation under ld.lld
+- sysroot compatibility tooling: install-compat-links target,
+  tools/package-sysroot.sh relocatable archive builder, and
+  tools/verify-compat.sh compatibility verification suite
+- Arch Linux coexistence packaging under packaging/arch/ (PKGBUILD,
+  lovelibc.cmake, lovelibc-meson-native.ini, lovelibc.pc.in)
+- x86_64 AVX2 IFUNC dispatch for memcpy, memmove, memset, strlen, and
+  memchr (with 128-byte loop alignment, CPUID/OSXSAVE/XGETBV gating,
+  4 KiB page-safe strlen, and SSE2/scalar fallbacks)
+
+dynamic linker and ELF ABI:
+- GNU IFUNC (STT_GNU_IFUNC / R_*_IRELATIVE) via <sys/ifunc.h>, masked
+  AT_HWCAP* resolver arguments, dynamic lazy/eager relocations, early
+  self-relocation for internal libc.so IFUNCs, and static/static-PIE
+  .rel.iplt/.rela.iplt dispatch prior to TLS/SSP init
+- static TLS surplus (1664 bytes default, tunable via
+  LOVELIBC_TLS_SURPLUS) and DF_STATIC_TLS dlopen thread propagation
+- ELF symbol versioning (DT_VERSYM, DT_VERDEF, DT_VERNEED), COPY-relocated
+  VERNEED object resolution on the main executable, and dlvsym()
+- _dl_find_object() and struct dl_find_object in <dlfcn.h> plus
+  PT_GNU_SFRAME in <elf.h> across dynamic namespaces and static binaries
+- extended dlfcn support: RTLD_DEEPBIND lookup scoping, extended dlinfo
+  (RTLD_DI_*), dladdr1 (RTLD_DL_SYMENT, RTLD_DL_LINKMAP), and dlmopen()
+  across 16 isolated namespaces (LM_ID_BASE, LM_ID_NEWLM, RTLD_DI_LMID)
+- dynamic linker SONAME aliasing for external loader names, core DSO
+  aliases (libc.so.6, libm.so.6, libpthread.so.0, libdl.so.2, librt.so.1,
+  libresolv.so.2, libanl.so.1, libmvec.so.1, libutil.so.1), and bundled
+  core DSO compatibility
+- /etc/ld.so.cache parsing, multiarch search path skipping, and
+  ldd / libc.so --list / LD_TRACE_LOADED_OBJECTS dependency tracing
+- DT_FLAGS_1 enforcement (NOW, GLOBAL, NODELETE, INITFIRST, NOOPEN,
+  ORIGIN, INTERPOSE, PIE, NODEFLIB), DT_RELR support, LD_DEBUG /
+  LD_DEBUG_OUTPUT diagnostics, and LD_AUDIT / DT_AUDIT / DT_DEPAUDIT
+- reference-counted dlclose() with TLS slot recycling, atexit dlclose
+  matching, and lock-safe __libc_exit_fini teardown
+- _r_debug export, writable PT_DYNAMIC relocations, shared sanitizer
+  relocation ordering, 7-argument __libc_start_main, pre-RELRO
+  __libc_stack_end (COPY reloc safety), DT_PREINIT_ARRAY, CRTJMP register
+  clearing, legacy init constructor deduplication, and explicit-loader
+  auxv updates
+- <sys/rseq.h> and SYS_rseq thread registration across TLS, pthread_create,
+  and fork
+
+threads and context switching:
+- <ucontext.h> / <sys/ucontext.h> (getcontext, setcontext, makecontext,
+  swapcontext) with x86_64 and aarch64 assembly implementations and ENOSYS
+  stubs elsewhere
+- main thread stack sizing from RLIMIT_STACK / /proc/self/maps and raised
+  default worker thread stack size
+- TCB self slot preservation, LP64 mutex owner exposure, eager robust_list
+  initialization on clone/fork/thread creation, and static recursive /
+  errorcheck / adaptive mutex ABI promotion (PTHREAD_*_MUTEX_INITIALIZER_NP)
+- clock-parameterized waits and locks: pthread_cond_clockwait,
+  pthread_mutex_clocklock, pthread_rwlock_clockrdlock,
+  pthread_rwlock_clockwrlock, pthread_clockjoin_np, and sem_clockwait
+- <sys/single_threaded.h> (__libc_single_threaded), pthread_yield,
+  __pthread_key_create, robust/rwlock/attr _np helpers (affinity,
+  sigmask, kind), pthread_sigqueue, and cancel-buffer ABI
+  (__pthread_register_cancel, __pthread_unregister_cancel,
+  __pthread_unwind_next)
+
+bounds checking and fortification:
+- _FORTIFY_SOURCE (levels 1, 2, and 3) across standard headers compatible
+  with both Clang and GCC
+- __chk_fail and *_chk runtime functions across string, memory,
+  formatted I/O (with writable-%n protection), wide/multibyte, stdio,
+  POSIX I/O/path, __open*_2, __syslog_chk, network/poll/ppoll/fdelt/inet_*,
+  __memset_explicit_chk, and __longjmp_chk
+
+linux syscalls, process, and binary ABI:
+- close_range, closefrom, <sys/pidfd.h> (pidfd_open, pidfd_getfd,
+  pidfd_send_signal, pidfd_getpid), pidfd_spawn / pidfd_spawnp, and
+  posix_spawn_file_actions_add{chdir,fchdir,closefrom}{,_np}
+- openat2, preadv64v2, pwritev64v2, memfd_secret, mseal, pkey_*,
+  epoll_pwait2, sched_setattr / sched_getattr, futex_waitv, new Linux
+  mount API (fsopen, fsconfig, fsmount, move_mount, open_tree, fspick,
+  mount_setattr), Landlock (<sys/landlock.h>), get_mempolicy, getcpu,
+  execveat, getdents64, process_mrelease, and seccomp-safe fallbacks for
+  membarrier/tkill/pwritev2
+- clone() support for CLONE_SETTLS, CLONE_THREAD, and CLONE_CHILD_CLEARTID
+- exported LFS64 *64 ELF symbols (I/O, stat, statvfs, statfs, rlimits,
+  mmap64, glob64, scandirat64, stdio, temp helpers), legacy __*xstat64
+  symbols, and real C prototypes in <unistd.h>/<fcntl.h> for lseek64,
+  pread64, pwrite64, truncate64, ftruncate64, and lockf64
+- i386 32-bit ABI compatibility for time64, stat/statfs/statvfs, rlimit,
+  and off32 interfaces
+
+math, SIMD vector math, and C23/C2Y:
+- libmvec _ZGV* SIMD vector math ABI wrappers for x86_64 (SSE2, AVX,
+  AVX2, AVX-512F including sincos/sincosf) and aarch64 (.variant_pcs)
+- 61 _Float128 real/complex math exports, long double Bessel exports,
+  gamma/gammaf/gammal aliases, clog10* complex logs, roundeven*,
+  C23 {,u}fromfp{,x}{,f,l,f128} + <tgmath.h> dispatch, __finite*/
+  __isnan*/__isinf* predicates, and feenableexcept/fedisableexcept/
+  fegetexcept across x86_64, i386, and aarch64
+- C23/C2Y additions: memset_explicit, memalignment, timespec_getres (with
+  TIME_UTC/MONOTONIC/ACTIVE/THREAD_ACTIVE), free_sized, free_aligned_sized,
+  variadic assert, const-preserving _Generic search macros, umaxabs,
+  strtof128/strtof128_l/strfromf128, and __isoc23_* / __strto*_internal
+  parsing symbols
+
+runtime, networking, NSS, and headers:
+- asynchronous DNS lookup <netdb.h> extensions: getaddrinfo_a, gai_error,
+  gai_cancel, and gai_suspend
+- <nss.h> and /etc/nsswitch.conf backend ordering (files, dns, status
+  actions) plus dynamic NSS module probing for hosts and passwd/group/
+  initgroups in libc.so (with AT_SECURE and recursion guards and static
+  weak fallback in libc.a)
+- file-backed utmpx/wtmp handling (/run/utmp, /var/log/wtmp), gshadow
+  support, netgroup/rpcent/ruserok/ntp_gettime*, independent gl_pathv
+  allocation in glob() + GLOB_ALTDIRFUNC / glob_pattern_p, and %s/%z
+  specifiers in strptime()
+- <execinfo.h>, <error.h>, <printf.h> (parse_printf_format,
+  register_printf_*), <rpc/xdr.h>, <mcheck.h>, <argp.h>, <argz.h>,
+  <envz.h>, <obstack.h>, <fts.h>, <ttyent.h>, and re-entrant *_r
+  database lookups (pwent, grent, hostent, netent, protoent, servent)
+- allocator/ABI helpers: mallinfo, mallinfo2, mallopt, malloc_trim,
+  malloc_stats, malloc_info, pvalloc, cfree, __libc_{malloc,calloc,
+  realloc,free,memalign}, versioned GNU strerror_r, __gnu_strerror_r,
+  sigabbrev_np/sigdescr_np, strerrorname_np/strerrordesc_np, rawmemchr,
+  canonicalize_file_name, wcslcpy/wcslcat, strfrom{d,f,l}, strto*_l,
+  arc4random*, random_r/drand48_r, res_n* / __res_state / __res_init,
+  __cxa_at_quick_exit, __cxa_thread_atexit_impl, __register_atfork,
+  on_exit, __sigsetjmp, __monstartup/monstartup/moncontrol/_mcleanup,
+  <regex.h> re_* API, composite setlocale, locale_t __ctype_* tables,
+  and iconv //TRANSLIT / //IGNORE
+- header compatibility: <features.h> including <stdc-predef.h> for
+  __STDC_ISO_10646__ under Clang, _GNU_SOURCE implying POSIX/XOPEN/BSD/
+  DEFAULT/LARGEFILE64 defaults, +0 guards on _XOPEN_SOURCE/_POSIX_C_SOURCE,
+  <sys/cdefs.h>, <sys/ptrace.h> enum __ptrace_request, _SC_LEVEL1..4_*
+  cache sysconf queries, sigevent._sigev_un._tid, loff_t, UAPI statx and
+  C++ header coordination, GNU/XPG basename, and TEMP_FAILURE_RETRY

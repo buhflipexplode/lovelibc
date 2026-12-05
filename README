@@ -1,0 +1,25 @@
+
+    lovelibc
+
+lovelibc is an MIT-licensed fork of musl libc targeting the Linux
+syscall API, suitable for use in a wide range of deployment
+environments. lovelibc offers efficient static and dynamic linking
+support, lightweight code and low runtime overhead, strong fail-safe
+guarantees under correct usage, and correctness in the sense of
+standards conformance and safety, alongside extended dynamic linker,
+binary ABI, fortification, and runtime compatibility. lovelibc is
+built on the principle that these goals are best achieved through
+simple code that is easy to understand and maintain.
+
+The 2.0 release series for lovelibc builds on musl 1.2.6 with ISO
+C99/C11/C23 and POSIX.1-2024 coverage along with extended Linux, BSD,
+and GNU runtime and binary ABI compatibility. See the included
+WHATSNEW file for a summary of new features and changes.
+
+For build, installation, coexistence, and verification instructions,
+see the included INSTALL file.
+
+lovelibc is distributed under the MIT license; see COPYRIGHT for
+full terms and copyright notices.
+
+    https://github.com/buhflipexplode/lovelibc
