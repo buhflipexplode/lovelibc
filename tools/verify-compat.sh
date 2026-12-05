@@ -638,6 +638,21 @@ int main(void) {
 #endif
 	assert(pthread_mutex_destroy(&rm) == 0);
 
+	/* Non-robust recursive mutexes must not link into robust_list */
+	pthread_mutex_t rm_outer = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+	pthread_mutex_t *rm_inner = mmap(NULL, 4096, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0);
+	assert(rm_inner != MAP_FAILED);
+	pthread_mutexattr_t rm_attr;
+	assert(pthread_mutexattr_init(&rm_attr) == 0);
+	assert(pthread_mutexattr_settype(&rm_attr, PTHREAD_MUTEX_RECURSIVE) == 0);
+	assert(pthread_mutex_init(rm_inner, &rm_attr) == 0);
+	assert(pthread_mutexattr_destroy(&rm_attr) == 0);
+	assert(pthread_mutex_lock(&rm_outer) == 0);
+	assert(pthread_mutex_lock(rm_inner) == 0);
+	assert(munmap(rm_inner, 4096) == 0);
+	assert(pthread_mutex_unlock(&rm_outer) == 0);
+	assert(pthread_mutex_destroy(&rm_outer) == 0);
+
 	check_robust_list_init();
 	pthread_mutexattr_t rma;
 	pthread_mutex_t robm;

@@ -22,15 +22,17 @@ int __pthread_mutex_unlock(pthread_mutex_t *m)
 		_M_SET_OWNER(m, 0);
 		if ((type&4) && (old&0x40000000))
 			new = 0x7fffffff;
-		if (!priv) {
-			self->robust_list.pending = &m->_m_next;
-			__vm_lock();
+		if (type & 12) {
+			if (!priv) {
+				self->robust_list.pending = &m->_m_next;
+				__vm_lock();
+			}
+			volatile void *prev = m->_m_prev;
+			volatile void *next = m->_m_next;
+			*(volatile void *volatile *)prev = next;
+			if (next != &self->robust_list.head) *(volatile void *volatile *)
+				((char *)next - sizeof(void *)) = prev;
 		}
-		volatile void *prev = m->_m_prev;
-		volatile void *next = m->_m_next;
-		*(volatile void *volatile *)prev = next;
-		if (next != &self->robust_list.head) *(volatile void *volatile *)
-			((char *)next - sizeof(void *)) = prev;
 	}
 	if (type&8) {
 		if (old<0 || a_cas(&m->_m_lock, old, new)!=old) {
@@ -42,7 +44,7 @@ int __pthread_mutex_unlock(pthread_mutex_t *m)
 	} else {
 		cont = a_swap(&m->_m_lock, new);
 	}
-	if (type != PTHREAD_MUTEX_NORMAL && !priv) {
+	if ((type & 12) && !priv) {
 		self->robust_list.pending = 0;
 		__vm_unlock();
 	}

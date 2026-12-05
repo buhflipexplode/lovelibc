@@ -25,17 +25,17 @@ int __pthread_mutex_trylock_owner(pthread_mutex_t *m)
 	if (own || (old && !(type & 4))) return EBUSY;
 
 	if (type & 128) {
-		if (!self->robust_list.off) {
+		if ((type & 12) && !self->robust_list.off) {
 			self->robust_list.off = (char*)&m->_m_lock-(char *)&m->_m_next;
 			__syscall(SYS_set_robust_list, &self->robust_list, 3*sizeof(long));
 		}
 		if (m->_m_waiters) tid |= 0x80000000;
-		self->robust_list.pending = &m->_m_next;
+		if (type & 12) self->robust_list.pending = &m->_m_next;
 	}
 	tid |= old & 0x40000000;
 
 	if (a_cas(&m->_m_lock, old, tid) != old) {
-		self->robust_list.pending = 0;
+		if (type & 12) self->robust_list.pending = 0;
 		if ((type&12)==12 && m->_m_waiters) return ENOTRECOVERABLE;
 		return EBUSY;
 	}
@@ -48,13 +48,15 @@ success:
 		return (type&4) ? ENOTRECOVERABLE : EBUSY;
 	}
 
-	volatile void *next = self->robust_list.head;
-	m->_m_next = next;
-	m->_m_prev = &self->robust_list.head;
-	if (next != &self->robust_list.head) *(volatile void *volatile *)
-		((char *)next - sizeof(void *)) = &m->_m_next;
-	self->robust_list.head = &m->_m_next;
-	self->robust_list.pending = 0;
+	if (type & 12) {
+		volatile void *next = self->robust_list.head;
+		m->_m_next = next;
+		m->_m_prev = &self->robust_list.head;
+		if (next != &self->robust_list.head) *(volatile void *volatile *)
+			((char *)next - sizeof(void *)) = &m->_m_next;
+		self->robust_list.head = &m->_m_next;
+		self->robust_list.pending = 0;
+	}
 	_M_SET_OWNER(m, self->tid);
 
 	if (old) {
