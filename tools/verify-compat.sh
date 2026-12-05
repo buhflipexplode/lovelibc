@@ -327,6 +327,14 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <unistd.h>
 #include <wchar.h>
 
+#if defined(pread64) || defined(pwrite64)
+#error "pread64/pwrite64 must be prototypes, not macros"
+#endif
+
+#ifndef __STDC_ISO_10646__
+#error "__STDC_ISO_10646__ must be defined after <wchar.h>"
+#endif
+
 extern void *__libc_stack_end;
 extern int __pthread_key_create(pthread_key_t *, void (*)(void *));
 extern double gamma(double);
@@ -672,6 +680,10 @@ EOF
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+
+#ifndef __STDC_ISO_10646__
+#error "__STDC_ISO_10646__ must be defined after <wchar.h>"
+#endif
 
 static int cmp_int(const void *a, const void *b) {
 	return *(const int *)a - *(const int *)b;
@@ -1297,6 +1309,9 @@ EOF
 			"$READELF_TOOL" -l "$TMPD/ttext_static" | grep -qE "0x0+700000"
 		fi
 		"$TMPD/ttext_static"
+
+		"$PREFIX/bin/lovelibc-clang" -O2 -Wall -Werror "$TMPD/coexist_app.c" -lgcc_s -o "$TMPD/coexist_gcc_s"
+		"$PREFIX/bin/lovelibc-run" "$TMPD/coexist_gcc_s" >/dev/null
 	fi
 
 	mkdir -p "$TMPD/soname_sub" "$TMPD/soname_user"

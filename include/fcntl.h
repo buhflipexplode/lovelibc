@@ -235,7 +235,7 @@ ssize_t tee(int, int, size_t, unsigned);
 #endif
 #define creat64 creat
 #define fcntl64 fcntl
-#define lockf64 lockf
+int lockf64(int, int, off_t);
 #define posix_fadvise64 posix_fadvise
 #define posix_fallocate64 posix_fallocate
 #define off64_t off_t

@@ -85,6 +85,18 @@ for x ; do
             file=lib${x#-l}.a
             set -- "$@" $($cc -print-file-name=$file)
             ;;
+        -lgcc_s)
+            gcc_s="$($cc -print-file-name=libgcc_s.so.1)"
+            gcc_a="$($cc -print-file-name=libgcc.a)"
+            if [ -f "$gcc_s" ]; then
+                set -- "$@" "$gcc_s"
+                if [ -f "$gcc_a" ]; then
+                    set -- "$@" "$gcc_a"
+                fi
+            else
+                set -- "$@" "$x"
+            fi
+            ;;
         -lc++|-lc++abi|-lunwind|-l:libunwind.a|-lm|-lpthread|-lrt|-ldl|-lc)
             set -- "$@" "$x"
             ;;

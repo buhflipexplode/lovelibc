@@ -119,4 +119,8 @@
 #endif
 #endif
 
+#if !defined(__ASSEMBLER__) && !defined(_STDC_PREDEF_H)
+#include <stdc-predef.h>
+#endif
+
 #endif

@@ -216,13 +216,13 @@ int group_member(gid_t);
 #endif
 
 #if defined(_LARGEFILE64_SOURCE)
-#define lseek64 lseek
-#define pread64 pread
-#define pwrite64 pwrite
-#define truncate64 truncate
-#define ftruncate64 ftruncate
-#define lockf64 lockf
 #define off64_t off_t
+off_t lseek64(int, off_t, int);
+ssize_t pread64(int, void *, size_t, off_t);
+ssize_t pwrite64(int, const void *, size_t, off_t);
+int truncate64(const char *, off_t);
+int ftruncate64(int, off_t);
+int lockf64(int, int, off_t);
 #endif
 
 #define POSIX_CLOSE_RESTART     0
