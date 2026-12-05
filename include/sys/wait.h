@@ -54,6 +54,12 @@ pid_t wait4 (pid_t, int *, int, struct rusage *);
 #define WIFSIGNALED(s) (((s)&0xffff)-1U < 0xffu)
 #define WIFCONTINUED(s) ((s) == 0xffff)
 
+#if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#define W_EXITCODE(ret, sig) (((ret) << 8) | (sig))
+#define W_STOPCODE(sig) (((sig) << 8) | 0x7f)
+#define WCOREFLAG 0x80
+#endif
+
 #if _REDIR_TIME64
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
 __REDIR(wait3, __wait3_time64);

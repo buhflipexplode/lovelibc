@@ -322,6 +322,9 @@ if [ "$RUN_NATIVE" -eq 1 ]; then
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
+_Static_assert(W_EXITCODE(42, 0) == (42 << 8) && W_EXITCODE(0, 9) == 9 &&
+               W_STOPCODE(19) == ((19 << 8) | 0x7f) && WCOREFLAG == 0x80,
+               "sys/wait.h W_EXITCODE/W_STOPCODE/WCOREFLAG mismatch");
 #include <time.h>
 #include <ttyent.h>
 #include <unistd.h>
@@ -955,6 +958,9 @@ _Static_assert(FTW_F == 0 && FTW_D == 1 && FTW_DNR == 2 && FTW_NS == 3 &&
 #include <sys/stat.h>
 #include <sys/timex.h>
 #include <sys/wait.h>
+_Static_assert(W_EXITCODE(42, 0) == (42 << 8) && W_EXITCODE(0, 9) == 9 &&
+               W_STOPCODE(19) == ((19 << 8) | 0x7f) && WCOREFLAG == 0x80,
+               "sys/wait.h W_EXITCODE/W_STOPCODE/WCOREFLAG mismatch");
 #include <unistd.h>
 #include <utmp.h>
 #include <utmpx.h>
