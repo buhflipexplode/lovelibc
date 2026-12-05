@@ -3,7 +3,12 @@ cc="@CC@"
 libc="@PREFIX@"
 libc_inc="@INCDIR@"
 libc_lib="@LIBDIR@"
-thisdir="`cd "$(dirname "$0")"; pwd`"
+self="$0"
+if [ -L "$self" ] && command -v readlink >/dev/null 2>&1; then
+    self_resolved="$(readlink -f "$self" 2>/dev/null || true)"
+    [ -n "$self_resolved" ] && self="$self_resolved"
+fi
+thisdir="`cd "$(dirname "$self")"; pwd`"
 
 cleared=
 skip_inc=
@@ -14,14 +19,19 @@ for x ; do
         skip_inc=
         case "$x" in
             /usr/include|/usr/include/) continue ;;
-            *) set -- "$@" "$flag" "$x"; continue ;;
+            *)
+                if [ "$flag" != "--ld-path" ]; then
+                    set -- "$@" "$flag" "$x"
+                fi
+                continue
+                ;;
         esac
     fi
     case "$x" in
-        -isystem|-I)
+        -isystem|-I|--ld-path)
             skip_inc="$x"
             ;;
-        -isystem/usr/include|-isystem/usr/include/|-I/usr/include|-I/usr/include/)
+        -isystem/usr/include|-isystem/usr/include/|-I/usr/include|-I/usr/include/|-fuse-ld=*|--ld-path=*)
             ;;
         *)
             set -- "$@" "$x"

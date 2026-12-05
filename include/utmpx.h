@@ -26,12 +26,20 @@ struct utmpx {
 		short __e_termination;
 		short __e_exit;
 	} ut_exit;
+#if defined(__x86_64__) && !defined(__ILP32__)
+	int ut_session;
+	struct {
+		unsigned int tv_sec;
+		int tv_usec;
+	} ut_tv;
+#else
 #if __BYTE_ORDER == 1234
 	int ut_session, __ut_pad2;
 #else
 	int __ut_pad2, ut_session;
 #endif
 	struct timeval ut_tv;
+#endif
 	unsigned ut_addr_v6[4];
 	char __unused[20];
 };
@@ -48,8 +56,8 @@ void          setutxent(void);
 #define e_termination __e_termination
 void updwtmpx(const char *, const struct utmpx *);
 int utmpxname(const char *);
-#define UTMPX_FILE "/dev/null/utmp"
-#define WTMPX_FILE "/dev/null/wtmp"
+#define UTMPX_FILE "/run/utmp"
+#define WTMPX_FILE "/var/log/wtmp"
 #define UTMPX_FILENAME UTMPX_FILE
 #define WTMPX_FILENAME WTMPX_FILE
 #define ACCOUNTING 9

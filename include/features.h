@@ -5,8 +5,22 @@
 #define _GNU_SOURCE 1
 #endif
 
-#if defined(_GNU_SOURCE) && !defined(_LARGEFILE64_SOURCE)
+#if defined(_GNU_SOURCE)
+#ifndef _LARGEFILE64_SOURCE
 #define _LARGEFILE64_SOURCE 1
+#endif
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#ifndef _XOPEN_SOURCE
+#define _XOPEN_SOURCE 700
+#endif
+#ifndef _BSD_SOURCE
+#define _BSD_SOURCE 1
+#endif
+#ifndef _DEFAULT_SOURCE
+#define _DEFAULT_SOURCE 1
+#endif
 #endif
 
 #if defined(_DEFAULT_SOURCE) && !defined(_BSD_SOURCE)
@@ -17,6 +31,7 @@
  && !defined(_XOPEN_SOURCE) && !defined(_GNU_SOURCE) \
  && !defined(_BSD_SOURCE) && !defined(__STRICT_ANSI__)
 #define _BSD_SOURCE 1
+#define _POSIX_C_SOURCE 200809L
 #define _XOPEN_SOURCE 700
 #endif
 

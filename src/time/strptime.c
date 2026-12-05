@@ -2,6 +2,8 @@
 #include <langinfo.h>
 #include <time.h>
 #include <ctype.h>
+#include <errno.h>
+#include <limits.h>
 #include <stddef.h>
 #include <string.h>
 #include <strings.h>
@@ -132,12 +134,26 @@ char *strptime(const char *restrict s, const char *restrict f, struct tm *restri
 			if (!s) return 0;
 			break;
 		case 's':
-			/* Parse only. Effect on tm is unspecified
-			 * and presently no effect is implemented.. */
-			if (*s == '-') s++;
-			if (!isdigit(*s)) return 0;
-			while (isdigit(*s)) s++;
+		{
+			char *end;
+			long long val;
+			time_t t;
+			int old_errno = errno;
+			if (*s != '-' && *s != '+' && !isdigit((unsigned char)*s))
+				return 0;
+			errno = 0;
+			val = strtoll(s, &end, 10);
+			if (end == s || errno == ERANGE || (long long)(time_t)val != val) {
+				errno = old_errno;
+				return 0;
+			}
+			errno = old_errno;
+			t = (time_t)val;
+			if (!__localtime_r(&t, tm)) return 0;
+			want_century = 0;
+			s = end;
 			break;
+		}
 		case 'S':
 			dest = &tm->tm_sec;
 			min = 0;
@@ -198,14 +214,27 @@ char *strptime(const char *restrict s, const char *restrict f, struct tm *restri
 			want_century = 0;
 			goto numeric_digits;
 		case 'z':
+			if (*s == 'Z') {
+				tm->__tm_gmtoff = 0;
+				s++;
+				break;
+			}
 			if (*s == '+') neg = 0;
 			else if (*s == '-') neg = 1;
 			else return 0;
-			for (i=0; i<4; i++) if (!isdigit(s[1+i])) return 0;
-			tm->__tm_gmtoff = (s[1]-'0')*36000+(s[2]-'0')*3600
-				+ (s[3]-'0')*600 + (s[4]-'0')*60;
-			if (neg) tm->__tm_gmtoff = -tm->__tm_gmtoff;
-			s += 5;
+			if (!isdigit((unsigned char)s[1]) || !isdigit((unsigned char)s[2]))
+				return 0;
+			i = ((s[1] - '0') * 10 + (s[2] - '0')) * 3600;
+			s += 3;
+			if (*s == ':' && isdigit((unsigned char)s[1]) && isdigit((unsigned char)s[2]))
+				s++;
+			if (isdigit((unsigned char)s[0]) && isdigit((unsigned char)s[1])) {
+				int mins = (s[0] - '0') * 10 + (s[1] - '0');
+				if (mins >= 60) return 0;
+				i += mins * 60;
+				s += 2;
+			}
+			tm->__tm_gmtoff = neg ? -i : i;
 			break;
 		case 'Z':
 			i = __tzname_to_isdst(&s);

@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include "pwf.h"
 #include "nscd.h"
+#include "nss_impl.h"
 
 static char *itoa(char *p, uint32_t x)
 {
@@ -17,20 +18,27 @@ static char *itoa(char *p, uint32_t x)
 	return p;
 }
 
-int __getgr_a(const char *name, gid_t gid, struct group *gr, char **buf, size_t *size, char ***mem, size_t *nmem, struct group **res)
+struct gr_nss_ctx {
+	const char *name;
+	gid_t gid;
+	struct group *gr;
+	char **buf;
+	size_t *size;
+	char ***mem;
+	size_t *nmem;
+	struct group **res;
+	int rv;
+};
+
+static int gr_files_lookup(const char *name, gid_t gid, struct group *gr, char **buf, size_t *size, char ***mem, size_t *nmem, struct group **res)
 {
 	FILE *f;
 	int rv = 0;
-	int cs;
 
 	*res = 0;
-
-	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
 	f = fopen("/etc/group", "rbe");
-	if (!f) {
-		rv = errno;
-		goto done;
-	}
+	if (!f)
+		return errno;
 
 	while (!(rv = __getgrent_a(f, gr, buf, size, mem, nmem, res)) && *res) {
 		if (name && !strcmp(name, (*res)->gr_name)
@@ -39,6 +47,53 @@ int __getgr_a(const char *name, gid_t gid, struct group *gr, char **buf, size_t 
 		}
 	}
 	fclose(f);
+	return rv;
+}
+
+static int gr_nss_cb(const char *svc, size_t len, const int act[4], void *arg)
+{
+	struct gr_nss_ctx *ctx = arg;
+	int st;
+
+	if (len == 5 && !memcmp(svc, "files", 5)) {
+		int frv = gr_files_lookup(ctx->name, ctx->gid, ctx->gr, ctx->buf, ctx->size, ctx->mem, ctx->nmem, ctx->res);
+		if (*ctx->res) {
+			ctx->rv = 0;
+			st = NSS_DB_SUCCESS;
+		} else if (frv == 0 || frv == ENOENT || frv == ENOTDIR) {
+			ctx->rv = (frv == ENOTDIR) ? ENOTDIR : 0;
+			st = NSS_DB_NOTFOUND;
+		} else {
+			ctx->rv = frv;
+			st = NSS_DB_UNAVAIL;
+		}
+	} else {
+		st = __nss_getgr_lookup(svc, len, ctx->name, ctx->gid, ctx->gr, ctx->buf, ctx->size, ctx->mem, ctx->nmem, ctx->res);
+		if (st == NSS_DB_SUCCESS && *ctx->res)
+			ctx->rv = 0;
+		else if (st == NSS_DB_TRYAGAIN && errno)
+			ctx->rv = errno;
+	}
+	return act[st] == NSS_DB_ACT_RETURN;
+}
+
+int __getgr_a(const char *name, gid_t gid, struct group *gr, char **buf, size_t *size, char ***mem, size_t *nmem, struct group **res)
+{
+	FILE *f;
+	int rv = 0;
+	int cs;
+	struct gr_nss_ctx ctx = {
+		.name = name, .gid = gid, .gr = gr,
+		.buf = buf, .size = size, .mem = mem, .nmem = nmem,
+		.res = res, .rv = 0,
+	};
+
+	*res = 0;
+
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
+
+	__nss_walk_db("group", "files", gr_nss_cb, &ctx);
+	rv = ctx.rv;
 
 	if (!*res && (rv == 0 || rv == ENOENT || rv == ENOTDIR)) {
 		int32_t req = name ? GETGRBYNAME : GETGRBYGID;

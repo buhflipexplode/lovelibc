@@ -8,13 +8,84 @@
 #include <byteswap.h>
 #include <errno.h>
 #include "nscd.h"
+#include "nss_impl.h"
+
+struct initgr_nss_ctx {
+	const char *user;
+	gid_t gid;
+	gid_t **dyn_groups;
+	long *dyn_n;
+	long *dyn_cap;
+	char **buf;
+	size_t *size;
+	char ***mem;
+	size_t *nmem;
+	int rv;
+};
+
+static int initgr_add_gid(gid_t **arr, long *cnt, long *cap, gid_t g)
+{
+	long i;
+	for (i = 0; i < *cnt; i++)
+		if ((*arr)[i] == g) return 0;
+	if (*cnt >= *cap) {
+		long ncap = *cap ? *cap * 2 : 16;
+		gid_t *na = realloc(*arr, (size_t)ncap * sizeof(gid_t));
+		if (!na) return ENOMEM;
+		*arr = na;
+		*cap = ncap;
+	}
+	(*arr)[(*cnt)++] = g;
+	return 0;
+}
+
+static int initgr_nss_cb(const char *svc, size_t len, const int act[4], void *arg)
+{
+	struct initgr_nss_ctx *ctx = arg;
+	int st = NSS_DB_NOTFOUND;
+
+	if (len == 5 && !memcmp(svc, "files", 5)) {
+		FILE *f = fopen("/etc/group", "rbe");
+		if (!f && errno != ENOENT && errno != ENOTDIR) {
+			ctx->rv = errno;
+			st = NSS_DB_UNAVAIL;
+		} else if (f) {
+			struct group gr;
+			struct group *res;
+			int rv;
+			ssize_t i;
+			int found_any = 0;
+			while (!(rv = __getgrent_a(f, &gr, ctx->buf, ctx->size, ctx->mem, ctx->nmem, &res)) && res) {
+				for (i = 0; gr.gr_mem[i] && strcmp(ctx->user, gr.gr_mem[i]); i++);
+				if (!gr.gr_mem[i]) continue;
+				if (initgr_add_gid(ctx->dyn_groups, ctx->dyn_n, ctx->dyn_cap, gr.gr_gid)) {
+					rv = ENOMEM;
+					break;
+				}
+				found_any = 1;
+			}
+			fclose(f);
+			if (rv) {
+				ctx->rv = rv;
+				st = NSS_DB_UNAVAIL;
+			} else {
+				st = found_any ? NSS_DB_SUCCESS : NSS_DB_NOTFOUND;
+			}
+		}
+	} else {
+		st = __nss_initgroups_lookup(svc, len, ctx->user, ctx->gid,
+		                             ctx->dyn_groups, ctx->dyn_n, ctx->dyn_cap);
+	}
+	if (ctx->rv) return 1;
+	if (st == NSS_DB_SUCCESS && act[st] == NSS_DB_ACT_MERGE) return 0;
+	if (act[st] == NSS_DB_ACT_RETURN) return 1;
+	return 0;
+}
 
 int getgrouplist(const char *user, gid_t gid, gid_t *groups, int *ngroups)
 {
-	int rv, nlim, ret = -1;
-	ssize_t i, n = 1;
-	struct group gr;
-	struct group *res;
+	int nlim, ret = -1;
+	ssize_t i, n = 0;
 	FILE *f;
 	int swap = 0;
 	int32_t resp[INITGR_LEN];
@@ -22,9 +93,13 @@ int getgrouplist(const char *user, gid_t gid, gid_t *groups, int *ngroups)
 	char *buf = 0;
 	char **mem = 0;
 	size_t nmem = 0;
-	size_t size;
+	size_t size = 0;
+	gid_t *dyn_groups = malloc(16 * sizeof(gid_t));
+	long dyn_n = 1, dyn_cap = 16;
+
+	if (!dyn_groups) return -1;
+	dyn_groups[0] = gid;
 	nlim = *ngroups;
-	if (nlim >= 1) *groups++ = gid;
 
 	f = __nscd_query(GETINITGR, user, resp, sizeof resp, &swap);
 	if (!f) goto cleanup;
@@ -42,38 +117,36 @@ int getgrouplist(const char *user, gid_t gid, gid_t *groups, int *ngroups)
 		}
 	}
 	fclose(f);
+	f = 0;
 
-	f = fopen("/etc/group", "rbe");
-	if (!f && errno != ENOENT && errno != ENOTDIR)
+	struct initgr_nss_ctx ctx = {
+		.user = user, .gid = gid,
+		.dyn_groups = &dyn_groups, .dyn_n = &dyn_n, .dyn_cap = &dyn_cap,
+		.buf = &buf, .size = &size, .mem = &mem, .nmem = &nmem, .rv = 0,
+	};
+	__nss_walk_db("group", "files", initgr_nss_cb, &ctx);
+	if (ctx.rv) {
+		errno = ctx.rv;
 		goto cleanup;
-
-	if (f) {
-		while (!(rv = __getgrent_a(f, &gr, &buf, &size, &mem, &nmem, &res)) && res) {
-			if (nscdbuf)
-				for (i=0; i < resp[INITGRNGRPS]; i++) {
-					if (nscdbuf[i] == gr.gr_gid) nscdbuf[i] = gid;
-				}
-			for (i=0; gr.gr_mem[i] && strcmp(user, gr.gr_mem[i]); i++);
-			if (!gr.gr_mem[i]) continue;
-			if (++n <= nlim) *groups++ = gr.gr_gid;
-		}
-		if (rv) {
-			errno = rv;
-			goto cleanup;
-		}
 	}
+
 	if (nscdbuf) {
-		for(i=0; i < resp[INITGRNGRPS]; i++) {
-			if (nscdbuf[i] != gid)
-				if(++n <= nlim) *groups++ = nscdbuf[i];
+		for (i = 0; i < resp[INITGRNGRPS]; i++) {
+			if (initgr_add_gid(&dyn_groups, &dyn_n, &dyn_cap, nscdbuf[i]))
+				goto cleanup;
 		}
 	}
 
-	ret = n > nlim ? -1 : n;
-	*ngroups = n;
+	n = dyn_n;
+	for (i = 0; i < dyn_n && i < nlim; i++)
+		groups[i] = dyn_groups[i];
+
+	ret = n > nlim ? -1 : (int)n;
+	*ngroups = (int)n;
 
 cleanup:
 	if (f) fclose(f);
+	free(dyn_groups);
 	free(nscdbuf);
 	free(buf);
 	free(mem);

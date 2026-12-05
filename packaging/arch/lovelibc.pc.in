@@ -1,0 +1,9 @@
+prefix=/usr/lib/lovelibc
+libdir=${prefix}/lib
+includedir=${prefix}/include
+
+Name: lovelibc
+Description: Coexisting standalone Linux C standard library and dynamic linker
+Version: @VERSION@
+Cflags: -nostdinc -isystem ${includedir}
+Libs: -L${libdir} -Wl,-dynamic-linker,${libdir}/ld-lovelibc-x86_64.so.1 -lc

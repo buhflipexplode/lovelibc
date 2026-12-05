@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include "pwf.h"
 #include "nscd.h"
+#include "nss_impl.h"
 
 static char *itoa(char *p, uint32_t x)
 {
@@ -17,21 +18,25 @@ static char *itoa(char *p, uint32_t x)
 	return p;
 }
 
-int __getpw_a(const char *name, uid_t uid, struct passwd *pw, char **buf, size_t *size, struct passwd **res)
+struct pw_nss_ctx {
+	const char *name;
+	uid_t uid;
+	struct passwd *pw;
+	char **buf;
+	size_t *size;
+	struct passwd **res;
+	int rv;
+};
+
+static int pw_files_lookup(const char *name, uid_t uid, struct passwd *pw, char **buf, size_t *size, struct passwd **res)
 {
 	FILE *f;
-	int cs;
 	int rv = 0;
 
 	*res = 0;
-
-	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
-
 	f = fopen("/etc/passwd", "rbe");
-	if (!f) {
-		rv = errno;
-		goto done;
-	}
+	if (!f)
+		return errno;
 
 	while (!(rv = __getpwent_a(f, pw, buf, size, res)) && *res) {
 		if (name && !strcmp(name, (*res)->pw_name)
@@ -39,6 +44,52 @@ int __getpw_a(const char *name, uid_t uid, struct passwd *pw, char **buf, size_t
 			break;
 	}
 	fclose(f);
+	return rv;
+}
+
+static int pw_nss_cb(const char *svc, size_t len, const int act[4], void *arg)
+{
+	struct pw_nss_ctx *ctx = arg;
+	int st;
+
+	if (len == 5 && !memcmp(svc, "files", 5)) {
+		int frv = pw_files_lookup(ctx->name, ctx->uid, ctx->pw, ctx->buf, ctx->size, ctx->res);
+		if (*ctx->res) {
+			ctx->rv = 0;
+			st = NSS_DB_SUCCESS;
+		} else if (frv == 0 || frv == ENOENT || frv == ENOTDIR) {
+			ctx->rv = (frv == ENOTDIR) ? ENOTDIR : 0;
+			st = NSS_DB_NOTFOUND;
+		} else {
+			ctx->rv = frv;
+			st = NSS_DB_UNAVAIL;
+		}
+	} else {
+		st = __nss_getpw_lookup(svc, len, ctx->name, ctx->uid, ctx->pw, ctx->buf, ctx->size, ctx->res);
+		if (st == NSS_DB_SUCCESS && *ctx->res)
+			ctx->rv = 0;
+		else if (st == NSS_DB_TRYAGAIN && errno)
+			ctx->rv = errno;
+	}
+	return act[st] == NSS_DB_ACT_RETURN;
+}
+
+int __getpw_a(const char *name, uid_t uid, struct passwd *pw, char **buf, size_t *size, struct passwd **res)
+{
+	FILE *f;
+	int cs;
+	int rv = 0;
+	struct pw_nss_ctx ctx = {
+		.name = name, .uid = uid, .pw = pw,
+		.buf = buf, .size = size, .res = res, .rv = 0,
+	};
+
+	*res = 0;
+
+	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
+
+	__nss_walk_db("passwd", "files", pw_nss_cb, &ctx);
+	rv = ctx.rv;
 
 	if (!*res && (rv == 0 || rv == ENOENT || rv == ENOTDIR)) {
 		int32_t req = name ? GETPWBYNAME : GETPWBYUID;

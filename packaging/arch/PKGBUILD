@@ -1,0 +1,59 @@
+# Maintainer: buhflipexplode <buhflipexplode@proton.me>
+pkgname=lovelibc-git
+pkgver=0
+pkgrel=1
+pkgdesc='Coexisting standalone Linux C standard library, dynamic linker, and Clang wrappers'
+arch=('x86_64')
+url='https://github.com/buhflipexplode/lovelibc'
+license=('MIT')
+depends=('clang' 'lld')
+makedepends=('git')
+provides=('lovelibc')
+conflicts=('lovelibc')
+options=('!lto' '!strip' 'staticlibs')
+source=('lovelibc::git+https://github.com/buhflipexplode/lovelibc.git')
+sha256sums=('SKIP')
+
+pkgver() {
+	cd "$srcdir/lovelibc"
+	local ver
+	if ver=$(git describe --long --tags --abbrev=7 2>/dev/null); then
+		printf '%s\n' "$ver" | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+	else
+		printf 'r%s.%s\n' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+	fi
+}
+
+build() {
+	cd "$srcdir/lovelibc"
+	unset CPPFLAGS CFLAGS CXXFLAGS LDFLAGS
+	./configure \
+		--prefix=/usr/lib/lovelibc \
+		--syslibdir=/usr/lib/lovelibc/lib \
+		--enable-wrapper=clang \
+		CC=clang
+	make -j"$(nproc)"
+}
+
+package() {
+	cd "$srcdir/lovelibc"
+	make DESTDIR="$pkgdir" install install-coexist
+
+	install -dm755 \
+		"$pkgdir/usr/lib/pkgconfig" \
+		"$pkgdir/usr/share/lovelibc" \
+		"$pkgdir/usr/bin"
+
+	sed "s/@VERSION@/$pkgver/g" "$srcdir/lovelibc/packaging/arch/lovelibc.pc.in" \
+		> "$pkgdir/usr/lib/pkgconfig/lovelibc.pc"
+	chmod 644 "$pkgdir/usr/lib/pkgconfig/lovelibc.pc"
+
+	install -m644 "$srcdir/lovelibc/packaging/arch/lovelibc.cmake" \
+		"$pkgdir/usr/share/lovelibc/lovelibc.cmake"
+	install -m644 "$srcdir/lovelibc/packaging/arch/lovelibc-meson-native.ini" \
+		"$pkgdir/usr/share/lovelibc/lovelibc-meson-native.ini"
+
+	ln -sf ../lib/lovelibc/bin/lovelibc-clang "$pkgdir/usr/bin/lovelibc-clang"
+	ln -sf ../lib/lovelibc/bin/lovelibc-clang++ "$pkgdir/usr/bin/lovelibc-clang++"
+	ln -sf ../lib/lovelibc/bin/lovelibc-run "$pkgdir/usr/bin/lovelibc-run"
+}

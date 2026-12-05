@@ -14,13 +14,18 @@
 struct match
 {
 	struct match *next;
-	char name[];
+	char *name;
 };
 
 static int append(struct match **tail, const char *name, size_t len, int mark)
 {
-	struct match *new = malloc(sizeof(struct match) + len + 2);
+	struct match *new = malloc(sizeof(struct match));
 	if (!new) return -1;
+	new->name = malloc(len + 2);
+	if (!new->name) {
+		free(new);
+		return -1;
+	}
 	(*tail)->next = new;
 	new->next = NULL;
 	memcpy(new->name, name, len+1);
@@ -186,6 +191,7 @@ static void freelist(struct match *head)
 	struct match *match, *next;
 	for (match=head->next; match; match=next) {
 		next = match->next;
+		free(match->name);
 		free(match);
 	}
 }
@@ -419,8 +425,12 @@ int glob(const char *restrict pat, int flags, int (*errfunc)(const char *path, i
 		for (i=0; i<offs; i++)
 			g->gl_pathv[i] = NULL;
 	}
-	for (i=0, tail=head.next; i<cnt; tail=tail->next, i++)
+	for (i=0, tail=head.next; i<cnt; i++) {
+		struct match *next = tail->next;
 		g->gl_pathv[offs + i] = tail->name;
+		free(tail);
+		tail = next;
+	}
 	g->gl_pathv[offs + i] = NULL;
 	g->gl_pathc += cnt;
 
@@ -433,8 +443,9 @@ int glob(const char *restrict pat, int flags, int (*errfunc)(const char *path, i
 void globfree(glob_t *g)
 {
 	size_t i;
+	if (!g || !g->gl_pathv) return;
 	for (i=0; i<g->gl_pathc; i++)
-		free(g->gl_pathv[g->gl_offs + i] - offsetof(struct match, name));
+		free(g->gl_pathv[g->gl_offs + i]);
 	free(g->gl_pathv);
 	g->gl_pathc = 0;
 	g->gl_pathv = NULL;

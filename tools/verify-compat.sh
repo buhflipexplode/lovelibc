@@ -1453,6 +1453,166 @@ EOF
 	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/sys_ptrace_cache_test.c" -o "$TMPD/sys_ptrace_cache_test"
 	"$LIBC" "$TMPD/sys_ptrace_cache_test" | grep -qx "SYS_PTRACE_CACHE_OK"
 
+	cat > "$TMPD/m6_compat_reg_test.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <glob.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+#include <utmpx.h>
+
+_Static_assert(_POSIX_C_SOURCE >= 200809L, "_GNU_SOURCE must imply _POSIX_C_SOURCE >= 200809L");
+#if defined(__x86_64__) && !defined(__ILP32__)
+_Static_assert(sizeof(struct utmpx) == 384, "x86_64 LP64 struct utmpx size");
+#endif
+
+static volatile int clone_tid_clears = 1;
+static volatile int clone_ran = 0;
+
+static int clone_worker(void *arg) {
+	*(volatile int *)arg = 1;
+	syscall(SYS_exit, 0);
+	return 0;
+}
+
+int main(int argc, char **argv) {
+	assert(argc >= 2);
+	const char *dir = argv[1];
+
+	/* glob() must allocate each gl_pathv[i] independently so elements can be freed */
+	char pat[512], f1[512], f2[512];
+	snprintf(f1, sizeof f1, "%s/g_alpha", dir);
+	snprintf(f2, sizeof f2, "%s/g_beta", dir);
+	int fd1 = open(f1, O_CREAT | O_RDWR, 0644);
+	int fd2 = open(f2, O_CREAT | O_RDWR, 0644);
+	assert(fd1 >= 0 && fd2 >= 0);
+	close(fd1);
+	close(fd2);
+	snprintf(pat, sizeof pat, "%s/g_*", dir);
+	glob_t g;
+	assert(glob(pat, 0, NULL, &g) == 0);
+	assert(g.gl_pathc == 2);
+	for (size_t i = 0; i < g.gl_pathc; i++) {
+		free(g.gl_pathv[i]);
+		g.gl_pathv[i] = NULL;
+	}
+	free(g.gl_pathv);
+
+	/* utmpx file-backed operations */
+	char utpath[512], wtpath[512];
+	snprintf(utpath, sizeof utpath, "%s/utmp", dir);
+	snprintf(wtpath, sizeof wtpath, "%s/wtmp", dir);
+	unlink(utpath);
+	unlink(wtpath);
+	assert(utmpxname(utpath) == 0);
+	struct utmpx uin = {0};
+	uin.ut_type = USER_PROCESS;
+	uin.ut_pid = 4242;
+	memcpy(uin.ut_id, "t1", 2);
+	strcpy(uin.ut_line, "pts/1");
+	strcpy(uin.ut_user, "tester");
+	setutxent();
+	assert(pututxline(&uin) != NULL);
+	setutxent();
+	struct utmpx qid = {0};
+	qid.ut_type = USER_PROCESS;
+	memcpy(qid.ut_id, "t1", 2);
+	struct utmpx *found = getutxid(&qid);
+	assert(found && found->ut_pid == 4242 && strcmp(found->ut_user, "tester") == 0);
+	setutxent();
+	struct utmpx qline = {0};
+	strcpy(qline.ut_line, "pts/1");
+	found = getutxline(&qline);
+	assert(found && found->ut_pid == 4242);
+	setutxent();
+	found = getutxent();
+	assert(found && found->ut_pid == 4242);
+	endutxent();
+	updwtmpx(wtpath, &uin);
+	FILE *wf = fopen(wtpath, "rb");
+	assert(wf != NULL);
+	assert(fseek(wf, 0, SEEK_END) == 0);
+	assert(ftell(wf) == (long)sizeof(struct utmpx));
+	fclose(wf);
+
+	/* strptime %s and %z formats */
+	setenv("TZ", "UTC0", 1);
+	tzset();
+	struct tm tm = {0};
+	char *p = strptime("1577836800", "%s", &tm);
+	assert(p && *p == '\0' && tm.tm_year == 120 && tm.tm_mon == 0 && tm.tm_mday == 1);
+	memset(&tm, 0, sizeof tm);
+	assert(strptime("Z", "%z", &tm) != NULL && tm.tm_gmtoff == 0);
+	memset(&tm, 0, sizeof tm);
+	assert(strptime("-06", "%z", &tm) != NULL && tm.tm_gmtoff == -21600);
+	memset(&tm, 0, sizeof tm);
+	assert(strptime("-0530", "%z", &tm) != NULL && tm.tm_gmtoff == -19800);
+	memset(&tm, 0, sizeof tm);
+	assert(strptime("+02:00", "%z", &tm) != NULL && tm.tm_gmtoff == 7200);
+
+	/* clone() with CLONE_THREAD | CLONE_CHILD_CLEARTID */
+	void *cstack = malloc(32768);
+	assert(cstack != NULL);
+	clone_tid_clears = 1;
+	clone_ran = 0;
+	int ctid = clone(clone_worker, (char *)cstack + 32768,
+	                 CLONE_THREAD | CLONE_VM | CLONE_SIGHAND |
+	                 CLONE_CHILD_SETTID | CLONE_CHILD_CLEARTID,
+	                 (void *)&clone_ran, NULL, NULL, (void *)&clone_tid_clears);
+	assert(ctid > 0);
+	while (__atomic_load_n(&clone_tid_clears, __ATOMIC_ACQUIRE) != 0)
+		usleep(100);
+	assert(__atomic_load_n(&clone_ran, __ATOMIC_ACQUIRE) == 1);
+	free(cstack);
+
+	/* memchr() PROT_NONE guard-page, alignment, high-bit, n==0, boundary checks */
+	long ps = sysconf(_SC_PAGESIZE);
+	unsigned char *base = mmap(NULL, (size_t)ps * 3, PROT_READ | PROT_WRITE,
+	                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	assert(base != MAP_FAILED);
+	assert(mprotect(base, (size_t)ps, PROT_NONE) == 0);
+	assert(mprotect(base + ps * 2, (size_t)ps, PROT_NONE) == 0);
+	unsigned char *pg = base + ps;
+	assert(memchr(base, 'x', 0) == NULL);
+	for (size_t off = 0; off < 64; off++) {
+		for (size_t n = 1; n <= 160; n++) {
+			unsigned char *es = base + ps * 2 - n;
+			memset(es, 'A', n);
+			assert(memchr(es, 'Z', n) == NULL);
+			es[n - 1] = 0x80;
+			assert(memchr(es, 0x80, n) == es + n - 1);
+			es[n - 1] = 'A';
+		}
+		memset(pg + off, 'B', 160);
+		pg[off + 140] = 0xfd;
+		assert(memchr(pg + off, 0xfd, 140) == NULL);
+		assert(memchr(pg + off, 0xfd, 141) == pg + off + 140);
+	}
+	munmap(base, (size_t)ps * 3);
+
+	puts("M6_COMPAT_REG_OK");
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -std=c11 -O2 -fno-builtin -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_test"
+	mkdir -p "$TMPD/m6_dir"
+	"$LIBC" "$TMPD/m6_compat_reg_test" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
+	"$PREFIX/bin/musl-clang" -static -std=c11 -O2 -fno-builtin -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_test_stat"
+	"$TMPD/m6_compat_reg_test_stat" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
+	if [ -x "$PREFIX/bin/lovelibc-clang" ] && [ -n "$READELF_TOOL" ]; then
+		"$PREFIX/bin/lovelibc-clang" -O2 -fno-builtin -fuse-ld=lld -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_lc"
+		"$READELF_TOOL" -l "$TMPD/m6_compat_reg_lc" | grep -q "ld-lovelibc-"
+		"$TMPD/m6_compat_reg_lc" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
+	fi
+
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
 	if [ "$ARCH" = "i386" ] && [ -x "$PREFIX/bin/musl-clang" ]; then
