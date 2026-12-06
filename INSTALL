@@ -23,9 +23,10 @@ set architecture and ABI, with support for a minimal subset of "GNU C"
 extensions consisting mainly of gcc-style inline assembly, weak aliases,
 hidden visibility, and stand-alone assembly source files.
 
-Clang/LLVM (clang, lld, llvm-ar, llvm-ranlib) and GCC have both
-successfully built lovelibc. Using recent Clang/LLVM or GCC and binutils
-versions is recommended.
+Clang/LLVM (clang, lld, llvm-ar, llvm-ranlib) and GCC are both tested
+in CI. _FORTIFY_SOURCE set by the compiler or in CFLAGS/CPPFLAGS is
+ignored when building lovelibc itself, so distribution default flags
+are safe to use.
 
 The system used to build lovelibc does not need to be Linux-based, nor
 do the Linux kernel headers need to be available.
@@ -37,6 +38,11 @@ Supported Targets
 
 lovelibc supports the following CPU instruction set architecture and ABI
 combinations:
+
+x86_64, AArch64, and i386 are built and verified in CI. The remaining
+ports are inherited from musl and are not routinely tested. The
+<ucontext.h> functions are implemented on x86_64 and AArch64 only and
+return ENOSYS elsewhere.
 
 * i386
     * Minimum CPU model is actually 80486 unless kernel emulation of
@@ -249,7 +255,8 @@ use --prefix so dependencies install under a separate prefix rather than
 the host system library directories.
 
 To verify exports, compatibility links, and run the self-contained
-compatibility smoke suite against an installed sysroot (also validated
-by .github/workflows/ci.yml across x86_64, aarch64, and i386):
+compatibility smoke suite against an installed sysroot (also run in CI
+on x86_64, aarch64, and i386 with Clang, and on x86_64 with GCC and
+_FORTIFY_SOURCE=2):
 
     sh /path/to/lovelibc/tools/verify-compat.sh /path/to/install
