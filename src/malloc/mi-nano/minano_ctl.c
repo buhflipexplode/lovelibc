@@ -25,8 +25,11 @@ int malloc_trim(size_t pad)
 	if (h)
 		__minano_trim_heap_pages(h, &trimmed_bytes);
 
-	/* Sweep any abandoned segments */
-	__minano_reclaim_abandoned(0);
+	/* Sweep any abandoned segments and purge dirty free slices on partial ones */
+	__minano_reclaim_abandoned(0, 1, &trimmed_bytes);
+
+	/* Purge dirty free slices on other live heaps and flag them for TLS trim */
+	__minano_trim_other_heaps(h, &trimmed_bytes);
 
 	/* Unmap cached thread heap structs from exited threads */
 	__minano_trim_free_heaps(&trimmed_bytes);
@@ -42,6 +45,8 @@ int malloc_trim(size_t pad)
 			mi_segment_t *seg = __minano_free_segs;
 			__minano_free_segs = seg->next;
 			__minano_free_seg_cnt--;
+			if (seg->dirty_slices && __minano_warm_seg_cnt > 0)
+				__minano_warm_seg_cnt--;
 
 			size_t idx = (uintptr_t)seg >> MI_SEG_SHIFT;
 			__atomic_fetch_and(&__minano_seg_bmap[idx >> 6],
@@ -62,6 +67,22 @@ int malloc_trim(size_t pad)
 			if (__munmap(batch[i], MI_SEG_SIZE) == 0)
 				trimmed_bytes += MI_SEG_SIZE;
 		}
+	}
+
+	if (pad > 0) {
+		seg_lock();
+		for (mi_segment_t *seg = __minano_free_segs; seg; seg = seg->next) {
+			uint32_t d = seg->dirty_slices;
+			while (d) {
+				unsigned s = (unsigned)__builtin_ctz(d);
+				if (__madvise((unsigned char *)seg + ((size_t)s << MI_SLICE_SHIFT), MI_SLICE_SIZE, MADV_DONTNEED) == 0)
+					trimmed_bytes += MI_SLICE_SIZE;
+				d &= d - 1u;
+			}
+			seg->dirty_slices = 0;
+		}
+		__minano_warm_seg_cnt = 0;
+		seg_unlock();
 	}
 
 	errno = saved_errno;
@@ -187,7 +208,7 @@ int mallopt(int param, int val)
 	}
 
 	uint8_t sflags = (__minano_perturb != 0 ||
-		(__minano_tune.mmap_threshold > 0 && __minano_tune.mmap_threshold < MI_MAX_SEG_OBJ_SIZE)) ? 1u : 0u;
+		(__minano_tune.mmap_threshold > 0 && __minano_tune.mmap_threshold <= MI_MAX_BIN_OBJ_SIZE)) ? 1u : 0u;
 	__atomic_store_n(&__minano_slow_flags, sflags, __ATOMIC_RELAXED);
 
 	huge_unlock();

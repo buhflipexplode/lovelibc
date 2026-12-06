@@ -47,13 +47,21 @@
 #define MI_SEG_GUARD_OFF      40960UL
 #define MI_SEG_GUARD_LEN      (MI_SLICE_SIZE - MI_SEG_GUARD_OFF)
 
-#define MI_BIN_COUNT          48
-#define MI_MAG_BINS           36   /* bins 0..35: 16 B .. 16 KiB */
+#define MI_BIN_COUNT          80
+#define MI_BIN_LARGE_SPAN     254
+#define MI_MAG_BINS           64   /* bins 0..63: 16 B .. 16 KiB */
 #define MI_MAG_SLOTS          64
 #define MI_SMALL_DIRECT_MAX   1024UL
 #define MI_SMALL_DIRECT_LEN   65
 #define MI_MED_DIRECT_MAX     16384UL
-#define MI_MAX_SEG_OBJ_SIZE   131072UL
+#define MI_MAX_BIN_OBJ_SIZE   65536UL
+#define MI_MAX_SPAN_SLICES    31U
+#define MI_MAX_SPAN_OBJ_SIZE  ((size_t)MI_MAX_SPAN_SLICES << MI_SLICE_SHIFT) /* 1984 KiB */
+#define MI_MAX_SEG_OBJ_SIZE   MI_MAX_SPAN_OBJ_SIZE
+
+#define MI_HEAP_WARM_EMPTY_SEGS 2U
+#define MI_GLOBAL_WARM_SEGS     2U
+#define MI_GLOBAL_MAX_FREE_SEGS 16U
 
 #define MI_REMOTE_BATCH_SLOTS 32
 #define MI_REMOTE_BATCH_MAX   32
@@ -65,11 +73,19 @@
 #define MI_INV64_3            UINT64_C(0xaaaaaaaaaaaaaaab)
 #define MI_INV64_5            UINT64_C(0xcccccccccccccccd)
 #define MI_INV64_7            UINT64_C(0x6db6db6db6db6db7)
+#define MI_INV64_9            UINT64_C(0x8e38e38e38e38e39)
+#define MI_INV64_11           UINT64_C(0x2e8ba2e8ba2e8ba3)
+#define MI_INV64_13           UINT64_C(0x4ec4ec4ec4ec4ec5)
+#define MI_INV64_15           UINT64_C(0xeeeeeeeeeeeeeeef)
 
 typedef char mi_chk_inv1[(uint64_t)(UINT64_C(1) * MI_INV64_1) == UINT64_C(1) ? 1 : -1];
 typedef char mi_chk_inv3[(uint64_t)(UINT64_C(3) * MI_INV64_3) == UINT64_C(1) ? 1 : -1];
 typedef char mi_chk_inv5[(uint64_t)(UINT64_C(5) * MI_INV64_5) == UINT64_C(1) ? 1 : -1];
 typedef char mi_chk_inv7[(uint64_t)(UINT64_C(7) * MI_INV64_7) == UINT64_C(1) ? 1 : -1];
+typedef char mi_chk_inv9[(uint64_t)(UINT64_C(9) * MI_INV64_9) == UINT64_C(1) ? 1 : -1];
+typedef char mi_chk_inv11[(uint64_t)(UINT64_C(11) * MI_INV64_11) == UINT64_C(1) ? 1 : -1];
+typedef char mi_chk_inv13[(uint64_t)(UINT64_C(13) * MI_INV64_13) == UINT64_C(1) ? 1 : -1];
+typedef char mi_chk_inv15[(uint64_t)(UINT64_C(15) * MI_INV64_15) == UINT64_C(1) ? 1 : -1];
 
 struct mi_segment;
 struct mi_heap;
@@ -153,17 +169,21 @@ typedef struct mi_heap {
 	uint64_t rng_state;
 	mi_mag_hdr_t mag_hdr[MI_MAG_BINS];
 	uint32_t seg_count;
-	uint32_t pad_hdr[3];
-	uintptr_t mag_slots[MI_MAG_BINS][MI_MAG_SLOTS];
+	volatile int slice_lock[1];
+	uint8_t need_trim;
+	uint8_t pad_b[7];
 	mi_segment_t *seg_head;
 	struct mi_heap *next_heap;
 	struct mi_heap *prev_heap;
+	uint64_t pad_hdr[7];
 	mi_page_t *pages[MI_BIN_COUNT];
 	mi_page_t *pages_tail[MI_BIN_COUNT];
 	mi_remote_batch_t remote_batch[MI_REMOTE_BATCH_SLOTS];
+	uintptr_t mag_slots[MI_MAG_BINS][MI_MAG_SLOTS];
 } __attribute__((__aligned__(64))) mi_heap_t;
 
-typedef char mi_chk_heap_slots[offsetof(mi_heap_t, mag_slots) == 192 ? 1 : -1];
+typedef char mi_chk_heap_l0[offsetof(mi_heap_t, mag_hdr) == 32 ? 1 : -1];
+typedef char mi_chk_heap_slots[offsetof(mi_heap_t, mag_slots) == 2688 ? 1 : -1];
 
 typedef struct mi_huge {
 	uintptr_t user_ptr;
@@ -188,6 +208,7 @@ struct mi_tunings {
 };
 
 extern hidden uint64_t *__minano_seg_bmap;
+extern hidden volatile int __minano_heaps_lock[1];
 extern hidden volatile int __minano_seg_lock[1];
 extern hidden volatile int __minano_huge_lock[1];
 extern hidden uint64_t __minano_secret;
@@ -197,6 +218,7 @@ extern hidden uint8_t __minano_slow_flags;
 extern hidden mi_segment_t *__minano_all_segs;
 extern hidden mi_segment_t *__minano_free_segs;
 extern hidden size_t __minano_free_seg_cnt;
+extern hidden size_t __minano_warm_seg_cnt;
 extern hidden mi_segment_t *__minano_abandoned_segs;
 extern hidden size_t __minano_huge_cur_cnt;
 extern hidden size_t __minano_huge_cur_bytes;
@@ -206,16 +228,19 @@ extern hidden size_t __minano_sys_max_bytes;
 extern hidden struct mi_tunings __minano_tune;
 extern hidden const uint32_t __minano_bin_strides[MI_BIN_COUNT];
 
-static inline void mi_seg_lock(void)    { LOCK(__minano_seg_lock); }
-static inline void mi_seg_unlock(void)  { UNLOCK(__minano_seg_lock); }
-static inline void mi_huge_lock(void)   { LOCK(__minano_huge_lock); }
-static inline void mi_huge_unlock(void) { UNLOCK(__minano_huge_lock); }
+static inline void mi_heaps_lock(void)   { LOCK(__minano_heaps_lock); }
+static inline void mi_heaps_unlock(void) { UNLOCK(__minano_heaps_lock); }
+static inline void mi_seg_lock(void)     { LOCK(__minano_seg_lock); }
+static inline void mi_seg_unlock(void)   { UNLOCK(__minano_seg_lock); }
+static inline void mi_huge_lock(void)    { LOCK(__minano_huge_lock); }
+static inline void mi_huge_unlock(void)  { UNLOCK(__minano_huge_lock); }
 
 hidden void __minano_global_init(void);
 hidden void __minano_ensure_tune(void);
 hidden void __minano_flush_thread_batches(mi_heap_t *h);
-hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap);
+hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap, int purge_dirty, size_t *trimmed_bytes);
 hidden void __minano_trim_heap_pages(mi_heap_t *h, size_t *trimmed_bytes);
+hidden void __minano_trim_other_heaps(mi_heap_t *caller, size_t *trimmed_bytes);
 hidden void __minano_trim_free_heaps(size_t *trimmed_bytes);
 
 static inline uint64_t mi_splitmix64(uint64_t *state)
@@ -274,16 +299,26 @@ static inline mi_heap_t *mi_tls_heap(void)
 #endif
 }
 
+static inline uint32_t mi_slice_range_mask(unsigned s, unsigned k)
+{
+	return (uint32_t)(((UINT64_C(1) << k) - 1ULL) << s);
+}
+
+static inline int mi_size_to_bin_gt256(size_t n)
+{
+	uint64_t x = (uint64_t)(n - 1);
+	unsigned b = 63u - (unsigned)__builtin_clzll(x);
+	unsigned sub = (unsigned)((x >> (b - 3u)) & 7u);
+	return (int)(((b - 6u) << 3) + sub);
+}
+
 static inline int mi_size_to_bin(size_t n)
 {
-	if (n <= 64) {
+	if (n <= 256) {
 		size_t s = n ? n : 1;
 		return (int)((s - 1) >> 4);
 	}
-	uint64_t x = (uint64_t)(n - 1);
-	unsigned b = 63u - (unsigned)__builtin_clzll(x);
-	unsigned sub = (unsigned)((x >> (b - 2u)) & 3u);
-	return (int)(((b - 5u) << 2) + sub);
+	return mi_size_to_bin_gt256(n);
 }
 
 #endif
