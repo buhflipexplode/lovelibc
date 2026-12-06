@@ -166,9 +166,15 @@ struct re_registers {
 
 #define REG_ENOSYS      -1
 
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__LOVELIBC_NO_REGEX_REDIRECT)
+int regcomp(regex_t *__restrict, const char *__restrict, int) __asm__("__lovelibc_regcomp");
+int regexec(const regex_t *__restrict, const char *__restrict, size_t, regmatch_t *__restrict, int) __asm__("__lovelibc_regexec");
+void regfree(regex_t *) __asm__("__lovelibc_regfree");
+#else
 int regcomp(regex_t *__restrict, const char *__restrict, int);
 int regexec(const regex_t *__restrict, const char *__restrict, size_t, regmatch_t *__restrict, int);
 void regfree(regex_t *);
+#endif
 
 size_t regerror(int, const regex_t *__restrict, char *__restrict, size_t);
 

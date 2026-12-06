@@ -36,6 +36,7 @@
 #include <limits.h>
 #include <stdint.h>
 
+#define __LOVELIBC_NO_REGEX_REDIRECT
 #include <regex.h>
 
 #include "tre.h"
@@ -1007,7 +1008,7 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 */
 
 int
-regexec(const regex_t *restrict preg, const char *restrict string,
+__lovelibc_regexec(const regex_t *restrict preg, const char *restrict string,
 	  size_t nmatch, regmatch_t pmatch[restrict], int eflags)
 {
   tre_tnfa_t *tnfa;
@@ -1096,4 +1097,76 @@ regexec(const regex_t *restrict preg, const char *restrict string,
   if (alloc_buf)
     xfree(alloc_buf);
   return status;
+}
+
+#define MUSL_REGEX_MAGIC ((void *)(uintptr_t)0x4d55534cUL)
+
+struct __musl_regex_t {
+  size_t re_nsub;
+  void *__opaque, *__padding[4];
+  size_t __nsub2;
+  char __padding2;
+};
+
+struct __musl_regmatch_t {
+  intptr_t rm_so;
+  intptr_t rm_eo;
+};
+
+int
+regexec(const regex_t *restrict preg, const char *restrict string,
+	size_t nmatch, regmatch_t pmatch[restrict], int eflags)
+{
+  const struct __musl_regex_t *m = (const struct __musl_regex_t *)preg;
+  struct __musl_regmatch_t *mp = (struct __musl_regmatch_t *)pmatch;
+  regmatch_t sbuf[32];
+  regmatch_t *gp = NULL;
+  size_t need = nmatch;
+  int r;
+
+  if (!m)
+    return REG_BADPAT;
+  if (m->__padding[0] != MUSL_REGEX_MAGIC)
+    return __lovelibc_regexec(preg, string, nmatch, pmatch, eflags);
+  if (!m->__opaque)
+    return REG_BADPAT;
+  if ((eflags & REG_STARTEND) && need == 0)
+    need = 1;
+  if (need > 0 && mp)
+    {
+      if (need <= 32)
+        {
+          gp = sbuf;
+        }
+      else
+        {
+          gp = malloc(need * sizeof *gp);
+          if (!gp)
+            return REG_ESPACE;
+        }
+      if (eflags & REG_STARTEND)
+        {
+          if (mp[0].rm_so < 0 || mp[0].rm_eo < mp[0].rm_so
+              || mp[0].rm_so > INT_MAX || mp[0].rm_eo > INT_MAX)
+            {
+              if (gp != sbuf)
+                free(gp);
+              return REG_NOMATCH;
+            }
+          gp[0].rm_so = (regoff_t)mp[0].rm_so;
+          gp[0].rm_eo = (regoff_t)mp[0].rm_eo;
+        }
+    }
+  r = __lovelibc_regexec((const regex_t *)m->__opaque, string, nmatch, gp, eflags);
+  if (r == 0 && mp && nmatch > 0)
+    {
+      for (size_t i = 0; i < nmatch; i++)
+        {
+          mp[i].rm_so = (intptr_t)gp[i].rm_so;
+          mp[i].rm_eo = (intptr_t)gp[i].rm_eo;
+        }
+    }
+  if (gp && gp != sbuf)
+    free(gp);
+  return r;
 }

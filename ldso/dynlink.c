@@ -858,6 +858,9 @@ static const char *map_versioned_libc_sym(const char *s, const struct symver_req
 	} ver_map[] = {
 		{ "strerror_r",   "__gnu_strerror_r",   0,                    ~0U },
 		{ "basename",     "__gnu_basename",     0,                    ~0U },
+		{ "regcomp",      "__lovelibc_regcomp", 0,                    ~0U },
+		{ "regexec",      "__lovelibc_regexec", 0,                    ~0U },
+		{ "regfree",      "__lovelibc_regfree", 0,                    ~0U },
 		{ "cfgetospeed",  "cfgetobaud",         SYMVER_NUM(2, 42, 0), ~0U },
 		{ "cfgetispeed",  "cfgetibaud",         SYMVER_NUM(2, 42, 0), ~0U },
 		{ "cfsetospeed",  "cfsetobaud",         SYMVER_NUM(2, 42, 0), ~0U },
@@ -882,7 +885,7 @@ static const char *map_versioned_libc_sym(const char *s, const struct symver_req
 	};
 
 	switch (s[0]) {
-	case 'b': case 'c': case 'f': case 's': case 'u':
+	case 'b': case 'c': case 'f': case 'r': case 's': case 'u':
 		break;
 	default:
 		return 0;

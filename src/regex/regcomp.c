@@ -31,6 +31,7 @@
 
 #include <string.h>
 #include <stdlib.h>
+#define __LOVELIBC_NO_REGEX_REDIRECT
 #include <regex.h>
 #include <limits.h>
 #include <stdint.h>
@@ -2765,8 +2766,10 @@ tre_ast_to_tnfa(tre_ast_node_t *node, tre_tnfa_transition_t *transitions,
  while (/*CONSTCOND*/0)
 
 
+void __lovelibc_regfree(regex_t *preg);
+
 int
-regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
+__lovelibc_regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 {
   tre_stack_t *stack;
   tre_ast_node_t *tree, *tmp_ast_l, *tmp_ast_r;
@@ -3003,7 +3006,7 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
   preg->TRE_REGEX_T_FIELD = (void *)tnfa;
   preg->__allocated = 0;
   preg->__used = 0;
-  regfree(preg);
+  __lovelibc_regfree(preg);
   return errcode;
 }
 
@@ -3011,7 +3014,7 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 
 
 void
-regfree(regex_t *preg)
+__lovelibc_regfree(regex_t *preg)
 {
   tre_tnfa_t *tnfa;
   unsigned int i;
@@ -3071,4 +3074,59 @@ regfree(regex_t *preg)
   preg->TRE_REGEX_T_FIELD = NULL;
   preg->__allocated = 0;
   preg->__used = 0;
+}
+
+#define MUSL_REGEX_MAGIC ((void *)(uintptr_t)0x4d55534cUL)
+
+struct __musl_regex_t {
+  size_t re_nsub;
+  void *__opaque, *__padding[4];
+  size_t __nsub2;
+  char __padding2;
+};
+
+int
+regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
+{
+  struct __musl_regex_t *m = (struct __musl_regex_t *)preg;
+  regex_t *inner;
+  int r;
+
+  if (!m)
+    return REG_BADPAT;
+  inner = calloc(1, sizeof *inner);
+  if (!inner)
+    return REG_ESPACE;
+  r = __lovelibc_regcomp(inner, regex, cflags);
+  if (r != 0)
+    {
+      free(inner);
+      return r;
+    }
+  memset(m, 0, sizeof *m);
+  m->re_nsub = inner->re_nsub;
+  m->__opaque = inner;
+  m->__padding[0] = MUSL_REGEX_MAGIC;
+  m->__nsub2 = inner->re_nsub;
+  return 0;
+}
+
+void
+regfree(regex_t *preg)
+{
+  struct __musl_regex_t *m = (struct __musl_regex_t *)preg;
+
+  if (!m)
+    return;
+  if (m->__padding[0] == MUSL_REGEX_MAGIC)
+    {
+      if (m->__opaque)
+        {
+          __lovelibc_regfree((regex_t *)m->__opaque);
+          free(m->__opaque);
+        }
+      memset(m, 0, sizeof *m);
+      return;
+    }
+  __lovelibc_regfree(preg);
 }
