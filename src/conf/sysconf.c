@@ -260,9 +260,43 @@ long sysconf(int name)
 		[_SC_SIGSTKSZ] = JT_SIGSTKSZ,
 	};
 
-	if (name >= sizeof(values)/sizeof(values[0]) || !values[name]) {
+	if ((unsigned)name >= sizeof(values)/sizeof(values[0])) {
 		errno = EINVAL;
 		return -1;
+	} else if (!values[name]) {
+		switch (name) {
+		case 45:  return CHARCLASS_NAME_MAX;
+		case 96:  return _POSIX2_VERSION;
+		case 101: return CHAR_BIT;
+		case 102: return CHAR_MAX;
+		case 103: return CHAR_MIN;
+		case 104: return INT_MAX;
+		case 105: return INT_MIN;
+		case 106: return LONG_BIT;
+		case 107: return WORD_BIT;
+		case 108: return MB_LEN_MAX;
+		case 110: return _POSIX_SSIZE_MAX;
+		case 111: return SCHAR_MAX;
+		case 112: return SCHAR_MIN;
+		case 113: return SHRT_MAX;
+		case 114: return SHRT_MIN;
+		case 115: return UCHAR_MAX;
+		case 116: return (long)UINT_MAX;
+		case 117: return (long)ULONG_MAX;
+		case 118: return USHRT_MAX;
+		case 119: return NL_ARGMAX;
+		case 120: return NL_LANGMAX;
+		case 121: return NL_MSGMAX;
+		case 122:
+#ifdef NL_NMAX
+			return NL_NMAX;
+#else
+			return 16;
+#endif
+		case 123: return NL_SETMAX;
+		case 124: return NL_TEXTMAX;
+		default:  return -1;
+		}
 	} else if (values[name] >= -1) {
 		return values[name];
 	} else if (values[name] < -256) {
