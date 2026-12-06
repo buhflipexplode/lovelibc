@@ -818,19 +818,106 @@ static Sym *gnu_lookup_filtered(uint32_t h1, uint32_t *hashtab, struct dso *dso,
 	return gnu_lookup(h1, hashtab, dso, s, need_def, req);
 }
 
+#define SYMVER_NUM(maj, min, pat) (((uint32_t)(maj) << 16) | ((uint32_t)(min) << 8) | (uint32_t)(pat))
+
+static int parse_symver_num(const char *ver, uint32_t *out)
+{
+	if (!ver || strncmp(ver, "GLIBC_", 6))
+		return 0;
+	const char *p = ver + 6;
+	uint32_t parts[3] = { 0, 0, 0 };
+	for (int i = 0; i < 3; i++) {
+		uint32_t v = 0;
+		if (*p < '0' || *p > '9')
+			return 0;
+		while (*p >= '0' && *p <= '9') {
+			if (v > 255) return 0;
+			v = v * 10 + (uint32_t)(*p++ - '0');
+		}
+		if (v > 255) return 0;
+		parts[i] = v;
+		if (*p == 0)
+			break;
+		if (*p != '.' || i == 2)
+			return 0;
+		p++;
+	}
+	if (*p != 0)
+		return 0;
+	*out = SYMVER_NUM(parts[0], parts[1], parts[2]);
+	return 1;
+}
+
+static const char *map_versioned_libc_sym(const char *s, const struct symver_req *req)
+{
+	static const struct {
+		const char *name;
+		const char *target;
+		uint32_t min_ver;
+		uint32_t max_ver;
+	} ver_map[] = {
+		{ "strerror_r",   "__gnu_strerror_r",   0,                    ~0U },
+		{ "basename",     "__gnu_basename",     0,                    ~0U },
+		{ "cfgetospeed",  "cfgetobaud",         SYMVER_NUM(2, 42, 0), ~0U },
+		{ "cfgetispeed",  "cfgetibaud",         SYMVER_NUM(2, 42, 0), ~0U },
+		{ "cfsetospeed",  "cfsetobaud",         SYMVER_NUM(2, 42, 0), ~0U },
+		{ "cfsetispeed",  "cfsetibaud",         SYMVER_NUM(2, 42, 0), ~0U },
+		{ "cfsetspeed",   "cfsetbaud",          SYMVER_NUM(2, 42, 0), ~0U },
+		{ "fromfp",       "__fromfp_int",       SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "fromfpf",      "__fromfpf_int",      SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "fromfpl",      "__fromfpl_int",      SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "fromfpf128",   "__fromfpf128_int",   SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfp",      "__ufromfp_int",      SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfpf",     "__ufromfpf_int",     SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfpl",     "__ufromfpl_int",     SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfpf128",  "__ufromfpf128_int",  SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "fromfpx",      "__fromfpx_int",      SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "fromfpxf",     "__fromfpxf_int",     SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "fromfpxl",     "__fromfpxl_int",     SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "fromfpxf128",  "__fromfpxf128_int",  SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfpx",     "__ufromfpx_int",     SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfpxf",    "__ufromfpxf_int",    SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfpxl",    "__ufromfpxl_int",    SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+		{ "ufromfpxf128", "__ufromfpxf128_int", SYMVER_NUM(2, 25, 0), SYMVER_NUM(2, 42, 255) },
+	};
+
+	switch (s[0]) {
+	case 'b': case 'c': case 'f': case 's': case 'u':
+		break;
+	default:
+		return 0;
+	}
+
+	uint32_t ver = 0;
+	int ver_parsed = -1;
+	for (size_t i = 0; i < sizeof ver_map / sizeof *ver_map; i++) {
+		if (ver_map[i].name[0] != s[0] || strcmp(s, ver_map[i].name))
+			continue;
+		if (ver_map[i].min_ver == 0 && ver_map[i].max_ver == ~0U)
+			return ver_map[i].target;
+		if (ver_parsed < 0)
+			ver_parsed = parse_symver_num(req->name, &ver);
+		if (ver_parsed && ver >= ver_map[i].min_ver && ver <= ver_map[i].max_ver)
+			return ver_map[i].target;
+	}
+	return 0;
+}
+
 static Sym *lookup_dso_sym(struct dso *dso, const char *s, uint32_t *h, uint32_t gh, uint32_t gho, size_t ghm, int need_def, const struct symver_req *req)
 {
 	uint32_t *ght;
-	uint32_t h_gnu = 0;
-	if (dso == &ldso && (req->mode == SYMVER_EXACT || req->mode == SYMVER_DLVSYM)
-	    && !strcmp(s, "strerror_r")) {
-		static const struct symver_req unreq = { .mode = SYMVER_UNVER };
-		s = "__gnu_strerror_r";
-		gh = gnu_hash(s);
-		gho = gh / (8*sizeof(size_t));
-		ghm = 1ul << gh % (8*sizeof(size_t));
-		h = &h_gnu;
-		req = &unreq;
+	uint32_t h_mapped = 0;
+	if (dso == &ldso && (req->mode == SYMVER_EXACT || req->mode == SYMVER_DLVSYM)) {
+		const char *mapped = map_versioned_libc_sym(s, req);
+		if (mapped) {
+			static const struct symver_req unreq = { .mode = SYMVER_UNVER };
+			s = mapped;
+			gh = gnu_hash(s);
+			gho = gh / (8*sizeof(size_t));
+			ghm = 1ul << gh % (8*sizeof(size_t));
+			h = &h_mapped;
+			req = &unreq;
+		}
 	}
 	if ((ght = dso->ghashtab))
 		return gnu_lookup_filtered(gh, ght, dso, s, gho, ghm, need_def, req);
