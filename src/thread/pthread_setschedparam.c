@@ -5,6 +5,8 @@ int pthread_setschedparam(pthread_t t, int policy, const struct sched_param *par
 {
 	int r;
 	sigset_t set;
+	if (t == __pthread_self())
+		return -__syscall(SYS_sched_setscheduler, 0, policy, param);
 	__block_app_sigs(&set);
 	LOCK(t->killlock);
 	r = !t->tid ? ESRCH : -__syscall(SYS_sched_setscheduler, t->tid, policy, param);

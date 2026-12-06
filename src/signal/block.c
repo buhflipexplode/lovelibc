@@ -2,28 +2,30 @@
 #include "syscall.h"
 #include <signal.h>
 
+#define SIGSYS_BIT (1UL << (SIGSYS - 1))
+
 static const unsigned long all_mask[] = {
 #if ULONG_MAX == 0xffffffff && _NSIG > 65
-	-1UL, -1UL, -1UL, -1UL
+	~SIGSYS_BIT, -1UL, -1UL, -1UL
 #elif ULONG_MAX == 0xffffffff || _NSIG > 65
-	-1UL, -1UL
+	~SIGSYS_BIT, -1UL
 #else
-	-1UL
+	~SIGSYS_BIT
 #endif
 };
 
 static const unsigned long app_mask[] = {
 #if ULONG_MAX == 0xffffffff
 #if _NSIG == 65
-	0x7fffffff, 0xfffffffc
+	0x7fffffffUL & ~SIGSYS_BIT, 0xfffffffcUL
 #else
-	0x7fffffff, 0xfffffffc, -1UL, -1UL
+	0x7fffffffUL & ~SIGSYS_BIT, 0xfffffffcUL, -1UL, -1UL
 #endif
 #else
 #if _NSIG == 65
-	0xfffffffc7fffffff
+	0xfffffffc7fffffffUL & ~SIGSYS_BIT
 #else
-	0xfffffffc7fffffff, -1UL
+	0xfffffffc7fffffffUL & ~SIGSYS_BIT, -1UL
 #endif
 #endif
 };

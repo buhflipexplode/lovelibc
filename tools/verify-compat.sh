@@ -812,6 +812,86 @@ EOF
 	"$PREFIX/bin/musl-clang" -O2 "$TMPD/dl_next_order.c" -o "$TMPD/dl_next_order" -Wl,--no-as-needed -lm "$TMPD/libinterpose.so" -Wl,-rpath,"$TMPD"
 	"$LIBC" "$TMPD/dl_next_order"
 
+	cat > "$TMPD/seccomp_sigsys.c" <<'EOF'
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <linux/filter.h>
+#include <linux/seccomp.h>
+#include <pthread.h>
+#include <sched.h>
+#include <signal.h>
+#include <stddef.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#if defined(__x86_64__) || defined(__aarch64__)
+static volatile sig_atomic_t sigsys_traps = 0;
+static volatile int sleeper_stop = 0;
+
+static void on_sigsys(int sig, siginfo_t *info, void *uc) {
+	(void)sig; (void)info;
+	sigsys_traps++;
+#if defined(__x86_64__)
+	((ucontext_t *)uc)->uc_mcontext.gregs[REG_RAX] = -EPERM;
+#elif defined(__aarch64__)
+	((ucontext_t *)uc)->uc_mcontext.regs[0] = -EPERM;
+#endif
+}
+
+static void *sleeper_fn(void *arg) {
+	(void)arg;
+	int pol = 0;
+	struct sched_param sp = {0};
+	/* Self call must pass pid=0 and bypass arg0!=0 seccomp traps */
+	assert(pthread_getschedparam(pthread_self(), &pol, &sp) == 0);
+	while (!sleeper_stop) usleep(1000);
+	return NULL;
+}
+
+int main(void) {
+	struct sigaction sa = {0};
+	sa.sa_sigaction = on_sigsys;
+	sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+	assert(sigaction(SIGSYS, &sa, NULL) == 0);
+
+	/* Trap SYS_sched_getparam only when arg0 != 0 */
+	struct sock_filter filter[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (unsigned)offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sched_getparam, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (unsigned)offsetof(struct seccomp_data, args[0])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	};
+	struct sock_fprog prog = {
+		.len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
+		.filter = filter,
+	};
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return 0;
+	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) return 0;
+
+	pthread_t th;
+	assert(pthread_create(&th, NULL, sleeper_fn, NULL) == 0);
+	int pol = 0;
+	struct sched_param sp = {0};
+	/* Cross-thread call traps via SECCOMP_RET_TRAP; SIGSYS must not be blocked */
+	int r = pthread_getschedparam(th, &pol, &sp);
+	sleeper_stop = 1;
+	assert(pthread_join(th, NULL) == 0);
+	assert(r == EPERM);
+	assert(sigsys_traps == 1);
+	return 0;
+}
+#else
+int main(void) { return 0; }
+#endif
+EOF
+	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/seccomp_sigsys.c" -o "$TMPD/seccomp_sigsys"
+	"$LIBC" "$TMPD/seccomp_sigsys"
+
 	cat > "$TMPD/dl_local_next.c" <<'EOF'
 #include <assert.h>
 #include <dlfcn.h>
