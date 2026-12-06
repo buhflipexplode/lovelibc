@@ -26,9 +26,20 @@ static size_t mal0_clear(char *p, size_t n)
 
 static int allzerop(void *p)
 {
+	(void)p;
 	return 0;
 }
 weak_alias(allzerop, __malloc_allzerop);
+
+#ifndef calloc
+static inline int is_default_malloc(void)
+{
+	const void *a = (const void *)malloc;
+	const void *b = (const void *)__default_malloc;
+	__asm__("" : "+r"(a), "+r"(b));
+	return a == b;
+}
+#endif
 
 void *calloc(size_t m, size_t n)
 {
@@ -40,11 +51,11 @@ void *calloc(size_t m, size_t n)
 #ifdef calloc
 	return __libc_calloc_impl(n);
 #else
-	if (__builtin_expect(!__malloc_replaced && malloc == __default_malloc, 1))
+	if (__builtin_expect(!__malloc_replaced && is_default_malloc(), 1))
 		return __libc_calloc_impl(n);
 	void *p = malloc(n);
-	if (!p || (!__malloc_replaced && malloc == __default_malloc && __malloc_allzerop(p)))
-		return p;
+	if (!p)
+		return 0;
 	n = mal0_clear(p, n);
 	return memset(p, 0, n);
 #endif

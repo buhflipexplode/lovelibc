@@ -45,8 +45,8 @@ int malloc_trim(size_t pad)
 			mi_segment_t *seg = __minano_free_segs;
 			__minano_free_segs = seg->next;
 			__minano_free_seg_cnt--;
-			if (seg->dirty_slices && __minano_warm_seg_cnt > 0)
-				__minano_warm_seg_cnt--;
+			if (seg->dirty_slices && __atomic_load_n(&__minano_warm_seg_cnt, __ATOMIC_RELAXED) > 0)
+				__atomic_sub_fetch(&__minano_warm_seg_cnt, 1, __ATOMIC_RELAXED);
 
 			size_t idx = (uintptr_t)seg >> MI_SEG_SHIFT;
 			__atomic_fetch_and(&__minano_seg_bmap[idx >> 6],
@@ -81,7 +81,7 @@ int malloc_trim(size_t pad)
 			}
 			seg->dirty_slices = 0;
 		}
-		__minano_warm_seg_cnt = 0;
+		__atomic_store_n(&__minano_warm_seg_cnt, 0, __ATOMIC_RELAXED);
 		seg_unlock();
 	}
 
@@ -95,43 +95,7 @@ struct mallinfo2 mallinfo2(void)
 	if (!__atomic_load_n(&__minano_init_done, __ATOMIC_ACQUIRE))
 		return mi;
 
-	seg_lock();
-	huge_lock();
-
-	for (mi_segment_t *seg = __minano_all_segs; seg; seg = seg->all_next) {
-		size_t used_sl = seg->used_slices;
-		size_t dirty_free_sl = (size_t)__builtin_popcount(seg->free_slices & seg->dirty_slices);
-		mi.arena += (used_sl + dirty_free_sl) * MI_SLICE_SIZE;
-
-		uint32_t fmask = seg->free_slices;
-		for (size_t s = 1; s < MI_SLICES_PER_SEG; ) {
-			if (fmask & (1U << s)) {
-				s++;
-				continue;
-			}
-			const mi_page_t *p = &seg->pages[s];
-			unsigned k = p->slice_cnt ? p->slice_cnt : 1;
-			uint32_t cap = p->capacity;
-			uint32_t u = __atomic_load_n(&p->used, __ATOMIC_RELAXED);
-			if (u > cap) u = cap;
-			size_t st = p->stride;
-			mi.uordblks += (size_t)u * st;
-			size_t nfree = cap - u;
-			mi.ordblks += nfree;
-			mi.fordblks += nfree * st;
-			s += k;
-		}
-	}
-
-	mi.hblks = __minano_huge_cur_cnt;
-	mi.hblkhd = __minano_huge_cur_bytes;
-
-	size_t cur_sys = mi.arena + mi.hblkhd;
-	if (cur_sys > __minano_sys_max_bytes)
-		__minano_sys_max_bytes = cur_sys;
-
-	huge_unlock();
-	seg_unlock();
+	__minano_collect_stats(&mi, 0, 0, 0);
 	return mi;
 }
 
