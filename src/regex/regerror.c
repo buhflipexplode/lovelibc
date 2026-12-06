@@ -24,6 +24,9 @@ static const char messages[] = {
   "Invalid character range\0"
   "Out of memory\0"
   "Repetition not preceded by valid expression\0"
+  "Premature end of regular expression\0"
+  "Regular expression too big\0"
+  "Unmatched ) or \\)\0"
   "\0Unknown error"
 };
 

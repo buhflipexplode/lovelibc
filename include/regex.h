@@ -66,7 +66,9 @@ struct re_registers {
 #define REGS_FIXED       2
 
 #define RE_NREGS   30
+#ifndef RE_DUP_MAX
 #define RE_DUP_MAX 0x7fff
+#endif
 
 #define RE_BACKSLASH_ESCAPE_IN_LISTS  (1UL << 0)
 #define RE_BK_PLUS_QM                 (1UL << 1)
@@ -158,6 +160,9 @@ struct re_registers {
 #define REG_ERANGE      11
 #define REG_ESPACE      12
 #define REG_BADRPT      13
+#define REG_EEND        14
+#define REG_ESIZE       15
+#define REG_ERPAREN     16
 
 #define REG_ENOSYS      -1
 

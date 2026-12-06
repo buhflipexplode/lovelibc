@@ -1703,10 +1703,18 @@ typedef enum {
 #define COPY_REMOVE_TAGS	 1
 #define COPY_MAXIMIZE_FIRST_TAG	 2
 
+/* Bounds on expanded AST size, firstpos/lastpos entries, and TNFA transitions
+   to prevent quadratic memory blowup from large or nested repetitions. */
+#define TRE_MAX_EXPAND_NODES	(1 << 20)
+#define TRE_MAX_EXPAND_POS	(1 << 20)
+#define TRE_MAX_NFL_ENTRIES	(1 << 20)
+#define TRE_MAX_TRANSITIONS	(1 << 20)
+
 static reg_errcode_t
 tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 	     int flags, int *pos_add, tre_tag_direction_t *tag_directions,
-	     tre_ast_node_t **copy, int *max_pos)
+	     tre_ast_node_t **copy, int *max_pos,
+	     int *expand_nodes, int *expand_pos)
 {
   reg_errcode_t status = REG_OK;
   int bottom = tre_stack_num_objects(stack);
@@ -1731,6 +1739,8 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 	  result = tre_stack_pop_voidptr(stack);
 	  break;
 	case COPY_RECURSE:
+	  if (++(*expand_nodes) > TRE_MAX_EXPAND_NODES)
+	    return REG_ESIZE;
 	  node = tre_stack_pop_voidptr(stack);
 	  switch (node->type)
 	    {
@@ -1745,6 +1755,8 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		    /* XXX - e.g. [ab] has only one position but two
 		       nodes, so we are creating holes in the state space
 		       here.  Not fatal, just wastes memory. */
+		    if (++(*expand_pos) > TRE_MAX_EXPAND_POS)
+		      return REG_ESIZE;
 		    if (check_add(pos, *pos_add))
 		      return REG_ESPACE;
 		    pos += *pos_add;
@@ -1865,6 +1877,8 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
   int pos_add_total = 0;
   int max_pos = 0;
   int iter_depth = 0;
+  int expand_nodes = 0;
+  int expand_pos = 0;
 
   STACK_PUSHR(stack, voidptr, ast);
   STACK_PUSHR(stack, int, EXPAND_RECURSE);
@@ -1958,11 +1972,15 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		    pos_add_save = pos_add;
 		    status = tre_copy_ast(mem, stack, iter->arg, flags,
 					  &pos_add, tag_directions, &copy,
-					  &max_pos);
+					  &max_pos, &expand_nodes, &expand_pos);
 		    if (status != REG_OK)
 		      return status;
 		    if (seq1 != NULL)
-		      seq1 = tre_ast_new_catenation(mem, seq1, copy);
+		      {
+			if (++expand_nodes > TRE_MAX_EXPAND_NODES)
+			  return REG_ESIZE;
+			seq1 = tre_ast_new_catenation(mem, seq1, copy);
+		      }
 		    else
 		      seq1 = copy;
 		    if (seq1 == NULL)
@@ -1974,9 +1992,12 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		    /* No upper limit. */
 		    pos_add_save = pos_add;
 		    status = tre_copy_ast(mem, stack, iter->arg, 0,
-					  &pos_add, NULL, &seq2, &max_pos);
+					  &pos_add, NULL, &seq2, &max_pos,
+					  &expand_nodes, &expand_pos);
 		    if (status != REG_OK)
 		      return status;
+		    if (++expand_nodes > TRE_MAX_EXPAND_NODES)
+		      return REG_ESIZE;
 		    seq2 = tre_ast_new_iter(mem, seq2, 0, -1, 0);
 		    if (seq2 == NULL)
 		      return REG_ESPACE;
@@ -1988,15 +2009,23 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 			tre_ast_node_t *tmp, *copy;
 			pos_add_save = pos_add;
 			status = tre_copy_ast(mem, stack, iter->arg, 0,
-					      &pos_add, NULL, &copy, &max_pos);
+					      &pos_add, NULL, &copy, &max_pos,
+					      &expand_nodes, &expand_pos);
 			if (status != REG_OK)
 			  return status;
 			if (seq2 != NULL)
-			  seq2 = tre_ast_new_catenation(mem, copy, seq2);
+			  {
+			    if (++expand_nodes > TRE_MAX_EXPAND_NODES)
+			      return REG_ESIZE;
+			    seq2 = tre_ast_new_catenation(mem, copy, seq2);
+			  }
 			else
 			  seq2 = copy;
 			if (seq2 == NULL)
 			  return REG_ESPACE;
+			if (expand_nodes + 2 > TRE_MAX_EXPAND_NODES)
+			  return REG_ESIZE;
+			expand_nodes += 2;
 			tmp = tre_ast_new_literal(mem, EMPTY, -1, -1);
 			if (tmp == NULL)
 			  return REG_ESPACE;
@@ -2087,7 +2116,7 @@ tre_set_one(tre_mem_t mem, int position, int code_min, int code_max,
 
 static tre_pos_and_tags_t *
 tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
-	      int *tags, int assertions)
+	      int *tags, int assertions, int *nfl_entries, reg_errcode_t *errcode)
 {
   int s1, s2, i, j;
   tre_pos_and_tags_t *new_set;
@@ -2097,9 +2126,18 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
   for (num_tags = 0; tags != NULL && tags[num_tags] >= 0; num_tags++);
   for (s1 = 0; set1[s1].position >= 0; s1++);
   for (s2 = 0; set2[s2].position >= 0; s2++);
+  if (s1 + s2 + 1 > TRE_MAX_NFL_ENTRIES - *nfl_entries)
+    {
+      *errcode = REG_ESIZE;
+      return NULL;
+    }
+  *nfl_entries += s1 + s2 + 1;
   new_set = tre_mem_calloc(mem, sizeof(*new_set) * (s1 + s2 + 1));
   if (!new_set )
-    return NULL;
+    {
+      *errcode = REG_ESPACE;
+      return NULL;
+    }
 
   for (s1 = 0; set1[s1].position >= 0; s1++)
     {
@@ -2118,7 +2156,10 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
 	  new_tags = tre_mem_alloc(mem, (sizeof(*new_tags)
 					 * (i + num_tags + 1)));
 	  if (new_tags == NULL)
-	    return NULL;
+	    {
+	      *errcode = REG_ESPACE;
+	      return NULL;
+	    }
 	  for (j = 0; j < i; j++)
 	    new_tags[j] = set1[s1].tags[j];
 	  for (i = 0; i < num_tags; i++)
@@ -2145,7 +2186,10 @@ tre_set_union(tre_mem_t mem, tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
 	  for (i = 0; set2[s2].tags[i] >= 0; i++);
 	  new_tags = tre_mem_alloc(mem, sizeof(*new_tags) * (i + 1));
 	  if (new_tags == NULL)
-	    return NULL;
+	    {
+	      *errcode = REG_ESPACE;
+	      return NULL;
+	    }
 	  for (j = 0; j < i; j++)
 	    new_tags[j] = set2[s2].tags[j];
 	  new_tags[j] = -1;
@@ -2274,6 +2318,8 @@ static reg_errcode_t
 tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 {
   int bottom = tre_stack_num_objects(stack);
+  int nfl_entries = 0;
+  reg_errcode_t errcode = REG_OK;
 
   STACK_PUSHR(stack, voidptr, tree);
   STACK_PUSHR(stack, int, NFL_RECURSE);
@@ -2379,13 +2425,15 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 	    tre_union_t *uni = (tre_union_t *)node->obj;
 	    node->nullable = uni->left->nullable || uni->right->nullable;
 	    node->firstpos = tre_set_union(mem, uni->left->firstpos,
-					   uni->right->firstpos, NULL, 0);
+					   uni->right->firstpos, NULL, 0,
+					   &nfl_entries, &errcode);
 	    if (!node->firstpos)
-	      return REG_ESPACE;
+	      return errcode;
 	    node->lastpos = tre_set_union(mem, uni->left->lastpos,
-					  uni->right->lastpos, NULL, 0);
+					  uni->right->lastpos, NULL, 0,
+					  &nfl_entries, &errcode);
 	    if (!node->lastpos)
-	      return REG_ESPACE;
+	      return errcode;
 	    break;
 	  }
 
@@ -2436,10 +2484,10 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 		  }
 		node->firstpos =
 		  tre_set_union(mem, cat->right->firstpos, cat->left->firstpos,
-				tags, assertions);
+				tags, assertions, &nfl_entries, &errcode);
 		xfree(tags);
 		if (!node->firstpos)
-		  return REG_ESPACE;
+		  return errcode;
 	      }
 	    else
 	      {
@@ -2473,10 +2521,10 @@ tre_compute_nfl(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *tree)
 		  }
 		node->lastpos =
 		  tre_set_union(mem, cat->left->lastpos, cat->right->lastpos,
-				tags, assertions);
+				tags, assertions, &nfl_entries, &errcode);
 		xfree(tags);
 		if (!node->lastpos)
-		  return REG_ESPACE;
+		  return errcode;
 	      }
 	    else
 	      {
@@ -2867,6 +2915,8 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
       if (check_add(add, counts[i] + 1))
         ERROR_EXIT(REG_ESPACE);
       add += counts[i] + 1;
+      if (add > TRE_MAX_TRANSITIONS)
+        ERROR_EXIT(REG_ESIZE);
       counts[i] = 0;
     }
   transitions = xcalloc((unsigned)add + 1, sizeof(*transitions));
