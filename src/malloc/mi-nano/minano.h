@@ -102,9 +102,9 @@ typedef struct mi_page {
 	uint8_t slice_cnt;
 	uint8_t lead_offset;
 
-	/* Cache Line 2: Wait-free remote-free word summary mask (64 bytes) */
+	/* Cache Line 2: Wait-free remote-free word summary mask & inflight guard (64 bytes) */
 	uint64_t xfree_summary;
-	uint64_t xthread_ops;
+	uint64_t xfree_inflight;
 	unsigned char pad_line2[48];
 } __attribute__((__aligned__(64))) mi_page_t;
 
