@@ -4,5 +4,6 @@
 *.so
 *.so.1
 config.mak
+rules.mak
 lib/musl-gcc.specs
 /obj/

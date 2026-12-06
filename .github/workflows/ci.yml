@@ -20,6 +20,7 @@ jobs:
           for s in tools/*.sh; do
             sh -n "$s"
           done
+          test -x tools/genmake.sh
           test -x tools/package-sysroot.sh
           test -x tools/install-compat-links.sh
           test -x tools/verify-compat.sh
@@ -36,7 +37,8 @@ jobs:
             cc: clang
             configure_args: --target=x86_64-linux-gnu
             libcc_cmd: gcc -print-libgcc-file-name
-            packages: clang llvm lld gcc qemu-user xz-utils zstd
+            packages: bmake clang llvm lld gcc qemu-user xz-utils zstd
+            make_cmd: bmake
             qemu: qemu-x86_64
             loader: /lib64/ld-linux-x86-64.so.2
             smoke_target: x86_64-linux-gnu
@@ -45,6 +47,7 @@ jobs:
             configure_args: --target=aarch64-linux-gnu --build=x86_64-linux-gnu
             libcc_cmd: aarch64-linux-gnu-gcc -print-libgcc-file-name
             packages: clang llvm lld gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu qemu-user xz-utils zstd
+            make_cmd: make
             qemu: qemu-aarch64
             loader: /lib/ld-linux-aarch64.so.1
             smoke_target: aarch64-linux-gnu
@@ -53,6 +56,7 @@ jobs:
             configure_args: --target=i386-linux-gnu --build=x86_64-linux-gnu
             libcc_cmd: gcc -m32 -print-libgcc-file-name
             packages: clang llvm lld gcc-multilib qemu-user xz-utils zstd
+            make_cmd: make
             qemu: qemu-i386
             loader: /lib/ld-linux.so.2
             smoke_target: i386-linux-gnu -m32
@@ -87,8 +91,8 @@ jobs:
             RANLIB=llvm-ranlib \
             LIBCC="$LIBCC_PATH"
 
-          make -j"$(nproc)"
-          make install
+          ${{ matrix.make_cmd }} -j"$(nproc)"
+          ${{ matrix.make_cmd }} install
 
       - name: Install compatibility links and verify ABI
         run: |

@@ -853,3 +853,7 @@ exec 1>&3 3>&-
 test "$srcdir" = "." || ln -sf $srcdir/Makefile .
 
 printf "done\n"
+
+printf "creating rules.mak... "
+sh "$srcdir/tools/genmake.sh" config.mak rules.mak || fail "$0: error: failed to generate rules.mak"
+printf "done\n"

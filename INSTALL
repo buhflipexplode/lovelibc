@@ -16,11 +16,12 @@ scope of this INSTALL file.
 Build Prerequisites
 -------------------
 
-The only build-time prerequisites for lovelibc are GNU Make and a
-freestanding C99 compiler toolchain targeting the desired instruction
+The only build-time prerequisites for lovelibc are a POSIX-compliant
+make implementation, standard POSIX shell utilities (sh, awk, sed), and
+a freestanding C99 compiler toolchain targeting the desired instruction
 set architecture and ABI, with support for a minimal subset of "GNU C"
-extensions consisting mainly of gcc-style inline assembly, weak
-aliases, hidden visibility, and stand-alone assembly source files.
+extensions consisting mainly of gcc-style inline assembly, weak aliases,
+hidden visibility, and stand-alone assembly source files.
 
 Clang/LLVM (clang, lld, llvm-ar, llvm-ranlib) and GCC have both
 successfully built lovelibc. Using recent Clang/LLVM or GCC and binutils
@@ -115,9 +116,10 @@ Build and Installation Procedure
 To build and install lovelibc in-tree or out-of-tree:
 
 1. Run the provided configure script, passing on its command line any
-   desired options.
+   desired options. This generates config.mak and portable POSIX build
+   rules in rules.mak.
 
-2. Run "make" (e.g. `make -j"$(nproc)"`) to compile.
+2. Run a POSIX-compliant make (e.g. `make -j"$(nproc)"`) to compile.
 
 3. Run "make install" with appropriate privileges to write to the
    target locations.
