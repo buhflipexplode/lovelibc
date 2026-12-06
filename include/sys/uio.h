@@ -51,6 +51,8 @@ ssize_t pwritev64v2 (int, const struct iovec *, int, off64_t, int);
 #define RWF_NOWAIT 0x00000008
 #define RWF_APPEND 0x00000010
 #define RWF_NOAPPEND 0x00000020
+#define RWF_ATOMIC 0x00000040
+#define RWF_DONTCACHE 0x00000080
 #endif
 
 #ifdef __cplusplus

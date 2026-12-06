@@ -46,6 +46,12 @@ extern "C" {
 #define SEEK_SET 0
 #define SEEK_CUR 1
 #define SEEK_END 2
+#ifdef _GNU_SOURCE
+#undef SEEK_DATA
+#undef SEEK_HOLE
+#define SEEK_DATA 3
+#define SEEK_HOLE 4
+#endif
 
 #define _IOFBF 0
 #define _IOLBF 1

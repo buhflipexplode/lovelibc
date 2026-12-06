@@ -101,6 +101,8 @@ extern "C" {
 #define MADV_COLLAPSE    25
 #define MADV_HWPOISON    100
 #define MADV_SOFT_OFFLINE 101
+#define MADV_GUARD_INSTALL 102
+#define MADV_GUARD_REMOVE 103
 #endif
 
 #ifdef _GNU_SOURCE
@@ -113,6 +115,8 @@ extern "C" {
 #define MFD_CLOEXEC 0x0001U
 #define MFD_ALLOW_SEALING 0x0002U
 #define MFD_HUGETLB 0x0004U
+#define MFD_NOEXEC_SEAL 0x0008U
+#define MFD_EXEC 0x0010U
 
 #ifndef PKEY_UNRESTRICTED
 #define PKEY_UNRESTRICTED 0x0

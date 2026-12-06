@@ -13,7 +13,11 @@ extern "C" {
 #define UT_LINESIZE 32
 
 struct lastlog {
+#if defined(__aarch64__) || defined(__loongarch__) || defined(__s390x__) || defined(__or1k__)
 	time_t ll_time;
+#else
+	unsigned int ll_time;
+#endif
 	char ll_line[UT_LINESIZE];
 	char ll_host[UT_HOSTSIZE];
 };

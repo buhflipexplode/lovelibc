@@ -267,6 +267,7 @@ uint16_t ntohs(uint16_t);
 #define IP_MSFILTER        41
 #define IP_MULTICAST_ALL   49
 #define IP_UNICAST_IF      50
+#define IP_LOCAL_PORT_RANGE 51
 
 #define IP_RECVRETOPTS IP_RETOPTS
 

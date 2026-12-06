@@ -32,6 +32,10 @@ struct addrinfo {
 #define AI_V4MAPPED     0x08
 #define AI_ALL          0x10
 #define AI_ADDRCONFIG   0x20
+#ifdef _GNU_SOURCE
+#define AI_IDN          0x40
+#define AI_CANONIDN     0x80
+#endif
 #define AI_NUMERICSERV  0x400
 
 
@@ -40,6 +44,9 @@ struct addrinfo {
 #define NI_NOFQDN       0x04
 #define NI_NAMEREQD     0x08
 #define NI_DGRAM        0x10
+#ifdef _GNU_SOURCE
+#define NI_IDN          0x20
+#endif
 #define NI_NUMERICSCOPE 0x100
 
 #define EAI_BADFLAGS   -1

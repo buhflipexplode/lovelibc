@@ -422,6 +422,7 @@ typedef struct {
 #define SHF_GROUP	     (1 << 9)
 #define SHF_TLS		     (1 << 10)
 #define SHF_COMPRESSED	     (1 << 11)
+#define SHF_GNU_RETAIN	     (1 << 21)
 #define SHF_MASKOS	     0x0ff00000
 #define SHF_MASKPROC	     0xf0000000
 #define SHF_ORDERED	     (1 << 30)
@@ -1046,6 +1047,8 @@ typedef struct {
 #define AT_RANDOM	25
 
 #define AT_HWCAP2	26
+#define AT_RSEQ_FEATURE_SIZE 27
+#define AT_RSEQ_ALIGN	28
 #define AT_HWCAP3	29
 #define AT_HWCAP4	30
 
@@ -1115,6 +1118,10 @@ typedef struct {
 #define NT_GNU_BUILD_ID	3
 #define NT_GNU_GOLD_VERSION	4
 #define NT_GNU_PROPERTY_TYPE_0	5
+
+#define GNU_PROPERTY_X86_FEATURE_1_AND	0xc0000002
+#define GNU_PROPERTY_X86_FEATURE_1_IBT	(1U << 0)
+#define GNU_PROPERTY_X86_FEATURE_1_SHSTK (1U << 1)
 
 
 

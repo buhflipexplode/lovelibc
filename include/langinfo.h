@@ -80,6 +80,8 @@ extern "C" {
 #define _NL_LOCALE_NAME(cat) (((cat)<<16) | 0xffff)
 
 #if defined(_GNU_SOURCE)
+#define _NL_CTYPE_CODESET_NAME CODESET
+#define _NL_MONETARY_CRNCYSTR  CRNCYSTR
 #define NL_LOCALE_NAME(cat) _NL_LOCALE_NAME(cat)
 #define _NL_PAPER_HEIGHT  0x70000
 #define _NL_PAPER_WIDTH   0x70001

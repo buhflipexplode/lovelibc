@@ -24,6 +24,7 @@ typedef unsigned long msglen_t;
 
 #define MSG_NOERROR 010000
 #define MSG_EXCEPT  020000
+#define MSG_COPY    040000
 
 #define MSG_STAT (11 | (IPC_STAT & 0x100))
 #define MSG_INFO 12

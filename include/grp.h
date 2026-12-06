@@ -41,6 +41,7 @@ int putgrent(const struct group *, FILE *);
 #endif
 
 #if defined(_GNU_SOURCE) || defined(_BSD_SOURCE)
+#define NSS_BUFLEN_GROUP 1024
 int getgrent_r(struct group *__restrict, char *__restrict, size_t, struct group **__restrict);
 int getgrouplist(const char *, gid_t, gid_t *, int *);
 int setgroups(size_t, const gid_t *);

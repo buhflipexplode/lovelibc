@@ -39,6 +39,11 @@
 #define TCP_ZEROCOPY_RECEIVE   35
 #define TCP_INQ          36
 #define TCP_TX_DELAY     37
+#define TCP_AO_ADD_KEY   38
+#define TCP_AO_DEL_KEY   39
+#define TCP_AO_INFO      40
+#define TCP_AO_GET_KEYS  41
+#define TCP_AO_REPAIR    42
 
 #define TCP_CM_INQ TCP_INQ
 

@@ -82,6 +82,14 @@ typedef locale_t __locale_t;
 #define LC_COLLATE_MASK  (1<<LC_COLLATE)
 #define LC_MONETARY_MASK (1<<LC_MONETARY)
 #define LC_MESSAGES_MASK (1<<LC_MESSAGES)
+#ifdef _GNU_SOURCE
+#define LC_PAPER_MASK          (1<<LC_PAPER)
+#define LC_NAME_MASK           (1<<LC_NAME)
+#define LC_ADDRESS_MASK        (1<<LC_ADDRESS)
+#define LC_TELEPHONE_MASK      (1<<LC_TELEPHONE)
+#define LC_MEASUREMENT_MASK    (1<<LC_MEASUREMENT)
+#define LC_IDENTIFICATION_MASK (1<<LC_IDENTIFICATION)
+#endif
 #define LC_ALL_MASK      0x7fffffff
 
 locale_t duplocale(locale_t);

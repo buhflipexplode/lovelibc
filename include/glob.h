@@ -49,6 +49,7 @@ int  glob_pattern_p(const char *, int);
 #define	GLOB_PERIOD   0x80
 
 #if defined(_BSD_SOURCE) || defined(_GNU_SOURCE) || defined(_LARGEFILE64_SOURCE)
+#define GLOB_MAGCHAR    0x100
 #define GLOB_ALTDIRFUNC 0x200
 #define GLOB_BRACE      0x0400
 #define GLOB_NOMAGIC    0x0800

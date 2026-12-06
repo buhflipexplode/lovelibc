@@ -144,7 +144,8 @@ struct linger {
 #define PF_QIPCRTR      42
 #define PF_SMC          43
 #define PF_XDP          44
-#define PF_MAX          45
+#define PF_MCTP         45
+#define PF_MAX          46
 
 #define AF_UNSPEC       PF_UNSPEC
 #define AF_LOCAL        PF_LOCAL
@@ -194,6 +195,7 @@ struct linger {
 #define AF_QIPCRTR      PF_QIPCRTR
 #define AF_SMC          PF_SMC
 #define AF_XDP          PF_XDP
+#define AF_MCTP         PF_MCTP
 #define AF_MAX          PF_MAX
 
 #ifndef SO_DEBUG
@@ -291,6 +293,9 @@ struct linger {
 #define SO_DETACH_REUSEPORT_BPF 68
 #define SO_PREFER_BUSY_POLL     69
 #define SO_BUSY_POLL_BUDGET     70
+#define SO_RCVMARK              75
+#define SO_PASSPIDFD            76
+#define SO_PEERPIDFD            77
 
 #ifndef SOL_SOCKET
 #define SOL_SOCKET      1
@@ -365,6 +370,7 @@ struct linger {
 
 #define SCM_RIGHTS      0x01
 #define SCM_CREDENTIALS 0x02
+#define SCM_PIDFD       0x04
 
 struct sockaddr {
 	sa_family_t sa_family;
