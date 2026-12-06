@@ -18,7 +18,7 @@ includedir = $(prefix)/include
 libdir = $(prefix)/lib
 syslibdir = /lib
 
-MALLOC_DIR = mallocng
+MALLOC_DIR = mi-nano
 
 LDFLAGS =
 LDFLAGS_AUTO =

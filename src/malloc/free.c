@@ -1,6 +1,8 @@
 #include <stdlib.h>
 
-void free(void *p)
+hidden void __default_free(void *p)
 {
 	__libc_free(p);
 }
+
+weak_alias(__default_free, free);

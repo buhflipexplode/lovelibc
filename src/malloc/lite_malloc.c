@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <limits.h>
+#include <string.h>
 #include <errno.h>
 #include <sys/mman.h>
 #include "libc.h"
@@ -105,14 +106,23 @@ static void *__simple_malloc(size_t n)
 
 weak_alias(__simple_malloc, __libc_malloc_impl);
 
+static void *__simple_calloc(size_t n)
+{
+	void *p = __libc_malloc_impl(n);
+	if (p) memset(p, 0, n);
+	return p;
+}
+
+weak_alias(__simple_calloc, __libc_calloc_impl);
+
 void *__libc_malloc(size_t n)
 {
 	return __libc_malloc_impl(n);
 }
 
-static void *default_malloc(size_t n)
+hidden void *__default_malloc(size_t n)
 {
 	return __libc_malloc_impl(n);
 }
 
-weak_alias(default_malloc, malloc);
+weak_alias(__default_malloc, malloc);

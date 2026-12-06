@@ -29,7 +29,7 @@ OPTIMIZE_GLOBS=$(get_var OPTIMIZE_GLOBS)
 ADD_CFI=$(get_var ADD_CFI)
 
 [ -n "$srcdir" ] || srcdir="."
-[ -n "$MALLOC_DIR" ] || MALLOC_DIR="mallocng"
+[ -n "$MALLOC_DIR" ] || MALLOC_DIR="mi-nano"
 
 if [ -z "$ARCH" ]; then
 	echo "genmake.sh: ARCH is empty in $CONFIG" >&2
@@ -365,7 +365,7 @@ END {
 		flags = ""
 		if (src in is_opt) flags = flags " -O3"
 		if (bn in memops) flags = flags " $(CFLAGS_MEMOPS)"
-		if (bn in nossp) flags = flags " $(CFLAGS_NOSSP)"
+		if (bn in nossp || index(src, "src/malloc/") == 1) flags = flags " $(CFLAGS_NOSSP)"
 
 		deps = "$(srcdir)/" src
 		if (ext == "c") deps = deps " $(GENH) $(IMPH)"

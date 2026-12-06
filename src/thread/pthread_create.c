@@ -21,6 +21,7 @@ weak_alias(dummy_0, __pthread_tsd_run_dtors);
 weak_alias(dummy_0, __cxa_thread_run_dtors);
 weak_alias(dummy_0, __do_orphaned_stdio_locks);
 weak_alias(dummy_0, __dl_thread_cleanup);
+weak_alias(dummy_0, __malloc_thread_cleanup);
 weak_alias(dummy_0, __membarrier_init);
 weak_alias(dummy_unwind, __pthread_unwind_chain);
 
@@ -81,6 +82,9 @@ _Noreturn void __pthread_exit(void *result)
 	__cxa_thread_run_dtors();
 
 	__block_app_sigs(&set);
+
+	if (libc.threads_minus_1)
+		__malloc_thread_cleanup();
 
 	/* This atomic potentially competes with a concurrent pthread_detach
 	 * call; the loser is responsible for freeing thread resources. */
