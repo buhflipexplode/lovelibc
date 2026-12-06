@@ -56,6 +56,7 @@ enum {
 static const unsigned char states[]['z'-'A'+1] = {
 	{ /* 0: bare types */
 		S('d') = INT, S('i') = INT,
+		S('b') = UINT, S('B') = UINT,
 		S('o') = UINT, S('u') = UINT, S('x') = UINT, S('X') = UINT,
 		S('e') = DBL, S('f') = DBL, S('g') = DBL, S('a') = DBL,
 		S('E') = DBL, S('F') = DBL, S('G') = DBL, S('A') = DBL,
@@ -66,6 +67,7 @@ static const unsigned char states[]['z'-'A'+1] = {
 		S('z') = ZTPRE, S('j') = JPRE, S('t') = ZTPRE,
 	}, { /* 1: l-prefixed */
 		S('d') = LONG, S('i') = LONG,
+		S('b') = ULONG, S('B') = ULONG,
 		S('o') = ULONG, S('u') = ULONG, S('x') = ULONG, S('X') = ULONG,
 		S('e') = DBL, S('f') = DBL, S('g') = DBL, S('a') = DBL,
 		S('E') = DBL, S('F') = DBL, S('G') = DBL, S('A') = DBL,
@@ -73,17 +75,20 @@ static const unsigned char states[]['z'-'A'+1] = {
 		S('l') = LLPRE,
 	}, { /* 2: ll-prefixed */
 		S('d') = LLONG, S('i') = LLONG,
+		S('b') = ULLONG, S('B') = ULLONG,
 		S('o') = ULLONG, S('u') = ULLONG,
 		S('x') = ULLONG, S('X') = ULLONG,
 		S('n') = PTR,
 	}, { /* 3: h-prefixed */
 		S('d') = SHORT, S('i') = SHORT,
+		S('b') = USHORT, S('B') = USHORT,
 		S('o') = USHORT, S('u') = USHORT,
 		S('x') = USHORT, S('X') = USHORT,
 		S('n') = PTR,
 		S('h') = HHPRE,
 	}, { /* 4: hh-prefixed */
 		S('d') = CHAR, S('i') = CHAR,
+		S('b') = UCHAR, S('B') = UCHAR,
 		S('o') = UCHAR, S('u') = UCHAR,
 		S('x') = UCHAR, S('X') = UCHAR,
 		S('n') = PTR,
@@ -93,11 +98,13 @@ static const unsigned char states[]['z'-'A'+1] = {
 		S('n') = PTR,
 	}, { /* 6: z- or t-prefixed (assumed to be same size) */
 		S('d') = PDIFF, S('i') = PDIFF,
+		S('b') = SIZET, S('B') = SIZET,
 		S('o') = SIZET, S('u') = SIZET,
 		S('x') = SIZET, S('X') = SIZET,
 		S('n') = PTR,
 	}, { /* 7: j-prefixed */
 		S('d') = IMAX, S('i') = IMAX,
+		S('b') = UMAX, S('B') = UMAX,
 		S('o') = UMAX, S('u') = UMAX,
 		S('x') = UMAX, S('X') = UMAX,
 		S('n') = PTR,
@@ -157,9 +164,62 @@ static int getint(wchar_t **s) {
 	return i;
 }
 
+static int parse_argpos(wchar_t **sp)
+{
+	wchar_t *p = *sp;
+	unsigned n = 0;
+	int leading_zero;
+	if (!iswdigit(*p)) return -1;
+	leading_zero = (*p == L'0');
+	while (iswdigit(*p)) {
+		if (n <= NL_ARGMAX) n = 10 * n + (unsigned)(*p - L'0');
+		p++;
+	}
+	if (*p != L'$') return -1;
+	if (leading_zero || n < 1 || n > NL_ARGMAX) return -2;
+	*sp = p + 1;
+	return (int)n;
+}
+
+static int w_state_for_size(size_t sz)
+{
+	if (sz == sizeof(signed char)) return HHPRE;
+	if (sz == sizeof(short)) return HPRE;
+	if (sz == sizeof(int)) return BARE;
+	if (sz == sizeof(long)) return LPRE;
+	return LLPRE;
+}
+
+static int parse_w_mod(wchar_t **sp)
+{
+	wchar_t *p = *sp;
+	int fast = 0;
+	size_t sz;
+	if (*p != L'w') return -1;
+	p++;
+	if (*p == L'f') { fast = 1; p++; }
+	if (p[0] == L'8' && !iswdigit(p[1])) {
+		p += 1;
+		sz = fast ? sizeof(int_fast8_t) : sizeof(int8_t);
+	} else if (p[0] == L'1' && p[1] == L'6' && !iswdigit(p[2])) {
+		p += 2;
+		sz = fast ? sizeof(int_fast16_t) : sizeof(int16_t);
+	} else if (p[0] == L'3' && p[1] == L'2' && !iswdigit(p[2])) {
+		p += 2;
+		sz = fast ? sizeof(int_fast32_t) : sizeof(int32_t);
+	} else if (p[0] == L'6' && p[1] == L'4' && !iswdigit(p[2])) {
+		p += 2;
+		sz = fast ? sizeof(int_fast64_t) : sizeof(int64_t);
+	} else {
+		return -1;
+	}
+	*sp = p;
+	return w_state_for_size(sz);
+}
+
 static const char sizeprefix['y'-'a'] = {
 ['a'-'a']='L', ['e'-'a']='L', ['f'-'a']='L', ['g'-'a']='L',
-['d'-'a']='j', ['i'-'a']='j', ['o'-'a']='j', ['u'-'a']='j', ['x'-'a']='j',
+['b'-'a']='j', ['d'-'a']='j', ['i'-'a']='j', ['o'-'a']='j', ['u'-'a']='j', ['x'-'a']='j',
 ['p'-'a']='j'
 };
 
@@ -360,14 +420,10 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 		if (f) out(f, a, l);
 		if (l) continue;
 
-		if (iswdigit(s[1]) && s[2]=='$') {
-			l10n=1;
-			argpos = s[1]-'0';
-			s+=3;
-		} else {
-			argpos = -1;
-			s++;
-		}
+		s++;
+		argpos = parse_argpos(&s);
+		if (argpos == -2) goto inval;
+		if (argpos > 0) l10n = 1;
 
 		int i18n = 0, star_prec = 0;
 
@@ -383,11 +439,14 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 
 		/* Read field width */
 		if (*s=='*') {
-			if (iswdigit(s[1]) && s[2]=='$') {
+			wchar_t *p2 = s + 1;
+			int wpos = parse_argpos(&p2);
+			if (wpos == -2) goto inval;
+			if (wpos > 0) {
 				l10n=1;
-				if (!f) nl_type[s[1]-'0'] = INT, w = 0;
-				else w = nl_arg[s[1]-'0'].i;
-				s+=3;
+				if (!f) nl_type[wpos] = INT, w = 0;
+				else w = nl_arg[wpos].i;
+				s = p2;
 			} else if (!l10n) {
 				w = f ? va_arg(*ap, int) : 0;
 				s++;
@@ -398,11 +457,15 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 
 		/* Read precision */
 		if (*s=='.' && s[1]=='*') {
+			wchar_t *p2 = s + 2;
+			int ppos = parse_argpos(&p2);
 			star_prec = 1;
-			if (iswdigit(s[2]) && s[3]=='$') {
-				if (!f) nl_type[s[2]-'0'] = INT, p = 0;
-				else p = nl_arg[s[2]-'0'].i;
-				s+=4;
+			if (ppos == -2) goto inval;
+			if (ppos > 0) {
+				l10n=1;
+				if (!f) nl_type[ppos] = INT, p = 0;
+				else p = nl_arg[ppos].i;
+				s = p2;
 			} else if (!l10n) {
 				p = f ? va_arg(*ap, int) : 0;
 				s+=2;
@@ -469,6 +532,13 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 					s++;
 					if (sizeof(ptrdiff_t) > sizeof(long)) info.is_long_double = 1;
 					else info.is_long = 1;
+				} else if (*s == L'w') {
+					int wp = parse_w_mod(&s);
+					if (wp < 0) break;
+					if (wp == HHPRE) info.is_char = 1;
+					else if (wp == HPRE) info.is_short = 1;
+					else if (wp == LPRE) info.is_long = 1;
+					else if (wp == LLPRE) info.is_long_double = 1;
 				} else {
 					break;
 				}
@@ -649,12 +719,27 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 		}
 
 		/* Format specifier state machine */
-		st=0;
-		do {
-			if (OOB(*s)) goto inval;
-			ps=st;
-			st=states[st]S(*s++);
-		} while (st-1<STOP);
+		if (*s == L'w') {
+			int wp = parse_w_mod(&s);
+			if (wp < 0 || OOB(*s)) goto inval;
+			switch (*s) {
+			case L'b': case L'B': case L'd': case L'i':
+			case L'o': case L'u': case L'x': case L'X':
+			case L'n':
+				ps = wp;
+				st = states[ps]S(*s++);
+				break;
+			default:
+				goto inval;
+			}
+		} else {
+			st=0;
+			do {
+				if (OOB(*s)) goto inval;
+				ps=st;
+				st=states[st]S(*s++);
+			} while (st-1<STOP);
+		}
 		if (!st) goto inval;
 
 		/* Check validity of argument type (nl/normal) */
@@ -749,7 +834,7 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 		case 'a': case 'e': case 'f': case 'g':
 			l = fprintf(f, charfmt, w, p, arg.f);
 			break;
-		case 'd': case 'i': case 'o': case 'u': case 'x': case 'p':
+		case 'b': case 'd': case 'i': case 'o': case 'u': case 'x': case 'p':
 			l = fprintf(f, charfmt, w, p, arg.i);
 			break;
 		}
@@ -758,7 +843,10 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 	if (f) return cnt;
 	if (!l10n) return 0;
 
-	for (i=1; i<=NL_ARGMAX && nl_type[i]; i++) {
+	int max_arg = 0;
+	for (i=1; i<=NL_ARGMAX; i++)
+		if (nl_type[i]) max_arg = i;
+	for (i=1; i<=max_arg; i++) {
 		if (nl_type[i] == CUSTOM_NL_ARG && *ext_nl_p) {
 			struct printf_ext_slot *es = &(*ext_nl_p)[i];
 			size_t sz = es->size > (int)sizeof(es->inline_buf)
@@ -773,11 +861,9 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 			}
 			es->ptr = dst;
 		} else {
-			pop_arg(nl_arg+i, nl_type[i], ap);
+			pop_arg(nl_arg+i, nl_type[i] ? nl_type[i] : INT, ap);
 		}
 	}
-	for (; i<=NL_ARGMAX && !nl_type[i]; i++);
-	if (i<=NL_ARGMAX) return -1;
 	return 1;
 
 inval:
