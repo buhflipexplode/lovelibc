@@ -365,6 +365,7 @@ tryflag CFLAGS_C99FSE -ffreestanding \
 tryflag CFLAGS_C99FSE -fexcess-precision=standard \
 || { test "$ARCH" = i386 && tryflag CFLAGS_C99FSE -ffloat-store ; }
 tryflag CFLAGS_C99FSE -frounding-math
+tryflag CFLAGS_C99FSE -U_FORTIFY_SOURCE
 
 #
 # Semantically we want to insist that our sources follow the

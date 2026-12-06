@@ -159,3 +159,60 @@ jobs:
           path: |
             ${{ runner.temp }}/artifacts-${{ matrix.arch }}/sysroot-${{ matrix.arch }}.tar.gz
             ${{ runner.temp }}/artifacts-${{ matrix.arch }}/sysroot-${{ matrix.arch }}.tar.gz.sha256
+
+  gcc-build:
+    name: Build & Verify (x86_64 GCC)
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install toolchain packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bmake gcc
+
+      - name: Configure and build out-of-tree with GCC and -D_FORTIFY_SOURCE=2
+        run: |
+          set -eu
+          BUILD_DIR="${{ runner.temp }}/build-x86_64-gcc"
+          STAGE_DIR="${{ runner.temp }}/stage-x86_64-gcc"
+          rm -rf "$BUILD_DIR" "$STAGE_DIR"
+          mkdir -p "$BUILD_DIR" "$STAGE_DIR"
+
+          cd "$BUILD_DIR"
+          "$GITHUB_WORKSPACE/configure" \
+            --prefix="$STAGE_DIR" \
+            --syslibdir="$STAGE_DIR/lib" \
+            --target=x86_64-linux-gnu \
+            CC=gcc \
+            AR=ar \
+            RANLIB=ranlib \
+            CFLAGS="-O2 -D_FORTIFY_SOURCE=2"
+
+          bmake -j"$(nproc)"
+          bmake install
+
+          for obj in \
+            obj/src/network/inet_ntop.lo \
+            obj/src/ldso/dlerror.lo \
+            obj/src/legacy/err.lo \
+            obj/ldso/dynlink.lo
+          do
+            test -f "$obj"
+            if nm -u "$obj" | grep -qE '__[a-zA-Z0-9_]+_chk$'; then
+              echo "error: internal libc object $obj references fortified _chk symbol" >&2
+              nm -u "$obj" | grep -E '__[a-zA-Z0-9_]+_chk$' >&2
+              exit 1
+            fi
+          done
+
+      - name: Install compatibility links and verify ABI (GCC)
+        run: |
+          set -eu
+          STAGE_DIR="${{ runner.temp }}/stage-x86_64-gcc"
+          ln -sf libc.so "$STAGE_DIR/lib/ld-musl-x86_64.so.1"
+          DESTDIR="$STAGE_DIR" LIBDIR=/lib ARCH=x86_64 \
+            sh "$GITHUB_WORKSPACE/tools/install-compat-links.sh"
+          sh "$GITHUB_WORKSPACE/tools/verify-compat.sh" "$STAGE_DIR"

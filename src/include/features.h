@@ -1,6 +1,7 @@
 #ifndef FEATURES_H
 #define FEATURES_H
 
+#undef _FORTIFY_SOURCE
 #include "../../include/features.h"
 
 #define weak __attribute__((__weak__))

@@ -30,7 +30,7 @@ CFLAGS_C99FSE = -std=c99 -ffreestanding -nostdinc
 CFLAGS_MEMOPS =
 CFLAGS_NOSSP =
 
-CFLAGS_ALL = $(CFLAGS_C99FSE) -D_XOPEN_SOURCE=700 -I$(srcdir)/arch/$(ARCH) -I$(srcdir)/arch/generic -Iobj/src/internal -I$(srcdir)/src/include -I$(srcdir)/src/internal -Iobj/include -I$(srcdir)/include $(CPPFLAGS) $(CFLAGS_AUTO) $(CFLAGS)
+CFLAGS_ALL = $(CFLAGS_C99FSE) -D_XOPEN_SOURCE=700 -I$(srcdir)/arch/$(ARCH) -I$(srcdir)/arch/generic -Iobj/src/internal -I$(srcdir)/src/include -I$(srcdir)/src/internal -Iobj/include -I$(srcdir)/include $(CPPFLAGS) $(CFLAGS_AUTO) $(CFLAGS) -U_FORTIFY_SOURCE
 LDFLAGS_ALL = $(LDFLAGS_AUTO) $(LDFLAGS)
 
 AR = $(CROSS_COMPILE)ar

@@ -88,6 +88,11 @@ for sym in \
 	ufromfp ufromfpf ufromfpl ufromfpf128 \
 	fromfpx fromfpxf fromfpxl fromfpxf128 \
 	ufromfpx ufromfpxf ufromfpxl ufromfpxf128 \
+	__fromfp_int __fromfpf_int __fromfpl_int __fromfpf128_int \
+	__ufromfp_int __ufromfpf_int __ufromfpl_int __ufromfpf128_int \
+	__fromfpx_int __fromfpxf_int __fromfpxl_int __fromfpxf128_int \
+	__ufromfpx_int __ufromfpxf_int __ufromfpxl_int __ufromfpxf128_int \
+	cfgetobaud cfgetibaud cfsetobaud cfsetibaud cfsetbaud \
 	getdents64 execveat \
 	setsgent endsgent getsgent getsgnam sgetsgent fgetsgent putsgent \
 	getsgent_r getsgnam_r sgetsgent_r fgetsgent_r \
@@ -1876,6 +1881,327 @@ int main(void) { return 0; }
 EOF
 	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/empty_xopen_test.c" -o "$TMPD/empty_xopen_test"
 	"$LIBC" "$TMPD/empty_xopen_test"
+
+	cat > "$TMPD/review_reg_test.c" <<'EOF'
+#define _GNU_SOURCE
+#define _ISOC23_SOURCE
+#include <assert.h>
+#include <ctype.h>
+#include <dlfcn.h>
+#include <elf.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <fenv.h>
+#include <fnmatch.h>
+#include <glob.h>
+#include <gnu/libc-version.h>
+#include <grp.h>
+#include <iconv.h>
+#include <langinfo.h>
+#include <lastlog.h>
+#include <limits.h>
+#include <locale.h>
+#include <math.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <pthread.h>
+#include <pwd.h>
+#include <regex.h>
+#include <sched.h>
+#include <spawn.h>
+#include <stdalign.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/fanotify.h>
+#include <sys/mman.h>
+#include <sys/msg.h>
+#include <sys/ptrace.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
+#include <sys/utsname.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+#include <utmp.h>
+#include <wchar.h>
+
+/* Header constants and layout assertions */
+_Static_assert(NL_ARGMAX >= 64, "NL_ARGMAX raised");
+_Static_assert(RE_DUP_MAX == 0x7fff, "RE_DUP_MAX aligned");
+_Static_assert(REG_EEND == 14 && REG_ESIZE == 15 && REG_ERPAREN == 16, "REG_* constants");
+#if !defined(__aarch64__) && !defined(__loongarch__) && !defined(__s390x__) && !defined(__or1k__)
+_Static_assert(sizeof(struct lastlog) == 292 && alignof(struct lastlog) == 4, "struct lastlog ABI");
+#endif
+_Static_assert(SEEK_DATA == 3 && SEEK_HOLE == 4, "SEEK_DATA/SEEK_HOLE");
+_Static_assert(AI_IDN == 0x40 && AI_CANONIDN == 0x80 && NI_IDN == 0x20, "IDN flags");
+_Static_assert(GLOB_MAGCHAR == 0x100 && FNM_EXTMATCH == 0x20, "glob/fnmatch flags");
+_Static_assert(LC_PAPER_MASK == (1 << LC_PAPER) && LC_IDENTIFICATION_MASK == (1 << LC_IDENTIFICATION), "LC_*_MASK");
+_Static_assert(AT_HANDLE_FID == 0x200, "AT_HANDLE_FID");
+_Static_assert(_UTSNAME_LENGTH == 65 && _UTSNAME_SYSNAME_LENGTH == 65, "_UTSNAME_*_LENGTH");
+_Static_assert(NSS_BUFLEN_PASSWD == 1024 && NSS_BUFLEN_GROUP == 1024, "NSS_BUFLEN_*");
+_Static_assert(AF_MCTP == 45 && PF_MCTP == 45 && PF_MAX == 46, "AF_MCTP/PF_MAX");
+_Static_assert(SO_RCVMARK == 75 && SO_PASSPIDFD == 76 && SO_PEERPIDFD == 77 && SCM_PIDFD == 4, "pidfd sockopts");
+_Static_assert(IP_LOCAL_PORT_RANGE == 51 && TCP_AO_ADD_KEY == 38 && TCP_AO_REPAIR == 42, "netinet opts");
+_Static_assert(POLLREMOVE == 0x1000, "POLLREMOVE");
+_Static_assert(RWF_ATOMIC == 0x40 && RWF_DONTCACHE == 0x80, "RWF_*");
+_Static_assert(MADV_GUARD_INSTALL == 102 && MADV_GUARD_REMOVE == 103, "MADV_GUARD_*");
+_Static_assert(MFD_NOEXEC_SEAL == 8U && MFD_EXEC == 16U, "MFD_*");
+_Static_assert(MSG_COPY == 040000 && RTLD_BINDING_MASK == 3, "MSG_COPY/RTLD_BINDING_MASK");
+_Static_assert(SHF_GNU_RETAIN == (1 << 21) && AT_RSEQ_FEATURE_SIZE == 27 && AT_RSEQ_ALIGN == 28, "ELF constants");
+_Static_assert(GNU_PROPERTY_X86_FEATURE_1_IBT == 1U && GNU_PROPERTY_X86_FEATURE_1_SHSTK == 2U, "x86 property");
+_Static_assert(PTRACE_SET_SYSCALL_INFO == 0x4212 && FAN_PRE_ACCESS == 0x100000, "ptrace/fanotify");
+_Static_assert(_NL_CTYPE_CODESET_NAME == CODESET && _NL_MONETARY_CRNCYSTR == CRNCYSTR, "langinfo aliases");
+_Static_assert(SPEED_MAX == 4294967295U && BAUD_MAX == SPEED_MAX, "SPEED_MAX/BAUD_MAX");
+
+extern const int32_t **__ctype_toupper_loc(void);
+extern const int32_t **__ctype_tolower_loc(void);
+extern char *__gnu_basename(const char *);
+extern char *__gnu_strerror_r(int, char *, size_t);
+extern intmax_t __fromfp_int(double, int, unsigned int);
+extern uintmax_t __ufromfp_int(double, int, unsigned int);
+
+struct rw_ctx {
+	pthread_rwlock_t *rw;
+	volatile int started;
+	volatile int acquired;
+};
+
+static void *rw_writer_fn(void *arg) {
+	struct rw_ctx *c = (struct rw_ctx *)arg;
+	__atomic_store_n(&c->started, 1, __ATOMIC_RELEASE);
+	assert(pthread_rwlock_wrlock(c->rw) == 0);
+	__atomic_store_n(&c->acquired, 1, __ATOMIC_RELEASE);
+	assert(pthread_rwlock_unlock(c->rw) == 0);
+	return NULL;
+}
+
+int main(void) {
+	/* 1. C-locale ctype toupper/tolower tables for -128..255 and EOF */
+	const int32_t *up = *__ctype_toupper_loc();
+	const int32_t *lo = *__ctype_tolower_loc();
+	assert(up[-1] == -1 && lo[-1] == -1);
+	for (int i = -128; i <= -2; i++) {
+		assert(up[i] == (i & 0xff));
+		assert(lo[i] == (i & 0xff));
+	}
+	for (int i = 128; i <= 255; i++) {
+		assert(up[i] == i);
+		assert(lo[i] == i);
+	}
+	assert(up['a'] == 'A' && lo['Z'] == 'z');
+
+	/* 2. Literal baud termios helpers + legacy cf*speed */
+	struct termios tio;
+	memset(&tio, 0, sizeof tio);
+	assert(cfsetbaud(&tio, 115200) == 0);
+	assert(cfgetobaud(&tio) == 115200 && cfgetibaud(&tio) == 115200);
+	assert(cfsetobaud(&tio, 123456) == 0 && cfgetobaud(&tio) == 123456);
+	assert(cfsetibaud(&tio, 234567) == 0 && cfgetibaud(&tio) == 234567);
+	assert(cfsetibaud(&tio, 0) == 0 && cfgetibaud(&tio) == 0);
+	assert(cfsetospeed(&tio, B38400) == 0 && cfgetospeed(&tio) == B38400 && cfgetobaud(&tio) == 38400);
+
+	/* 3. Versioned symbol dispatch via dlvsym */
+#ifndef STATIC_BUILD
+	assert(dlvsym(RTLD_DEFAULT, "cfsetospeed", "GLIBC_2.42") == (void *)&cfsetobaud);
+	assert(dlvsym(RTLD_DEFAULT, "cfgetospeed", "GLIBC_2.42") == (void *)&cfgetobaud);
+	assert(dlvsym(RTLD_DEFAULT, "cfsetispeed", "GLIBC_2.42") == (void *)&cfsetibaud);
+	assert(dlvsym(RTLD_DEFAULT, "cfgetispeed", "GLIBC_2.42") == (void *)&cfgetibaud);
+	assert(dlvsym(RTLD_DEFAULT, "cfsetspeed", "GLIBC_2.42") == (void *)&cfsetbaud);
+	assert(dlvsym(RTLD_DEFAULT, "cfsetospeed", "GLIBC_2.2.5") == (void *)&cfsetospeed);
+	assert(dlvsym(RTLD_DEFAULT, "strerror_r", "GLIBC_2.2.5") == (void *)&__gnu_strerror_r);
+	char *(*vbase)(const char *) = (char *(*)(const char *))dlvsym(RTLD_DEFAULT, "basename", "GLIBC_2.2.5");
+	assert(vbase == __gnu_basename);
+	assert(strcmp(vbase("/a/b/"), "") == 0);
+	assert(strcmp(vbase("/a/b"), "b") == 0);
+	intmax_t (*vfromfp)(double, int, unsigned int) =
+		(intmax_t (*)(double, int, unsigned int))dlvsym(RTLD_DEFAULT, "fromfp", "GLIBC_2.25");
+	assert(vfromfp == __fromfp_int);
+	assert(vfromfp(2.75, FP_INT_TOWARDZERO, 8) == 2);
+	assert(vfromfp(-3.75, FP_INT_TOWARDZERO, 8) == -3);
+	uintmax_t (*vufromfp)(double, int, unsigned int) =
+		(uintmax_t (*)(double, int, unsigned int))dlvsym(RTLD_DEFAULT, "ufromfp", "GLIBC_2.42");
+	assert(vufromfp == __ufromfp_int);
+	assert(vufromfp(5.25, FP_INT_TONEAREST, 8) == 5);
+	assert(dlvsym(RTLD_DEFAULT, "fromfp", "GLIBC_2.43") == (void *)&fromfp);
+#endif
+
+	/* 4. printf C23 %b/%B, %wN/%wfN, positional args > 9, wide printf */
+	char buf[128];
+	const char *volatile f_bin1 = "%b %#b %#B %#b";
+	const char *volatile f_bin2 = "%08b %llb";
+	const char *volatile f_wmod = "%w8d %w16u %w32x %w64d %wf32u %wf64b%w32n";
+	const char *volatile f_wbad = "%w12d";
+	const char *volatile f_pos1 = "%15$d:%10$d:%1$d";
+	const char *volatile f_pos2 = "%11$*12$.*13$d";
+	assert(snprintf(buf, sizeof buf, f_bin1, 5U, 5U, 10U, 0U) > 0);
+	assert(strcmp(buf, "101 0b101 0B1010 0") == 0);
+	assert(snprintf(buf, sizeof buf, f_bin2, 6U, (1ULL << 40)) > 0);
+	assert(strcmp(buf, "00000110 10000000000000000000000000000000000000000") == 0);
+	int32_t wn = 0;
+	assert(snprintf(buf, sizeof buf, f_wmod,
+		(int8_t)-7, (uint16_t)65530U, (uint32_t)0xdeadbeefU, (int64_t)-123456789012LL,
+		(uint_fast32_t)42U, (uint_fast64_t)9ULL, &wn) == wn);
+	assert(strcmp(buf, "-7 65530 deadbeef -123456789012 42 1001") == 0);
+	errno = 0;
+	assert(snprintf(buf, sizeof buf, f_wbad, 1) < 0 && errno == EINVAL);
+	assert(snprintf(buf, sizeof buf, f_pos1,
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15) > 0);
+	assert(strcmp(buf, "15:10:1") == 0);
+	assert(snprintf(buf, sizeof buf, f_pos2,
+		1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 42, 6, 4) > 0);
+	assert(strcmp(buf, "  0042") == 0);
+	wchar_t wbuf[64];
+	const wchar_t *volatile wf_1 = L"%#B %w32d";
+	const wchar_t *volatile wf_2 = L"%12$d:%1$d";
+	assert(swprintf(wbuf, 64, wf_1, 5U, -9) > 0);
+	assert(wcscmp(wbuf, L"0B101 -9") == 0);
+	assert(swprintf(wbuf, 64, wf_2, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 120) > 0);
+	assert(wcscmp(wbuf, L"120:1") == 0);
+
+	/* 5. gnu_get_libc_version & confstr */
+	assert(strcmp(gnu_get_libc_version(), "2.44") == 0);
+	assert(confstr(_CS_GNU_LIBC_VERSION, buf, sizeof buf) == sizeof("glibc 2.44"));
+	assert(strcmp(buf, "glibc 2.44") == 0);
+	assert(confstr(_CS_GNU_LIBPTHREAD_VERSION, buf, sizeof buf) == sizeof("NPTL 2.44"));
+	assert(strcmp(buf, "NPTL 2.44") == 0);
+	assert(confstr(1149, buf, sizeof buf) == 1 && buf[0] == '\0');
+	errno = 0;
+	assert(confstr(1150, buf, sizeof buf) == 0 && errno == EINVAL);
+	errno = 0;
+	assert(confstr(1151, buf, sizeof buf) == 0 && errno == EINVAL);
+	errno = 0;
+	assert(confstr(-1, buf, sizeof buf) == 0 && errno == EINVAL);
+
+	/* 6. sysconf recognized range returns -1 without EINVAL; invalid returns EINVAL */
+	for (int sc = 0; sc <= _SC_SIGSTKSZ; sc++) {
+		errno = 0;
+		long v = sysconf(sc);
+		assert(!(v == -1 && errno == EINVAL));
+	}
+	assert(sysconf(_SC_CHAR_BIT) == CHAR_BIT);
+	assert(sysconf(_SC_NL_ARGMAX) == NL_ARGMAX);
+	errno = 0;
+	assert(sysconf(-1) == -1 && errno == EINVAL);
+	errno = 0;
+	assert(sysconf(99999) == -1 && errno == EINVAL);
+
+	/* 7. POSIX regcomp with RE_DUP_MAX == 0x7fff, real-world patterns, REG_ESIZE cap & REG_EEND */
+	regex_t re;
+	assert(regcomp(&re, "^a\\{1,300\\}$", 0) == 0);
+	char a300[302];
+	memset(a300, 'a', 300);
+	a300[300] = '\0';
+	assert(regexec(&re, a300, 0, NULL, 0) == 0);
+	a300[300] = 'a';
+	a300[301] = '\0';
+	assert(regexec(&re, a300, 0, NULL, 0) == REG_NOMATCH);
+	regfree(&re);
+	assert(regcomp(&re, "^[[:alnum:]._%+-]{1,64}@[[:alnum:].-]{1,253}\\.[[:alpha:]]{2,63}$", REG_EXTENDED) == 0);
+	assert(regexec(&re, "user.name+tag@example.org", 0, NULL, 0) == 0);
+	assert(regexec(&re, "not-an-email", 0, NULL, 0) == REG_NOMATCH);
+	regfree(&re);
+	assert(regcomp(&re, "^([a-z]{2,40},){20}$", REG_EXTENDED) == 0);
+	assert(regexec(&re, "ab,cd,ef,gh,ij,kl,mn,op,qr,st,uv,wx,yz,aa,bb,cc,dd,ee,ff,gg,", 0, NULL, 0) == 0);
+	assert(regexec(&re, "ab,cd,", 0, NULL, 0) == REG_NOMATCH);
+	regfree(&re);
+	char *alt1000 = malloc(8192);
+	assert(alt1000 != NULL);
+	size_t alt_pos = 0;
+	for (int i = 0; i < 1000; i++)
+		alt_pos += (size_t)snprintf(alt1000 + alt_pos, 8192 - alt_pos, "%sw%d", i ? "|" : "", i);
+	assert(regcomp(&re, alt1000, REG_EXTENDED) == 0);
+	assert(regexec(&re, "w999", 0, NULL, 0) == 0);
+	assert(regexec(&re, "zzz", 0, NULL, 0) == REG_NOMATCH);
+	regfree(&re);
+	free(alt1000);
+	assert(regcomp(&re, "^.{0,1000}$", REG_EXTENDED) == 0);
+	assert(regexec(&re, "hello", 0, NULL, 0) == 0);
+	regfree(&re);
+	assert(regcomp(&re, "a\\{1,4000\\}", 0) == REG_ESIZE);
+	assert(regcomp(&re, "a\\{1,32767\\}", 0) == REG_ESIZE);
+	assert(regcomp(&re, "\\(a\\{1,255\\}\\)\\{1,255\\}", 0) == REG_ESIZE);
+	assert(regcomp(&re, "a{1,4000}", REG_EXTENDED) == REG_ESIZE);
+	assert(regcomp(&re, "a{1,32767}", REG_EXTENDED) == REG_ESIZE);
+	assert(regcomp(&re, "(a{1,255}){1,255}", REG_EXTENDED) == REG_ESIZE);
+	assert(regcomp(&re, "a\\{1,32768\\}", 0) == REG_BADBR);
+	assert(regerror(REG_EEND, NULL, buf, sizeof buf) > 1);
+	assert(regerror(REG_ESIZE, NULL, buf, sizeof buf) > 1);
+
+	/* 8. PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP offset & writer preference */
+	pthread_rwlock_t wr_rw = PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP;
+	const unsigned char *rwb = (const unsigned char *)&wr_rw;
+	assert(rwb[sizeof(long) == 8 ? 48 : 24] == PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
+	assert(pthread_rwlock_rdlock(&wr_rw) == 0);
+	struct rw_ctx rwc = { .rw = &wr_rw, .started = 0, .acquired = 0 };
+	pthread_t wth;
+	assert(pthread_create(&wth, NULL, rw_writer_fn, &rwc) == 0);
+	while (!__atomic_load_n(&rwc.started, __ATOMIC_ACQUIRE))
+		usleep(100);
+	int blocked_reader = 0;
+	for (int i = 0; i < 200; i++) {
+		if (pthread_rwlock_tryrdlock(&wr_rw) == EBUSY) {
+			blocked_reader = 1;
+			break;
+		}
+		assert(pthread_rwlock_unlock(&wr_rw) == 0);
+		usleep(1000);
+	}
+	assert(blocked_reader == 1);
+	assert(pthread_rwlock_unlock(&wr_rw) == 0);
+	assert(pthread_join(wth, NULL) == 0);
+	assert(__atomic_load_n(&rwc.acquired, __ATOMIC_ACQUIRE) == 1);
+	assert(pthread_rwlock_destroy(&wr_rw) == 0);
+
+	/* 9. posix_spawnattr_{get,set}sched{param,policy} + spawn */
+	posix_spawnattr_t sa;
+	assert(posix_spawnattr_init(&sa) == 0);
+	struct sched_param sp_in = { .sched_priority = 0 }, sp_out = { .sched_priority = 99 };
+	assert(posix_spawnattr_setschedparam(&sa, &sp_in) == 0);
+	assert(posix_spawnattr_getschedparam(&sa, &sp_out) == 0 && sp_out.sched_priority == 0);
+	assert(posix_spawnattr_setschedpolicy(&sa, SCHED_BATCH) == 0);
+	int pol = -1;
+	assert(posix_spawnattr_getschedpolicy(&sa, &pol) == 0 && pol == SCHED_BATCH);
+	assert(posix_spawnattr_setschedpolicy(&sa, 9999) == EINVAL);
+	assert(posix_spawnattr_setflags(&sa, POSIX_SPAWN_SETSCHEDULER) == 0);
+	pid_t spid = 0;
+	char *sargv[] = { "true", NULL };
+	assert(posix_spawnp(&spid, "true", NULL, &sa, sargv, environ) == 0);
+	int sst = 0;
+	assert(waitpid(spid, &sst, 0) == spid && WIFEXITED(sst) && WEXITSTATUS(sst) == 0);
+	posix_spawnattr_destroy(&sa);
+
+	/* 10. iconv //TRANSLIT & //IGNORE */
+	iconv_t cd = iconv_open("ASCII//TRANSLIT", "UTF-8");
+	assert(cd != (iconv_t)-1);
+	char in1[] = "caf\xc3\xa9 \xc3\xa6\xc5\x93\xc3\x9f \xe2\x82\xac\xe2\x80\x94\xe2\x80\xa6";
+	char out1[64];
+	char *ip = in1, *op = out1;
+	size_t il = sizeof(in1) - 1, ol = sizeof(out1) - 1;
+	size_t rc = iconv(cd, &ip, &il, &op, &ol);
+	*op = '\0';
+	assert(rc != (size_t)-1 && strcmp(out1, "cafe aeoess EUR--...") == 0);
+	iconv_close(cd);
+	cd = iconv_open("ASCII//IGNORE", "UTF-8");
+	assert(cd != (iconv_t)-1);
+	char in2[] = "a\xe2\x98\x83" "b";
+	ip = in2; il = sizeof(in2) - 1; op = out1; ol = sizeof(out1) - 1;
+	rc = iconv(cd, &ip, &il, &op, &ol);
+	*op = '\0';
+	assert(rc != (size_t)-1 && strcmp(out1, "ab") == 0);
+	iconv_close(cd);
+
+	puts("REVIEW_REG_OK");
+	return 0;
+}
+EOF
+	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Wextra -Werror "$TMPD/review_reg_test.c" -o "$TMPD/review_reg_test" -lpthread -ldl -lm
+	"$LIBC" "$TMPD/review_reg_test" | grep -qx "REVIEW_REG_OK"
+	"$PREFIX/bin/musl-clang" -static -DSTATIC_BUILD -std=c11 -O2 -Wall -Wextra -Werror "$TMPD/review_reg_test.c" -o "$TMPD/review_reg_test_stat" -lpthread -lm
+	"$TMPD/review_reg_test_stat" | grep -qx "REVIEW_REG_OK"
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
