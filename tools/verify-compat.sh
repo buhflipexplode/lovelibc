@@ -816,18 +816,20 @@ EOF
 #define _GNU_SOURCE
 #include <assert.h>
 #include <errno.h>
-#include <linux/filter.h>
-#include <linux/seccomp.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <ucontext.h>
 #include <unistd.h>
 
 #if defined(__x86_64__) || defined(__aarch64__)
+struct sc_filter { uint16_t code; uint8_t jt, jf; uint32_t k; };
+struct sc_fprog { uint16_t len; struct sc_filter *filter; };
+
 static volatile sig_atomic_t sigsys_traps = 0;
 static volatile int sleeper_stop = 0;
 
@@ -857,21 +859,21 @@ int main(void) {
 	sa.sa_flags = SA_SIGINFO | SA_NODEFER;
 	assert(sigaction(SIGSYS, &sa, NULL) == 0);
 
-	/* Trap SYS_sched_getparam only when arg0 != 0 */
-	struct sock_filter filter[] = {
-		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (unsigned)offsetof(struct seccomp_data, nr)),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_sched_getparam, 0, 3),
-		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, (unsigned)offsetof(struct seccomp_data, args[0])),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0, 1, 0),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+	/* Trap SYS_sched_getparam only when arg0 != 0 (no UAPI headers needed) */
+	struct sc_filter filter[] = {
+		{ 0x20, 0, 0, 0 },                     /* LD W ABS offsetof(seccomp_data, nr) */
+		{ 0x15, 0, 3, SYS_sched_getparam },    /* JEQ SYS_sched_getparam */
+		{ 0x20, 0, 0, 16 },                    /* LD W ABS offsetof(seccomp_data, args[0]) */
+		{ 0x15, 1, 0, 0 },                     /* JEQ 0 -> ALLOW */
+		{ 0x06, 0, 0, 0x00030000U },           /* RET SECCOMP_RET_TRAP */
+		{ 0x06, 0, 0, 0x7fff0000U },           /* RET SECCOMP_RET_ALLOW */
 	};
-	struct sock_fprog prog = {
-		.len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
+	struct sc_fprog prog = {
+		.len = (uint16_t)(sizeof(filter) / sizeof(filter[0])),
 		.filter = filter,
 	};
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return 0;
-	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) return 0;
+	if (prctl(PR_SET_SECCOMP, 2, &prog) != 0) return 0;
 
 	pthread_t th;
 	assert(pthread_create(&th, NULL, sleeper_fn, NULL) == 0);
