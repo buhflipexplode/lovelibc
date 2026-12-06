@@ -183,6 +183,17 @@ static int child(void *args_vp)
 		__libc_sigaction(i, &sa, 0);
 	}
 
+	if ((attr->__flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER))
+	    == POSIX_SPAWN_SETSCHEDPARAM) {
+		struct sched_param sp = { .sched_priority = attr->__prio };
+		if ((ret = __syscall(SYS_sched_setparam, 0, &sp)) < 0)
+			goto fail;
+	} else if (attr->__flags & POSIX_SPAWN_SETSCHEDULER) {
+		struct sched_param sp = { .sched_priority = attr->__prio };
+		if ((ret = __syscall(SYS_sched_setscheduler, 0, attr->__pol, &sp)) < 0)
+			goto fail;
+	}
+
 	if (attr->__flags & POSIX_SPAWN_SETSID)
 		if ((ret=__syscall(SYS_setsid)) < 0)
 			goto fail;

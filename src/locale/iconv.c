@@ -104,22 +104,91 @@ static int ascii_eq_ci(const char *a, const char *b, size_t n)
 	return 1;
 }
 
-static int valid_iconv_opts(const char *s)
+#define ICONV_OPT_IGNORE   1
+#define ICONV_OPT_TRANSLIT 2
+
+static int parse_iconv_opts(const char *s, unsigned *opts)
 {
+	unsigned f = 0;
 	while (*s) {
 		while (*s == '/' || *s == ',') s++;
 		if (!*s) break;
 		const char *p = s;
 		while (*p && *p != '/' && *p != ',') p++;
 		size_t n = p - s;
-		if ((n == 6 && ascii_eq_ci(s, "ignore", 6)) ||
-		    (n == 8 && ascii_eq_ci(s, "translit", 8))) {
+		if (n == 6 && ascii_eq_ci(s, "ignore", 6)) {
+			f |= ICONV_OPT_IGNORE;
+			s = p;
+		} else if (n == 8 && ascii_eq_ci(s, "translit", 8)) {
+			f |= ICONV_OPT_TRANSLIT;
 			s = p;
 		} else {
 			return 0;
 		}
 	}
+	if (opts) *opts = f;
 	return 1;
+}
+
+static const char *translit_ascii(unsigned c)
+{
+	static const char latin1[64][3] = {
+		"A", "A", "A", "A", "A", "A", "AE", "C",
+		"E", "E", "E", "E", "I", "I", "I", "I",
+		"D", "N", "O", "O", "O", "O", "O", "x",
+		"O", "U", "U", "U", "U", "Y", "TH", "ss",
+		"a", "a", "a", "a", "a", "a", "ae", "c",
+		"e", "e", "e", "e", "i", "i", "i", "i",
+		"d", "n", "o", "o", "o", "o", "o", "/",
+		"o", "u", "u", "u", "u", "y", "th", "y",
+	};
+	static const char exta[128][3] = {
+		"A","a","A","a","A","a","C","c",
+		"C","c","C","c","C","c","D","d",
+		"D","d","E","e","E","e","E","e",
+		"E","e","E","e","G","g","G","g",
+		"G","g","G","g","H","h","H","h",
+		"I","i","I","i","I","i","I","i",
+		"I","i","IJ","ij","J","j","K","k",
+		"k","L","l","L","l","L","l","L",
+		"l","L","l","N","n","N","n","N",
+		"n","n","NG","ng","O","o","O","o",
+		"O","o","OE","oe","R","r","R","r",
+		"R","r","S","s","S","s","S","s",
+		"S","s","T","t","T","t","T","t",
+		"U","u","U","u","U","u","U","u",
+		"U","u","U","u","W","w","Y","y",
+		"Y","Z","z","Z","z","Z","z","s",
+	};
+	if (c - 0xc0u < 64u)
+		return latin1[c - 0xc0u];
+	if (c - 0x100u < 128u)
+		return exta[c - 0x100u];
+	switch (c) {
+	case 0x00a0: return " ";
+	case 0x00a9: return "(C)";
+	case 0x00ab: return "<<";
+	case 0x00ae: return "(R)";
+	case 0x00b5: return "u";
+	case 0x00bb: return ">>";
+	case 0x00bc: return "1/4";
+	case 0x00bd: return "1/2";
+	case 0x00be: return "3/4";
+	case 0x2010:
+	case 0x2011:
+	case 0x2012:
+	case 0x2013: return "-";
+	case 0x2014:
+	case 0x2015: return "--";
+	case 0x2018:
+	case 0x2019: return "'";
+	case 0x201c:
+	case 0x201d: return "\"";
+	case 0x2026: return "...";
+	case 0x20ac: return "EUR";
+	case 0x2122: return "(TM)";
+	}
+	return 0;
 }
 
 static int fuzzycmp(const unsigned char *a, const unsigned char *b, const unsigned char *end)
@@ -133,13 +202,14 @@ static int fuzzycmp(const unsigned char *a, const unsigned char *b, const unsign
 	return (a != end && *a != 0) || *b != 0;
 }
 
-static size_t find_charmap(const void *name)
+static size_t find_charmap(const void *name, unsigned *opts)
 {
 	const unsigned char *s;
 	const char *cname = name;
 	const char *sl = strstr(cname, "//");
 	const unsigned char *end = (const unsigned char *)sl;
-	if (sl && !valid_iconv_opts(sl + 2))
+	if (opts) *opts = 0;
+	if (sl && !parse_iconv_opts(sl + 2, opts))
 		return -1;
 	if (!*cname || cname == sl) {
 		name = charmaps; /* "utf8" */
@@ -162,6 +232,7 @@ static size_t find_charmap(const void *name)
 struct stateful_cd {
 	iconv_t base_cd;
 	unsigned state;
+	unsigned flags;
 };
 
 static iconv_t combine_to_from(size_t t, size_t f)
@@ -182,10 +253,12 @@ static size_t extract_to(iconv_t cd)
 iconv_t iconv_open(const char *to, const char *from)
 {
 	size_t f, t;
+	unsigned to_opts = 0;
+	int need_scd = 0;
 	struct stateful_cd *scd;
 
-	if ((t = find_charmap(to))==-1
-	 || (f = find_charmap(from))==-1
+	if ((t = find_charmap(to, &to_opts))==-1
+	 || (f = find_charmap(from, 0))==-1
 	 || (charmaps[t] >= 0330)) {
 		errno = EINVAL;
 		return (iconv_t)-1;
@@ -197,10 +270,14 @@ iconv_t iconv_open(const char *to, const char *from)
 	case UTF_32:
 	case UCS2:
 	case ISO2022_JP:
+		need_scd = 1;
+	}
+	if (need_scd || to_opts) {
 		scd = malloc(sizeof *scd);
 		if (!scd) return (iconv_t)-1;
 		scd->base_cd = cd;
 		scd->state = 0;
+		scd->flags = to_opts;
 		cd = (iconv_t)scd;
 	}
 
@@ -272,9 +349,11 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 {
 	size_t x=0;
 	struct stateful_cd *scd=0;
+	unsigned opts = 0;
 	if (!((size_t)cd & 1)) {
 		scd = (void *)cd;
 		cd = scd->base_cd;
+		opts = scd->flags;
 	}
 	unsigned to = extract_to(cd);
 	unsigned from = extract_from(cd);
@@ -523,7 +602,7 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 						wchar_t wc[2];
 					} tmp;
 					char *ptmp = tmp.c;
-					size_t tmpx = iconv(combine_to_from(to, find_charmap("utf8")),
+					size_t tmpx = iconv(combine_to_from(to, find_charmap("utf8", 0)),
 						&(char *){"\303\212\314\204"
 						"\303\212\314\214"
 						"\303\252\314\204"
@@ -584,6 +663,7 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 			if (!c) goto ilseq;
 		}
 
+		unsigned orig = c;
 		switch (totype) {
 		case WCHAR_T:
 			if (*outb < sizeof(wchar_t)) goto toobig;
@@ -606,7 +686,27 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 			*outb -= k;
 			break;
 		case US_ASCII:
-			if (c > 0x7f) subst: x++, c='*';
+			if (c > 0x7f) {
+			subst:
+				if (opts & ICONV_OPT_TRANSLIT) {
+					const char *tr = translit_ascii(orig);
+					if (tr) {
+						size_t trlen = strlen(tr);
+						if (*outb < trlen) goto toobig;
+						memcpy(*out, tr, trlen);
+						*out += trlen;
+						*outb -= trlen;
+						x++;
+						break;
+					}
+				}
+				if (opts & ICONV_OPT_IGNORE) {
+					x++;
+					break;
+				}
+				x++;
+				c = '*';
+			}
 		default:
 			if (*outb < 1) goto toobig;
 			if (c<256 && c==legacy_map(tomap, c)) {

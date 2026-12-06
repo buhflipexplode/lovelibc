@@ -15,7 +15,7 @@ static int rwlock_clockwrlock_impl(pthread_rwlock_t *restrict rw, clockid_t clk,
 		return EDEADLK;
 
 	int queued_wr = 0;
-	if (rw->_rw_kind == 2) {
+	if ((rw->_rw_kind & 0xff) == 2) {
 		a_inc(&rw->_rw_wr_waiters);
 		queued_wr = 1;
 	}

@@ -136,7 +136,7 @@ struct __attr_cpuset {
 #define _rw_waiters __u.__vi[1]
 #define _rw_shared __u.__i[2]
 #define _rw_owner __u.__vi[3]
-#define _rw_kind __u.__i[4]
+#define _rw_kind __u.__i[sizeof(long)==8 ? 12 : 6]
 #define _rw_wr_waiters __u.__vi[5]
 #define _b_lock __u.__vi[0]
 #define _b_waiters __u.__vi[1]
