@@ -43,6 +43,17 @@ void cfmakeraw(struct termios *);
 int cfsetspeed(struct termios *, speed_t);
 #endif
 
+#if defined(_GNU_SOURCE)
+typedef speed_t baud_t;
+#define SPEED_MAX 4294967295U
+#define BAUD_MAX SPEED_MAX
+baud_t cfgetobaud (const struct termios *);
+baud_t cfgetibaud (const struct termios *);
+int cfsetobaud (struct termios *, baud_t);
+int cfsetibaud (struct termios *, baud_t);
+int cfsetbaud (struct termios *, baud_t);
+#endif
+
 #ifdef __cplusplus
 }
 #endif
