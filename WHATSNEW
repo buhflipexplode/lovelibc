@@ -2665,6 +2665,9 @@ compatibility fixes:
 - struct lastlog uses a 32-bit ll_time on the same architectures as
   existing lastlog files
 - writer-preferring rwlock static initializers are honored
+- dynamic linker records app DT_INIT/DT_FINI so prebuilt musl
+  executables whose crt1 passes _init to __libc_start_main still run
+  their DT_INIT_ARRAY constructors
 
 stdio:
 - C23 %b/%B binary conversions and %wN/%wfN width modifiers in the
@@ -2679,6 +2682,9 @@ regex:
   REG_ESIZE instead of exhausting memory on large or nested bounded
   repetitions
 - REG_EEND, REG_ESIZE, and REG_ERPAREN error codes and messages
+- unversioned regcomp/regexec/regfree preserve musl's regex_t and
+  ssize_t regoff_t ABI for prebuilt musl binaries, while <regex.h>
+  callers and versioned lookups route to __lovelibc_reg{comp,exec,free}
 
 threads and process:
 - pthread_kill returns ESRCH for exited, unjoined threads
