@@ -121,14 +121,17 @@ int __libc_start_main(int (*main)(int,char **,char **), int argc, char **argv,
 static int libc_start_main_stage2(int (*main)(int,char **,char **), int argc, char **argv,
 	int (*init)(int,char **,char **), void (*fini)(void), void (*rtld_fini)(void))
 {
+	int csu_init = init && (void *)init != libc.app_dt_init && (void *)init != (void *)_init;
+	int csu_fini = fini && (void *)fini != libc.app_dt_fini;
+
 	if (rtld_fini) atexit(rtld_fini);
-	if (fini) atexit(fini);
+	if (csu_fini) atexit(fini);
 
 	start_argc = argc;
 	start_argv = argv;
-	libc.app_has_init = (init != 0);
+	libc.app_has_init = csu_init;
 	__libc_start_init();
-	if (init)
+	if (csu_init)
 		init(argc, argv, __environ);
 
 	/* Pass control to the application */

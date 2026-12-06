@@ -4484,6 +4484,13 @@ void __dls3(size_t *sp, size_t *auxv)
 
 	/* Initial dso chain consists only of the app. */
 	app_dso = &app;
+	{
+		size_t app_init_v = 0, app_fini_v = 0;
+		if (search_vec(app.dynv, &app_init_v, DT_INIT) && app_init_v)
+			libc.app_dt_init = fpaddr(&app, app_init_v);
+		if (search_vec(app.dynv, &app_fini_v, DT_FINI) && app_fini_v)
+			libc.app_dt_fini = fpaddr(&app, app_fini_v);
+	}
 	dso_ns[0].active = 1;
 	dso_ns[0].head = dso_ns[0].tail = dso_ns[0].syms_head = dso_ns[0].syms_tail = &app;
 
