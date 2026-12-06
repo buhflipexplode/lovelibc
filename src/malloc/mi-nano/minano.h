@@ -61,6 +61,7 @@
 
 #define MI_HEAP_WARM_EMPTY_SEGS 2U
 #define MI_GLOBAL_WARM_SEGS     2U
+#define MI_GLOBAL_WARM_BUDGET   16U
 #define MI_GLOBAL_MAX_FREE_SEGS 16U
 
 #define MI_REMOTE_BATCH_SLOTS 32
@@ -141,7 +142,8 @@ typedef struct mi_segment {
 	uint32_t abandoned_ops;
 	size_t map_base;
 	size_t map_size;
-	unsigned char hdr_pad[256 - 80];
+	uint8_t is_warm_empty;
+	unsigned char hdr_pad[256 - 81];
 	mi_page_t pages[MI_SLICES_PER_SEG];
 } __attribute__((__aligned__(64))) mi_segment_t;
 
@@ -219,6 +221,7 @@ extern hidden mi_segment_t *__minano_all_segs;
 extern hidden mi_segment_t *__minano_free_segs;
 extern hidden size_t __minano_free_seg_cnt;
 extern hidden size_t __minano_warm_seg_cnt;
+extern hidden size_t __minano_heap_warm_segs;
 extern hidden mi_segment_t *__minano_abandoned_segs;
 extern hidden size_t __minano_huge_cur_cnt;
 extern hidden size_t __minano_huge_cur_bytes;
@@ -235,6 +238,7 @@ static inline void mi_seg_unlock(void)   { UNLOCK(__minano_seg_lock); }
 static inline void mi_huge_lock(void)    { LOCK(__minano_huge_lock); }
 static inline void mi_huge_unlock(void)  { UNLOCK(__minano_huge_lock); }
 
+struct mallinfo2;
 hidden void __minano_global_init(void);
 hidden void __minano_ensure_tune(void);
 hidden void __minano_flush_thread_batches(mi_heap_t *h);
@@ -242,6 +246,7 @@ hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap, int purge_dirty, s
 hidden void __minano_trim_heap_pages(mi_heap_t *h, size_t *trimmed_bytes);
 hidden void __minano_trim_other_heaps(mi_heap_t *caller, size_t *trimmed_bytes);
 hidden void __minano_trim_free_heaps(size_t *trimmed_bytes);
+hidden void __minano_collect_stats(struct mallinfo2 *mi_out, size_t *bin_cnt, size_t *bin_bytes, size_t *sys_max_out);
 
 static inline uint64_t mi_splitmix64(uint64_t *state)
 {

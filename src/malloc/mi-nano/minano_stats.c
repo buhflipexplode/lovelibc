@@ -50,6 +50,9 @@ int malloc_info(int options, FILE *fp)
 		return EINVAL;
 
 	struct mi_size_bucket buckets[MI_BIN_COUNT];
+	size_t bin_cnt[MI_BIN_COUNT] = { 0 };
+	size_t bin_bytes[MI_BIN_COUNT] = { 0 };
+	struct mallinfo2 mi = { 0 };
 	size_t rest_cnt = 0, rest_bytes = 0;
 	size_t mmap_cnt = 0, mmap_bytes = 0;
 	size_t arena_bytes = 0, sys_max = 0;
@@ -62,43 +65,16 @@ int malloc_info(int options, FILE *fp)
 	}
 
 	if (__atomic_load_n(&__minano_init_done, __ATOMIC_ACQUIRE)) {
-		seg_lock();
-		huge_lock();
-		for (mi_segment_t *seg = __minano_all_segs; seg; seg = seg->all_next) {
-			size_t used_sl = seg->used_slices;
-			size_t dirty_free_sl = (size_t)__builtin_popcount(seg->free_slices & seg->dirty_slices);
-			arena_bytes += (used_sl + dirty_free_sl) * MI_SLICE_SIZE;
-
-			uint32_t fmask = seg->free_slices;
-			for (size_t s = 1; s < MI_SLICES_PER_SEG; ) {
-				if (fmask & (1U << s)) {
-					s++;
-					continue;
-				}
-				const mi_page_t *p = &seg->pages[s];
-				unsigned k = p->slice_cnt ? p->slice_cnt : 1;
-				uint32_t cap = p->capacity;
-				uint32_t u = __atomic_load_n(&p->used, __ATOMIC_RELAXED);
-				if (u > cap) u = cap;
-				size_t nfree = cap - u;
-				if (nfree > 0 && p->bin < MI_BIN_COUNT) {
-					size_t bytes = nfree * p->stride;
-					buckets[p->bin].count += nfree;
-					buckets[p->bin].total += bytes;
-					rest_cnt += nfree;
-					rest_bytes += bytes;
-				}
-				s += k;
-			}
+		__minano_collect_stats(&mi, bin_cnt, bin_bytes, &sys_max);
+		arena_bytes = mi.arena;
+		mmap_cnt = mi.hblks;
+		mmap_bytes = mi.hblkhd;
+		for (int b = 0; b < MI_BIN_COUNT; b++) {
+			buckets[b].count = bin_cnt[b];
+			buckets[b].total = bin_bytes[b];
+			rest_cnt += bin_cnt[b];
+			rest_bytes += bin_bytes[b];
 		}
-		mmap_cnt = __minano_huge_cur_cnt;
-		mmap_bytes = __minano_huge_cur_bytes;
-		size_t cur_sys = arena_bytes + mmap_bytes;
-		if (cur_sys > __minano_sys_max_bytes)
-			__minano_sys_max_bytes = cur_sys;
-		sys_max = __minano_sys_max_bytes;
-		huge_unlock();
-		seg_unlock();
 	}
 
 	size_t cur_sys = arena_bytes + mmap_bytes;
