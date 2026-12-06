@@ -19,13 +19,17 @@ int malloc_trim(size_t pad)
 
 	size_t trimmed_bytes = 0;
 
-	/* Sweep any abandoned segments first */
-	__minano_reclaim_abandoned(0);
-
-	/* Trim calling thread's own segments and free dirty slices */
+	/* Trim calling thread's own segments/magazines/batches first so any remote
+	 * slots targeting abandoned segments are published before sweeping them */
 	mi_heap_t *h = mi_tls_heap();
 	if (h)
 		__minano_trim_heap_pages(h, &trimmed_bytes);
+
+	/* Sweep any abandoned segments */
+	__minano_reclaim_abandoned(0);
+
+	/* Unmap cached thread heap structs from exited threads */
+	__minano_trim_free_heaps(&trimmed_bytes);
 
 	/* Unmap globally cached empty segments exceeding pad */
 	for (;;) {

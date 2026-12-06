@@ -22,6 +22,10 @@
 #define MREMAP_MAYMOVE 1
 #endif
 
+#ifndef MADV_NOHUGEPAGE
+#define MADV_NOHUGEPAGE 15
+#endif
+
 #define MI_ALIGN_UNIT         16UL
 #define MI_SEG_SHIFT          21
 #define MI_SEG_SIZE           (1UL << MI_SEG_SHIFT)        /* 2 MiB */
@@ -30,8 +34,17 @@
 #define MI_SLICE_SIZE         (1UL << MI_SLICE_SHIFT)      /* 64 KiB */
 #define MI_SLICES_PER_SEG     32
 
+/* Slice 0 layout (64 KiB total):
+ *   0     .. 255   : mi_segment_t header (256 B)
+ *   256   .. 6399  : mi_page_t pages[32] (32 * 192 B = 6144 B)
+ *   6400  .. 8191  : pad to 8 KiB
+ *   8192  .. 24575 : uint64_t owner_bmap[32][64] (16 KiB)
+ *   24576 .. 40959 : uint64_t xfree_bmap[32][64] (16 KiB)
+ *   40960 .. 65535 : PROT_NONE hardware guard region (24 KiB = 6 OS pages)
+ */
 #define MI_SEG_BMAP_OFF       8192UL
-#define MI_SEG_GUARD_OFF      24576UL
+#define MI_SEG_XBMAP_OFF      24576UL
+#define MI_SEG_GUARD_OFF      40960UL
 #define MI_SEG_GUARD_LEN      (MI_SLICE_SIZE - MI_SEG_GUARD_OFF)
 
 #define MI_BIN_COUNT          48
@@ -42,7 +55,7 @@
 #define MI_MED_DIRECT_MAX     16384UL
 #define MI_MAX_SEG_OBJ_SIZE   131072UL
 
-#define MI_REMOTE_BATCH_SLOTS 16
+#define MI_REMOTE_BATCH_SLOTS 32
 #define MI_REMOTE_BATCH_MAX   32
 
 #define MI_OWNER_FREE         ((uintptr_t)0)
@@ -75,12 +88,12 @@ typedef struct mi_page {
 	uint8_t is_zero;
 	uint8_t in_bin;
 
-	/* Cache Line 1: Immutable page geometry & bmap ptr (Shared S across all L1d caches) */
+	/* Cache Line 1: Immutable page geometry & bmap ptrs (Shared S across all L1d caches) */
 	uintptr_t data_start;
 	size_t data_len;
 	size_t stride;
 	uint64_t inv64_odd;
-	uint64_t xthread_xor_key;
+	uint64_t *xfree_bmap;
 	uint64_t *owner_bmap;
 	uintptr_t owner_heap;
 	uint32_t capacity;
@@ -89,15 +102,15 @@ typedef struct mi_page {
 	uint8_t slice_cnt;
 	uint8_t lead_offset;
 
-	/* Cache Line 2: Remote-thread atomic MPSC queue (64 bytes) */
-	uintptr_t xthread_free;
+	/* Cache Line 2: Wait-free remote-free word summary mask (64 bytes) */
+	uint64_t xfree_summary;
 	uint64_t xthread_ops;
 	unsigned char pad_line2[48];
 } __attribute__((__aligned__(64))) mi_page_t;
 
 typedef char mi_chk_page_sz[sizeof(mi_page_t) == 192 ? 1 : -1];
 typedef char mi_chk_page_l1[offsetof(mi_page_t, data_start) == 64 ? 1 : -1];
-typedef char mi_chk_page_l2[offsetof(mi_page_t, xthread_free) == 128 ? 1 : -1];
+typedef char mi_chk_page_l2[offsetof(mi_page_t, xfree_summary) == 128 ? 1 : -1];
 
 typedef struct mi_segment {
 	uint64_t cookie;
@@ -121,10 +134,10 @@ typedef char mi_chk_seg_end[sizeof(mi_segment_t) <= MI_SEG_BMAP_OFF ? 1 : -1];
 
 typedef struct {
 	mi_page_t *page;
-	void *head;
-	void *tail;
-	uint32_t tail_idx;
+	uint64_t mask;
+	uint32_t word_idx;
 	uint32_t count;
+	uint64_t pad;
 } mi_remote_batch_t;
 
 typedef struct {
@@ -203,6 +216,7 @@ hidden void __minano_ensure_tune(void);
 hidden void __minano_flush_thread_batches(mi_heap_t *h);
 hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap);
 hidden void __minano_trim_heap_pages(mi_heap_t *h, size_t *trimmed_bytes);
+hidden void __minano_trim_free_heaps(size_t *trimmed_bytes);
 
 static inline uint64_t mi_splitmix64(uint64_t *state)
 {
@@ -222,7 +236,6 @@ static inline uint64_t mi_rotr64(uint64_t x, unsigned r)
 	return (x >> r) | (x << (64 - r));
 }
 
-/* 3-cycle 64-bit keyed pointer tag (63-bit AT_RANDOM entropy + bit-rotation mixing, bit 0 == 1) */
 static inline uint64_t mi_free_tag(uintptr_t ptr, uint64_t secret)
 {
 	return (mi_rotl64((uint64_t)ptr, 19) ^ secret) | UINT64_C(1);
@@ -242,6 +255,11 @@ static inline uint64_t mi_dec_slot_raw(uint64_t enc, const void *slot, uint64_t 
 static inline uint64_t *mi_seg_owner_bmap(mi_segment_t *seg, size_t slice_idx)
 {
 	return (uint64_t *)((unsigned char *)seg + MI_SEG_BMAP_OFF + (slice_idx << 9));
+}
+
+static inline uint64_t *mi_seg_xfree_bmap(mi_segment_t *seg, size_t slice_idx)
+{
+	return (uint64_t *)((unsigned char *)seg + MI_SEG_XBMAP_OFF + (slice_idx << 9));
 }
 
 static inline mi_heap_t *mi_tls_heap(void)

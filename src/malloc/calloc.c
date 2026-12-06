@@ -43,7 +43,7 @@ void *calloc(size_t m, size_t n)
 	if (__builtin_expect(!__malloc_replaced && malloc == __default_malloc, 1))
 		return __libc_calloc_impl(n);
 	void *p = malloc(n);
-	if (!p || (!__malloc_replaced && __malloc_allzerop(p)))
+	if (!p || (!__malloc_replaced && malloc == __default_malloc && __malloc_allzerop(p)))
 		return p;
 	n = mal0_clear(p, n);
 	return memset(p, 0, n);
