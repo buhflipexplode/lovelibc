@@ -13,6 +13,9 @@ hidden int __strfrom_parse(const char *, int *, int, char *);
 
 void *__libc_malloc(size_t);
 hidden void *__libc_malloc_impl(size_t);
+hidden void *__libc_calloc_impl(size_t);
+hidden void *__default_malloc(size_t);
+hidden void __default_free(void *);
 void *__libc_calloc(size_t, size_t);
 void *__libc_realloc(void *, size_t);
 void __libc_free(void *);

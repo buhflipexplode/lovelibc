@@ -69,10 +69,13 @@ struct pthread {
 	int eh_frame_depth;
 #if defined(__x86_64__)
 	int __abi_stack_pad0;
-	unsigned char __abi_stack_pad[0x690 - 0x100];
+	void *malloc_tls;
+	unsigned char __abi_stack_pad[0x690 - 0x108];
 	void *abi_stackblock;
 	size_t abi_stackblock_size;
 	size_t abi_guardsize;
+#else
+	void *malloc_tls;
 #endif
 
 	/* Part 3 -- the positions of these fields relative to
@@ -193,6 +196,7 @@ hidden void __rseq_unregister_thread(void);
 
 hidden void __membarrier_init(void);
 hidden void __dl_thread_cleanup(void);
+hidden void __malloc_thread_cleanup(void);
 hidden void __testcancel();
 hidden void __do_cleanup_push(struct __ptcb *);
 hidden void __do_cleanup_pop(struct __ptcb *);

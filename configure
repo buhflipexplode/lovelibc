@@ -36,7 +36,7 @@ Optional features:
   --disable-static        inhibit building static library [enabled]
 
 Optional packages:
-  --with-malloc=...       choose malloc implementation [mallocng]
+  --with-malloc=...       choose malloc implementation [mi-nano]
   --with-ldso-name=NAME   dynamic linker basename prefix [ld-lovelibc]
 
 Some influential environment variables:
@@ -143,7 +143,7 @@ static=yes
 wrapper=auto
 gcc_wrapper=no
 clang_wrapper=no
-malloc_dir=mallocng
+malloc_dir=mi-nano
 ldso_name=ld-lovelibc
 
 for arg ; do
@@ -484,6 +484,7 @@ case "$optimize" in
 esac
 printf " $this"
 case "$this" in
+malloc) this="malloc/*.c malloc/$malloc_dir/*.c" ;;
 */*.c) ;;
 */*) this=$this*.c ;;
 *) this=$this/*.c ;;
