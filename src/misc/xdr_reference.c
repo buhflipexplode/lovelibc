@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <rpc/xdr.h>
 #include <stdlib.h>
 
@@ -11,8 +12,6 @@ bool_t xdr_reference(XDR *xdrs, caddr_t *xpp, u_int size, xdrproc_t proc)
 		switch (xdrs->x_op) {
 		case XDR_FREE:
 			return TRUE;
-		case XDR_ENCODE:
-			return FALSE;
 		case XDR_DECODE:
 			loc = calloc(1, size ? size : 1);
 			if (loc == NULL)
@@ -20,17 +19,15 @@ bool_t xdr_reference(XDR *xdrs, caddr_t *xpp, u_int size, xdrproc_t proc)
 			*xpp = loc;
 			allocated = 1;
 			break;
+		case XDR_ENCODE:
 		default:
 			return FALSE;
 		}
 	}
 
-	stat = (*proc)(xdrs, loc, (u_int)-1);
+	stat = (*proc)(xdrs, loc, UINT_MAX);
 
-	if (xdrs->x_op == XDR_FREE) {
-		free(loc);
-		*xpp = NULL;
-	} else if (!stat && allocated) {
+	if (xdrs->x_op == XDR_FREE || (!stat && allocated)) {
 		free(loc);
 		*xpp = NULL;
 	}

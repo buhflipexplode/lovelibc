@@ -10,9 +10,51 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define BCHILD 1
-#define BNAMES 2
-#define BREAD  3
+/*
+ * File hierarchy traversal (fts) invariants:
+ *
+ * 1. FTSENT tree & sibling list layout:
+ *    - fts_open() allocates a synthetic sentinel node at FTS_ROOTPARENTLEVEL
+ *      (-1) with fts_info == FTS_INIT; its fts_link points to the sibling list
+ *      of root paths (level FTS_ROOTLEVEL == 0).
+ *    - Each visited directory keeps its FTSENT live on the fts_parent chain
+ *      until post-order (FTS_DP) completion. Siblings within a directory are
+ *      chained via fts_link and freed as fts_read() advances past them.
+ *    - Every FTSENT embeds fts_name[], an aligned struct stat, and (for root
+ *      entries) a copy of the initial path string in a single allocation.
+ *
+ * 2. Working directory strategies:
+ *    - Default chdir mode: sp->fts_rfd holds an open fd to the starting cwd.
+ *      Descending fchdir()s into each directory so fts_accpath is the bare
+ *      fts_name; ascending uses chdir(".."), fchdir(fts_symfd) when returning
+ *      across a followed symlink, or fchdir(sp->fts_rfd) at root level.
+ *    - FTS_CWDFD mode: process cwd is never mutated. sp->fts_cwd_fd holds the
+ *      active directory fd for openat()/fstatat(), and parent fds are saved as
+ *      a stack in ancestor fts_symfd slots.
+ *    - FTS_NOCHDIR mode (implied by FTS_LOGICAL): all relative lookups resolve
+ *      from AT_FDCWD via the full path in sp->fts_path.
+ *
+ * 3. Directory cycle detection:
+ *    - Plain physical walks only need an ancestor-chain scan because hardlinked
+ *      directories do not occur on POSIX filesystems.
+ *    - Under FTS_LOGICAL or FTS_TIGHT_CYCLE_CHECK (symlink loops or bind-mount
+ *      cycles), active (dev, ino) pairs are indexed in sp->fts_cycle_ht, an
+ *      open-addressed power-of-two table using backward-shift deletion so
+ *      removals on FTS_DP never accumulate tombstones.
+ */
+
+enum fts_build_mode {
+	FTS_BUILD_CHILD = 1, /* fts_read() descending into current directory */
+	FTS_BUILD_NAMES = 2, /* fts_children(..., FTS_NAMEONLY) */
+	FTS_BUILD_READ  = 3  /* fts_children(..., 0) */
+};
+
+enum {
+	FTS_MIN_ROOT_PATH  = 1024,
+	FTS_PATH_GROW_PAD  = 256,
+	FTS_INIT_CYCLE_CAP = 64,
+	FTS_MIN_DUP_FD     = 3
+};
 
 #define ISDOT(a) ((a)[0] == '.' && (!(a)[1] || ((a)[1] == '.' && !(a)[2])))
 
@@ -30,7 +72,8 @@ static size_t stat_align_off(size_t namelen)
 {
 	size_t raw = offsetof(FTSENT, fts_name) + namelen + 1;
 	size_t al = sizeof(struct { char c; struct stat s; }) - sizeof(struct stat);
-	if (al < sizeof(void *)) al = sizeof(void *);
+	if (al < sizeof(void *))
+		al = sizeof(void *);
 	return (raw + al - 1) & ~(al - 1);
 }
 
@@ -42,11 +85,13 @@ static FTSENT *fts_alloc_full(FTS *sp, const char *name, size_t namelen,
 	FTSENT *p = calloc(1, off + sizeof(struct stat) + extra);
 	if (!p)
 		return 0;
+
 	p->fts_statp = (struct stat *)((char *)p + off);
 	p->fts_namelen = (unsigned short)namelen;
 	if (namelen)
 		memcpy(p->fts_name, name, namelen);
 	p->fts_name[namelen] = '\0';
+
 	if (fullpath) {
 		char *rf = (char *)p->fts_statp + sizeof(struct stat);
 		memcpy(rf, fullpath, fulllen);
@@ -77,21 +122,21 @@ static void fts_lfree(FTSENT *head)
 	}
 }
 
-static int fts_palloc(FTS *sp, size_t more)
+static int fts_palloc(FTS *sp, size_t needed)
 {
-	size_t curlen = (size_t)sp->fts_pathlen;
-	if (more <= curlen)
+	size_t curcap = (size_t)sp->fts_pathlen;
+	if (needed <= curcap)
 		return 0;
-	size_t need = curlen + more + 256;
-	if (need < curlen) {
+	size_t newcap = curcap + needed + FTS_PATH_GROW_PAD;
+	if (newcap < curcap) {
 		errno = ENAMETOOLONG;
 		return -1;
 	}
-	char *np = realloc(sp->fts_path, need);
+	char *np = realloc(sp->fts_path, newcap);
 	if (!np)
 		return -1;
 	sp->fts_path = np;
-	sp->fts_pathlen = (int)need;
+	sp->fts_pathlen = (int)newcap;
 	return 0;
 }
 
@@ -101,6 +146,8 @@ static void fts_load(FTS *sp, FTSENT *p)
 	memcpy(sp->fts_path, p->fts_accpath, len + 1);
 	p->fts_path = sp->fts_path;
 }
+
+/* --- Active directory cycle detection --- */
 
 static uint64_t cycle_hash(dev_t dev, ino_t ino)
 {
@@ -116,6 +163,7 @@ static int cycle_rehash(FTS *sp, size_t new_cap)
 	FTSENT **nt = calloc(new_cap, sizeof(FTSENT *));
 	if (!nt)
 		return -1;
+
 	FTSENT **ot = sp->fts_cycle_ht;
 	size_t ocap = sp->fts_cycle_cap;
 	size_t mask = new_cap - 1;
@@ -163,7 +211,7 @@ static int cycle_insert(FTS *sp, FTSENT *p)
 	if (!(sp->fts_options & (FTS_TIGHT_CYCLE_CHECK | FTS_LOGICAL)))
 		return 0;
 	if (!sp->fts_cycle_ht || (sp->fts_cycle_cnt + 1) * 2 >= sp->fts_cycle_cap) {
-		size_t ncap = sp->fts_cycle_cap ? sp->fts_cycle_cap * 2 : 64;
+		size_t ncap = sp->fts_cycle_cap ? sp->fts_cycle_cap * 2 : FTS_INIT_CYCLE_CAP;
 		if (cycle_rehash(sp, ncap) < 0)
 			return -1;
 	}
@@ -185,6 +233,10 @@ static int cycle_insert(FTS *sp, FTSENT *p)
 	return -1;
 }
 
+/*
+ * Backward-shift deletion preserves linear-probing probe chains without
+ * leaving tombstone markers behind across deep directory traversals.
+ */
 static void cycle_remove(FTS *sp, FTSENT *p)
 {
 	if (!sp->fts_cycle_ht || !sp->fts_cycle_cap)
@@ -217,18 +269,42 @@ static void cycle_remove(FTS *sp, FTSENT *p)
 	}
 }
 
+static int fts_check_dir_cycle(FTS *sp, FTSENT *p)
+{
+	if (p->fts_info != FTS_D)
+		return 0;
+	FTSENT *anc = cycle_find(sp, p);
+	if (anc) {
+		p->fts_cycle = anc;
+		p->fts_info = FTS_DC;
+		return 0;
+	}
+	if (cycle_insert(sp, p) < 0) {
+		sp->fts_options |= FTS_STOP;
+		errno = ENOMEM;
+		return -1;
+	}
+	return 0;
+}
+
+/* --- Stat, sorting, and working-directory transitions --- */
+
+static int fts_base_dfd(const FTS *sp)
+{
+	return (sp->fts_options & FTS_CWDFD) ? sp->fts_cwd_fd : AT_FDCWD;
+}
+
 static unsigned short fts_stat_at(FTS *sp, int dir_fd, const char *path,
                                   FTSENT *p, int follow)
 {
 	struct stat *sbp = p->fts_statp;
-	int saved_errno;
 
 	if (p->fts_level == FTS_ROOTLEVEL && (sp->fts_options & FTS_COMFOLLOW))
 		follow = 1;
 
 	if ((sp->fts_options & FTS_LOGICAL) || follow) {
 		if (fstatat(dir_fd, path, sbp, 0) < 0) {
-			saved_errno = errno;
+			int saved_errno = errno;
 			if (fstatat(dir_fd, path, sbp, AT_SYMLINK_NOFOLLOW) == 0 &&
 			    S_ISLNK(sbp->st_mode)) {
 				p->fts_errno = (saved_errno == ENOENT) ? 0 : saved_errno;
@@ -241,12 +317,10 @@ static unsigned short fts_stat_at(FTS *sp, int dir_fd, const char *path,
 			memset(sbp, 0, sizeof *sbp);
 			return FTS_NS;
 		}
-	} else {
-		if (fstatat(dir_fd, path, sbp, AT_SYMLINK_NOFOLLOW) < 0) {
-			p->fts_errno = errno;
-			memset(sbp, 0, sizeof *sbp);
-			return FTS_NS;
-		}
+	} else if (fstatat(dir_fd, path, sbp, AT_SYMLINK_NOFOLLOW) < 0) {
+		p->fts_errno = errno;
+		memset(sbp, 0, sizeof *sbp);
+		return FTS_NS;
 	}
 
 	p->fts_errno = 0;
@@ -254,11 +328,8 @@ static unsigned short fts_stat_at(FTS *sp, int dir_fd, const char *path,
 	p->fts_dev = sbp->st_dev;
 	p->fts_nlink = sbp->st_nlink;
 
-	if (S_ISDIR(sbp->st_mode)) {
-		if (p->fts_level != FTS_ROOTLEVEL && ISDOT(p->fts_name))
-			return FTS_DOT;
-		return FTS_D;
-	}
+	if (S_ISDIR(sbp->st_mode))
+		return (p->fts_level != FTS_ROOTLEVEL && ISDOT(p->fts_name)) ? FTS_DOT : FTS_D;
 	if (S_ISLNK(sbp->st_mode))
 		return FTS_SL;
 	if (S_ISREG(sbp->st_mode))
@@ -268,8 +339,7 @@ static unsigned short fts_stat_at(FTS *sp, int dir_fd, const char *path,
 
 static unsigned short fts_stat(FTS *sp, FTSENT *p, int follow)
 {
-	int dfd = (sp->fts_options & FTS_CWDFD) ? sp->fts_cwd_fd : AT_FDCWD;
-	return fts_stat_at(sp, dfd, p->fts_accpath, p, follow);
+	return fts_stat_at(sp, fts_base_dfd(sp), p->fts_accpath, p, follow);
 }
 
 static FTSENT *fts_sort(FTS *sp, FTSENT *head, size_t nitems)
@@ -305,9 +375,7 @@ static int fts_restore_dir(FTS *sp, FTSENT *cur)
 		}
 		return 0;
 	}
-	if (sp->fts_options & FTS_NOCHDIR)
-		return 0;
-	if (cur->fts_flags & FTS_DONTCHDIR)
+	if ((sp->fts_options & FTS_NOCHDIR) || (cur->fts_flags & FTS_DONTCHDIR))
 		return 0;
 	if (cur->fts_flags & FTS_SYMFOLLOW) {
 		if (cur->fts_symfd >= 0) {
@@ -322,20 +390,15 @@ static int fts_restore_dir(FTS *sp, FTSENT *cur)
 		}
 		return 0;
 	}
-	if (cur->fts_level == FTS_ROOTLEVEL) {
-		if (sp->fts_rfd >= 0 && fchdir(sp->fts_rfd) < 0)
-			return -1;
-		return 0;
-	}
-	if (chdir("..") < 0)
-		return -1;
-	return 0;
+	if (cur->fts_level == FTS_ROOTLEVEL)
+		return (sp->fts_rfd >= 0 && fchdir(sp->fts_rfd) < 0) ? -1 : 0;
+	return chdir("..") < 0 ? -1 : 0;
 }
 
 static int fts_enter_dir(FTS *sp, FTSENT *cur, int dir_fd)
 {
 	if (sp->fts_options & FTS_CWDFD) {
-		int nfd = fcntl(dir_fd, F_DUPFD_CLOEXEC, 3);
+		int nfd = fcntl(dir_fd, F_DUPFD_CLOEXEC, FTS_MIN_DUP_FD);
 		if (nfd < 0)
 			return -1;
 		cur->fts_symfd = sp->fts_cwd_fd;
@@ -364,13 +427,70 @@ static int fts_enter_dir(FTS *sp, FTSENT *cur, int dir_fd)
 	return 0;
 }
 
-static FTSENT *fts_build(FTS *sp, int type)
+/*
+ * Enter a directory whose children were already pre-fetched by an earlier
+ * fts_children() call. Sets p->fts_info to FTS_DNR or FTS_ERR on failure.
+ */
+static int fts_enter_preloaded_dir(FTS *sp, FTSENT *p)
+{
+	if (sp->fts_options & FTS_CWDFD) {
+		int dfd = openat(sp->fts_cwd_fd, p->fts_accpath,
+			O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (dfd < 0) {
+			p->fts_info = FTS_DNR;
+			p->fts_errno = errno;
+			return -1;
+		}
+		p->fts_symfd = sp->fts_cwd_fd;
+		sp->fts_cwd_fd = dfd;
+		return 0;
+	}
+	if (sp->fts_options & FTS_NOCHDIR)
+		return 0;
+
+	if (p->fts_flags & FTS_SYMFOLLOW) {
+		p->fts_symfd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+		if (p->fts_symfd < 0) {
+			p->fts_flags |= FTS_DONTCHDIR;
+			p->fts_info = FTS_ERR;
+			p->fts_errno = errno;
+			return -1;
+		}
+	}
+	if (chdir(p->fts_accpath) < 0) {
+		int saved = errno;
+		if (p->fts_symfd >= 0) {
+			close(p->fts_symfd);
+			p->fts_symfd = -1;
+		}
+		p->fts_flags |= FTS_DONTCHDIR;
+		p->fts_info = FTS_ERR;
+		p->fts_errno = saved;
+		return -1;
+	}
+	return 0;
+}
+
+static int fts_can_defer_stat(const FTS *sp, enum fts_build_mode mode, unsigned char d_type)
+{
+	if (sp->fts_compar || d_type == DT_DIR || d_type == DT_UNKNOWN)
+		return 0;
+	if ((sp->fts_options & FTS_NOSTAT) && !(sp->fts_options & (FTS_XDEV | FTS_MOUNT)))
+		return 1;
+	if ((sp->fts_options & FTS_DEFER_STAT) &&
+	    mode == FTS_BUILD_CHILD &&
+	    !(sp->fts_options & FTS_LOGICAL))
+		return 1;
+	return 0;
+}
+
+static FTSENT *fts_build(FTS *sp, enum fts_build_mode mode)
 {
 	FTSENT *cur = sp->fts_cur;
-	int base_fd = (sp->fts_options & FTS_CWDFD) ? sp->fts_cwd_fd : AT_FDCWD;
-	int dfd = openat(base_fd, cur->fts_accpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+	int dfd = openat(fts_base_dfd(sp), cur->fts_accpath,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (dfd < 0) {
-		if (type == BCHILD) {
+		if (mode == FTS_BUILD_CHILD) {
 			cur->fts_info = FTS_DNR;
 			cur->fts_errno = errno;
 		}
@@ -382,7 +502,7 @@ static FTSENT *fts_build(FTS *sp, int type)
 		int saved = errno;
 		close(dfd);
 		errno = saved;
-		if (type == BCHILD) {
+		if (mode == FTS_BUILD_CHILD) {
 			cur->fts_info = FTS_DNR;
 			cur->fts_errno = saved;
 		}
@@ -394,16 +514,16 @@ static FTSENT *fts_build(FTS *sp, int type)
 
 	FTSENT *head = 0, *tail = 0;
 	size_t nitems = 0;
-	int descend_err = 0;
+	int entered_chdir = 0;
 
-	if (type == BCHILD && !(sp->fts_options & (FTS_NOCHDIR | FTS_CWDFD))) {
+	if (mode == FTS_BUILD_CHILD && !(sp->fts_options & (FTS_NOCHDIR | FTS_CWDFD))) {
 		if (fts_enter_dir(sp, cur, dirfd(dp)) < 0) {
 			cur->fts_info = FTS_ERR;
 			cur->fts_errno = errno;
 			closedir(dp);
 			return 0;
 		}
-		descend_err = 1; /* entered directory in chdir mode */
+		entered_chdir = 1;
 	}
 
 	for (;;) {
@@ -414,10 +534,10 @@ static FTSENT *fts_build(FTS *sp, int type)
 				int saved = errno;
 				fts_lfree(head);
 				closedir(dp);
-				if (descend_err && fts_restore_dir(sp, cur) < 0)
+				if (entered_chdir && fts_restore_dir(sp, cur) < 0)
 					sp->fts_options |= FTS_STOP;
 				errno = saved;
-				if (type == BCHILD) {
+				if (mode == FTS_BUILD_CHILD) {
 					cur->fts_info = FTS_DNR;
 					cur->fts_errno = saved;
 				}
@@ -434,7 +554,7 @@ static FTSENT *fts_build(FTS *sp, int type)
 		if (!p) {
 			fts_lfree(head);
 			closedir(dp);
-			if (descend_err && fts_restore_dir(sp, cur) < 0)
+			if (entered_chdir && fts_restore_dir(sp, cur) < 0)
 				sp->fts_options |= FTS_STOP;
 			sp->fts_options |= FTS_STOP;
 			errno = ENOMEM;
@@ -445,20 +565,7 @@ static FTSENT *fts_build(FTS *sp, int type)
 		p->fts_parent = cur;
 		p->fts_pathlen = (unsigned short)(plen + slash + namelen);
 
-		if (type == BNAMES) {
-			p->fts_info = FTS_NSOK;
-			p->fts_ino = de->d_ino;
-		} else if ((sp->fts_options & FTS_NOSTAT) &&
-		           !sp->fts_compar &&
-		           !(sp->fts_options & (FTS_XDEV | FTS_MOUNT)) &&
-		           de->d_type != DT_DIR && de->d_type != DT_UNKNOWN) {
-			p->fts_info = FTS_NSOK;
-			p->fts_ino = de->d_ino;
-		} else if ((sp->fts_options & FTS_DEFER_STAT) &&
-		           !sp->fts_compar &&
-		           type == BCHILD &&
-		           !(sp->fts_options & FTS_LOGICAL) &&
-		           de->d_type != DT_DIR && de->d_type != DT_UNKNOWN) {
+		if (mode == FTS_BUILD_NAMES || fts_can_defer_stat(sp, mode, de->d_type)) {
 			p->fts_info = FTS_NSOK;
 			p->fts_ino = de->d_ino;
 		} else {
@@ -480,7 +587,7 @@ static FTSENT *fts_build(FTS *sp, int type)
 		nitems++;
 	}
 
-	if (type == BCHILD && (sp->fts_options & FTS_CWDFD) && nitems > 0) {
+	if (mode == FTS_BUILD_CHILD && (sp->fts_options & FTS_CWDFD) && nitems > 0) {
 		if (fts_enter_dir(sp, cur, dirfd(dp)) < 0) {
 			int saved = errno;
 			fts_lfree(head);
@@ -494,7 +601,7 @@ static FTSENT *fts_build(FTS *sp, int type)
 	closedir(dp);
 
 	if (nitems == 0) {
-		if (descend_err && fts_restore_dir(sp, cur) < 0) {
+		if (entered_chdir && fts_restore_dir(sp, cur) < 0) {
 			sp->fts_options |= FTS_STOP;
 			return 0;
 		}
@@ -505,13 +612,15 @@ static FTSENT *fts_build(FTS *sp, int type)
 	if (sp->fts_compar && nitems > 1)
 		head = fts_sort(sp, head, nitems);
 
-	if (type == BNAMES)
+	if (mode == FTS_BUILD_NAMES)
 		sp->fts_options |= FTS_NAMEONLY;
 	else
 		sp->fts_options &= ~FTS_NAMEONLY;
 
 	return head;
 }
+
+/* --- Public API --- */
 
 FTS *fts_open(char *const *argv, int options,
               int (*compar)(const FTSENT **, const FTSENT **))
@@ -548,7 +657,7 @@ FTS *fts_open(char *const *argv, int options,
 			sp->fts_options |= FTS_NOCHDIR;
 	}
 
-	size_t maxroot = 1024;
+	size_t maxroot = FTS_MIN_ROOT_PATH;
 	for (char *const *ap = argv; *ap; ap++) {
 		size_t l = strlen(*ap) + 1;
 		if (l > maxroot)
@@ -556,7 +665,8 @@ FTS *fts_open(char *const *argv, int options,
 	}
 	sp->fts_path = malloc(maxroot);
 	if (!sp->fts_path) {
-		if (sp->fts_rfd >= 0) close(sp->fts_rfd);
+		if (sp->fts_rfd >= 0)
+			close(sp->fts_rfd);
 		free(sp);
 		return 0;
 	}
@@ -565,7 +675,8 @@ FTS *fts_open(char *const *argv, int options,
 	FTSENT *parent = fts_alloc(sp, "", 0);
 	if (!parent) {
 		free(sp->fts_path);
-		if (sp->fts_rfd >= 0) close(sp->fts_rfd);
+		if (sp->fts_rfd >= 0)
+			close(sp->fts_rfd);
 		free(sp);
 		return 0;
 	}
@@ -583,11 +694,7 @@ FTS *fts_open(char *const *argv, int options,
 		const char *rname = *ap;
 		size_t rnamelen = len;
 		if (!(len == 1 && (*ap)[0] == '/')) {
-			const char *sl = 0;
-			for (size_t i = 0; i < len; i++) {
-				if ((*ap)[i] == '/')
-					sl = *ap + i;
-			}
+			const char *sl = memrchr(*ap, '/', len);
 			if (sl) {
 				rname = sl + 1;
 				rnamelen = (size_t)((*ap + len) - rname);
@@ -598,7 +705,8 @@ FTS *fts_open(char *const *argv, int options,
 			fts_lfree(root);
 			free(parent);
 			free(sp->fts_path);
-			if (sp->fts_rfd >= 0) close(sp->fts_rfd);
+			if (sp->fts_rfd >= 0)
+				close(sp->fts_rfd);
 			free(sp);
 			return 0;
 		}
@@ -658,19 +766,46 @@ static FTSENT *prepare_yield(FTS *sp, FTSENT *p)
 		}
 	}
 
-	if (p->fts_info == FTS_D) {
-		FTSENT *anc = cycle_find(sp, p);
-		if (anc) {
-			p->fts_cycle = anc;
-			p->fts_info = FTS_DC;
-		} else if (cycle_insert(sp, p) < 0) {
-			sp->fts_options |= FTS_STOP;
-			errno = ENOMEM;
+	if (fts_check_dir_cycle(sp, p) < 0)
+		return 0;
+	return p;
+}
+
+/*
+ * Advance through a sibling list, dropping FTS_SKIP entries and non-root
+ * FTS_MOUNT cross-device entries. Returns the first yieldable entry (storing
+ * it in sp->fts_cur), or NULL if the list was exhausted or an error set
+ * FTS_STOP.
+ */
+static FTSENT *fts_next_in_list(FTS *sp, FTSENT *cur)
+{
+	while (cur) {
+		if (cur->fts_instr == FTS_SKIP) {
+			FTSENT *next = cur->fts_link;
+			free(cur);
+			cur = next;
+			continue;
+		}
+		FTSENT *res = prepare_yield(sp, cur);
+		if (!res) {
+			fts_lfree(cur);
 			return 0;
 		}
+		if ((sp->fts_options & FTS_MOUNT) &&
+		    res->fts_level > FTS_ROOTLEVEL &&
+		    res->fts_info != FTS_NS && res->fts_info != FTS_NSOK &&
+		    res->fts_dev != sp->fts_dev) {
+			FTSENT *next = res->fts_link;
+			if (res->fts_info == FTS_D)
+				cycle_remove(sp, res);
+			free(res);
+			cur = next;
+			continue;
+		}
+		sp->fts_cur = res;
+		return res;
 	}
-
-	return p;
+	return 0;
 }
 
 FTSENT *fts_read(FTS *sp)
@@ -686,17 +821,8 @@ FTSENT *fts_read(FTS *sp)
 		if (p->fts_info == FTS_D)
 			cycle_remove(sp, p);
 		p->fts_info = fts_stat(sp, p, (p->fts_flags & FTS_FOLLOWED) != 0);
-		if (p->fts_info == FTS_D) {
-			FTSENT *anc = cycle_find(sp, p);
-			if (anc) {
-				p->fts_cycle = anc;
-				p->fts_info = FTS_DC;
-			} else if (cycle_insert(sp, p) < 0) {
-				sp->fts_options |= FTS_STOP;
-				errno = ENOMEM;
-				return 0;
-			}
-		}
+		if (fts_check_dir_cycle(sp, p) < 0)
+			return 0;
 		return p;
 	}
 
@@ -706,17 +832,8 @@ FTSENT *fts_read(FTS *sp)
 		p->fts_info = fts_stat(sp, p, 1);
 		if (p->fts_level == FTS_ROOTLEVEL && p->fts_info == FTS_D)
 			sp->fts_dev = p->fts_dev;
-		if (p->fts_info == FTS_D) {
-			FTSENT *anc = cycle_find(sp, p);
-			if (anc) {
-				p->fts_cycle = anc;
-				p->fts_info = FTS_DC;
-			} else if (cycle_insert(sp, p) < 0) {
-				sp->fts_options |= FTS_STOP;
-				errno = ENOMEM;
-				return 0;
-			}
-		}
+		if (fts_check_dir_cycle(sp, p) < 0)
+			return 0;
 		return p;
 	}
 
@@ -737,87 +854,30 @@ FTSENT *fts_read(FTS *sp)
 		if (child) {
 			sp->fts_child = 0;
 			sp->fts_options &= ~FTS_NAMEONLY;
-			if (sp->fts_options & FTS_CWDFD) {
-				int dfd = openat(sp->fts_cwd_fd, p->fts_accpath,
-					O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-				if (dfd < 0) {
-					fts_lfree(child);
-					cycle_remove(sp, p);
-					p->fts_info = FTS_DNR;
-					p->fts_errno = errno;
-					return p;
-				}
-				p->fts_symfd = sp->fts_cwd_fd;
-				sp->fts_cwd_fd = dfd;
-			} else if (!(sp->fts_options & FTS_NOCHDIR)) {
-				if (p->fts_flags & FTS_SYMFOLLOW) {
-					p->fts_symfd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-					if (p->fts_symfd < 0) {
-						fts_lfree(child);
-						cycle_remove(sp, p);
-						p->fts_flags |= FTS_DONTCHDIR;
-						p->fts_info = FTS_ERR;
-						p->fts_errno = errno;
-						return p;
-					}
-				}
-				if (chdir(p->fts_accpath) < 0) {
-					int saved = errno;
-					if (p->fts_symfd >= 0) {
-						close(p->fts_symfd);
-						p->fts_symfd = -1;
-					}
-					fts_lfree(child);
-					cycle_remove(sp, p);
-					p->fts_flags |= FTS_DONTCHDIR;
-					p->fts_info = FTS_ERR;
-					p->fts_errno = saved;
-					return p;
-				}
+			if (fts_enter_preloaded_dir(sp, p) < 0) {
+				fts_lfree(child);
+				cycle_remove(sp, p);
+				return p;
 			}
 		} else {
-			child = fts_build(sp, BCHILD);
+			child = fts_build(sp, FTS_BUILD_CHILD);
 			if (!child) {
 				if (sp->fts_options & FTS_STOP)
 					return 0;
-				if (p->fts_info == FTS_DNR || p->fts_info == FTS_ERR) {
-					cycle_remove(sp, p);
-					return p;
-				}
 				cycle_remove(sp, p);
-				p->fts_info = FTS_DP;
+				if (p->fts_info != FTS_DNR && p->fts_info != FTS_ERR)
+					p->fts_info = FTS_DP;
 				return p;
 			}
 		}
 
-		/* Enter child list */
-		while (child) {
-			if (child->fts_instr == FTS_SKIP) {
-				FTSENT *next = child->fts_link;
-				free(child);
-				child = next;
-				continue;
-			}
-			FTSENT *res = prepare_yield(sp, child);
-			if (!res) {
-				fts_lfree(child);
-				return 0;
-			}
-			if ((sp->fts_options & FTS_MOUNT) &&
-			    res->fts_info != FTS_NS && res->fts_info != FTS_NSOK &&
-			    res->fts_dev != sp->fts_dev) {
-				FTSENT *next = res->fts_link;
-				if (res->fts_info == FTS_D)
-					cycle_remove(sp, res);
-				free(res);
-				child = next;
-				continue;
-			}
-			sp->fts_cur = res;
+		FTSENT *res = fts_next_in_list(sp, child);
+		if (res)
 			return res;
-		}
+		if (sp->fts_options & FTS_STOP)
+			return 0;
 
-		/* All children skipped/filtered: restore dir and return FTS_DP */
+		/* Every child was skipped or filtered: restore cwd and yield FTS_DP. */
 		if (fts_restore_dir(sp, p) < 0) {
 			sp->fts_options |= FTS_STOP;
 			return 0;
@@ -827,62 +887,32 @@ FTSENT *fts_read(FTS *sp)
 		return p;
 	}
 
-	/* Advance to next sibling or ascend to parent */
+	/* Initial descent from the FTS_INIT root-parent sentinel. */
 	if (p->fts_info == FTS_INIT) {
 		FTSENT *root = p->fts_link;
 		p->fts_link = 0;
-		while (root) {
-			if (root->fts_instr == FTS_SKIP) {
-				FTSENT *next = root->fts_link;
-				free(root);
-				root = next;
-				continue;
-			}
-			FTSENT *res = prepare_yield(sp, root);
-			if (!res) {
-				fts_lfree(root);
-				return 0;
-			}
-			sp->fts_cur = res;
+		FTSENT *res = fts_next_in_list(sp, root);
+		if (res)
 			return res;
-		}
+		if (sp->fts_options & FTS_STOP)
+			return 0;
 		free(p);
 		sp->fts_cur = 0;
 		errno = 0;
 		return 0;
 	}
 
+	/* Advance to the next sibling, or ascend and yield the parent as FTS_DP. */
 	for (;;) {
 		FTSENT *next = p->fts_link;
 		FTSENT *parent = p->fts_parent;
 		free(p);
 
-		while (next) {
-			if (next->fts_instr == FTS_SKIP) {
-				FTSENT *skip = next->fts_link;
-				free(next);
-				next = skip;
-				continue;
-			}
-			FTSENT *res = prepare_yield(sp, next);
-			if (!res) {
-				fts_lfree(next);
-				return 0;
-			}
-			if ((sp->fts_options & FTS_MOUNT) &&
-			    res->fts_level > FTS_ROOTLEVEL &&
-			    res->fts_info != FTS_NS && res->fts_info != FTS_NSOK &&
-			    res->fts_dev != sp->fts_dev) {
-				FTSENT *skip = res->fts_link;
-				if (res->fts_info == FTS_D)
-					cycle_remove(sp, res);
-				free(res);
-				next = skip;
-				continue;
-			}
-			sp->fts_cur = res;
+		FTSENT *res = fts_next_in_list(sp, next);
+		if (res)
 			return res;
-		}
+		if (sp->fts_options & FTS_STOP)
+			return 0;
 
 		if (parent->fts_level == FTS_ROOTPARENTLEVEL) {
 			free(parent);
@@ -898,9 +928,10 @@ FTSENT *fts_read(FTS *sp)
 		}
 		sp->fts_path[parent->fts_pathlen] = '\0';
 		parent->fts_path = sp->fts_path;
-		if (parent->fts_level != FTS_ROOTLEVEL)
+		if (parent->fts_level != FTS_ROOTLEVEL) {
 			parent->fts_accpath = (sp->fts_options & FTS_NOCHDIR)
 				? parent->fts_path : parent->fts_name;
+		}
 
 		cycle_remove(sp, parent);
 		parent->fts_info = FTS_DP;
@@ -925,8 +956,8 @@ FTSENT *fts_children(FTS *sp, int instr)
 		return 0;
 	if (sp->fts_child) {
 		if (instr == 0 && (sp->fts_options & FTS_NAMEONLY)) {
-			int dfd = (sp->fts_options & FTS_CWDFD) ? sp->fts_cwd_fd : AT_FDCWD;
-			int dir_fd = openat(dfd, cur->fts_accpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+			int dir_fd = openat(fts_base_dfd(sp), cur->fts_accpath,
+				O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 			if (dir_fd >= 0) {
 				for (FTSENT *c = sp->fts_child; c; c = c->fts_link) {
 					if (c->fts_info == FTS_NSOK && !(sp->fts_options & FTS_NOSTAT))
@@ -938,7 +969,7 @@ FTSENT *fts_children(FTS *sp, int instr)
 		}
 		return sp->fts_child;
 	}
-	sp->fts_child = fts_build(sp, instr == FTS_NAMEONLY ? BNAMES : BREAD);
+	sp->fts_child = fts_build(sp, instr == FTS_NAMEONLY ? FTS_BUILD_NAMES : FTS_BUILD_READ);
 	return sp->fts_child;
 }
 

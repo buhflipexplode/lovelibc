@@ -2,9 +2,16 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/*
+ * Dry-run XDR stream for computing encoded byte length without writing an
+ * output buffer: x_handy accumulates total encoded bytes, while x_private /
+ * x_base lazily hold a scratch buffer (and its capacity) for callers that
+ * write directly into XDR_INLINE() pointers.
+ */
+
 static bool_t x_putlong_cnt(XDR *xdrs, const long *lp)
 {
-	if (sizeof(long) > 4 && (long)(int32_t)*lp != *lp)
+	if (sizeof(long) > BYTES_PER_XDR_UNIT && (long)(int32_t)*lp != *lp)
 		return FALSE;
 	xdrs->x_handy += BYTES_PER_XDR_UNIT;
 	return TRUE;
@@ -71,17 +78,11 @@ static struct xdr_ops xdr_sizeof_ops = {
 
 u_long xdr_sizeof(xdrproc_t func, void *data)
 {
-	XDR x;
-	bool_t stat;
-
-	x.x_op = XDR_ENCODE;
-	x.x_ops = &xdr_sizeof_ops;
-	x.x_public = NULL;
-	x.x_private = NULL;
-	x.x_base = NULL;
-	x.x_handy = 0;
-
-	stat = (*func)(&x, data);
+	XDR x = {
+		.x_op = XDR_ENCODE,
+		.x_ops = &xdr_sizeof_ops,
+	};
+	bool_t stat = (*func)(&x, data);
 	x_destroy_cnt(&x);
 	return stat ? (u_long)x.x_handy : 0UL;
 }

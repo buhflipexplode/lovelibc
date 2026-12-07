@@ -5,92 +5,106 @@
 #include "nss_impl.h"
 #include "stdio_impl.h"
 
+enum {
+	NSS_STATUS_COUNT = 4
+};
+
+static const char *skip_hspace(const char *p)
+{
+	while (*p == ' ' || *p == '\t')
+		p++;
+	return p;
+}
+
 static int ieq_lit(const char *s, size_t n, const char *lit)
 {
-	size_t i;
-	for (i = 0; i < n; i++) {
+	for (size_t i = 0; i < n; i++) {
 		if (!lit[i] || tolower((unsigned char)s[i]) != tolower((unsigned char)lit[i]))
 			return 0;
 	}
 	return lit[n] == '\0';
 }
 
-static const char *parse_actions(const char *p, int act[4])
+/*
+ * Parse optional "[!STATUS=ACTION ...]" reaction clauses following an
+ * /etc/nsswitch.conf service token.
+ */
+static const char *parse_actions(const char *p, int act[NSS_STATUS_COUNT])
 {
-	act[NSS_DB_SUCCESS] = NSS_DB_ACT_RETURN;
+	act[NSS_DB_SUCCESS]  = NSS_DB_ACT_RETURN;
 	act[NSS_DB_NOTFOUND] = NSS_DB_ACT_CONTINUE;
-	act[NSS_DB_UNAVAIL] = NSS_DB_ACT_CONTINUE;
+	act[NSS_DB_UNAVAIL]  = NSS_DB_ACT_CONTINUE;
 	act[NSS_DB_TRYAGAIN] = NSS_DB_ACT_CONTINUE;
 
-	while (*p == ' ' || *p == '\t') p++;
+	p = skip_hspace(p);
 	while (*p == '[') {
 		p++;
 		while (*p && *p != ']') {
 			int neg = 0, st = -1, a = -1;
-			const char *ss, *as;
-			size_t sl, al;
-			while (*p == ' ' || *p == '\t') p++;
-			if (!*p || *p == ']') break;
+			p = skip_hspace(p);
+			if (!*p || *p == ']')
+				break;
 			if (*p == '!') {
 				neg = 1;
 				p++;
 			}
-			ss = p;
-			while (*p && *p != '=' && *p != ' ' && *p != '\t' && *p != ']') p++;
-			sl = (size_t)(p - ss);
-			while (*p == ' ' || *p == '\t') p++;
+			const char *ss = p;
+			while (*p && *p != '=' && *p != ' ' && *p != '\t' && *p != ']')
+				p++;
+			size_t sl = (size_t)(p - ss);
+			p = skip_hspace(p);
 			if (*p != '=') {
-				while (*p && *p != ' ' && *p != '\t' && *p != ']') p++;
+				while (*p && *p != ' ' && *p != '\t' && *p != ']')
+					p++;
 				continue;
 			}
-			p++;
-			while (*p == ' ' || *p == '\t') p++;
-			as = p;
-			while (*p && *p != ' ' && *p != '\t' && *p != ']') p++;
-			al = (size_t)(p - as);
+			p = skip_hspace(p + 1);
+			const char *as = p;
+			while (*p && *p != ' ' && *p != '\t' && *p != ']')
+				p++;
+			size_t al = (size_t)(p - as);
 
-			if (ieq_lit(ss, sl, "success")) st = NSS_DB_SUCCESS;
+			if (ieq_lit(ss, sl, "success"))       st = NSS_DB_SUCCESS;
 			else if (ieq_lit(ss, sl, "notfound")) st = NSS_DB_NOTFOUND;
-			else if (ieq_lit(ss, sl, "unavail")) st = NSS_DB_UNAVAIL;
+			else if (ieq_lit(ss, sl, "unavail"))  st = NSS_DB_UNAVAIL;
 			else if (ieq_lit(ss, sl, "tryagain")) st = NSS_DB_TRYAGAIN;
 
-			if (ieq_lit(as, al, "return")) a = NSS_DB_ACT_RETURN;
+			if (ieq_lit(as, al, "return"))        a = NSS_DB_ACT_RETURN;
 			else if (ieq_lit(as, al, "continue")) a = NSS_DB_ACT_CONTINUE;
-			else if (ieq_lit(as, al, "merge")) a = NSS_DB_ACT_MERGE;
+			else if (ieq_lit(as, al, "merge"))    a = NSS_DB_ACT_MERGE;
 
 			if (st >= 0 && a >= 0) {
 				if (neg) {
-					int i;
-					for (i = 0; i < 4; i++)
-						if (i != st) act[i] = a;
+					for (int i = 0; i < NSS_STATUS_COUNT; i++) {
+						if (i != st)
+							act[i] = a;
+					}
 				} else {
 					act[st] = a;
 				}
 			}
 		}
-		if (*p == ']') p++;
-		while (*p == ' ' || *p == '\t') p++;
+		if (*p == ']')
+			p++;
+		p = skip_hspace(p);
 	}
 	return p;
 }
 
 static void walk_line(const char *p, nss_svc_cb cb, void *ctx)
 {
-	int act[4];
+	int act[NSS_STATUS_COUNT];
 	while (*p) {
-		const char *svc;
-		size_t len;
-		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-		if (!*p) break;
-		svc = p;
-		while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '[') p++;
-		len = (size_t)(p - svc);
-		if (!len) {
-			p = parse_actions(p, act);
-			continue;
-		}
+		while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n')
+			p++;
+		if (!*p)
+			break;
+		const char *svc = p;
+		while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '[')
+			p++;
+		size_t len = (size_t)(p - svc);
 		p = parse_actions(p, act);
-		if (cb(svc, len, act, ctx))
+		if (len && cb(svc, len, act, ctx))
 			break;
 	}
 }
@@ -107,22 +121,22 @@ int __nss_walk_db(const char *db, const char *def_line, nss_svc_cb cb, void *ctx
 	if (f) {
 		while (fgets(line, sizeof line, f)) {
 			size_t l = strlen(line);
-			char *p, *c;
 			if (l == sizeof line - 1 && line[l - 1] != '\n') {
 				int ch;
-				while ((ch = getc(f)) != EOF && ch != '\n');
+				while ((ch = getc(f)) != EOF && ch != '\n')
+					;
 			}
-			c = strchr(line, '#');
-			if (c) *c = 0;
-			p = line;
-			while (*p == ' ' || *p == '\t') p++;
-			if (strncmp(p, db, dblen) != 0) continue;
-			p += dblen;
-			while (*p == ' ' || *p == '\t') p++;
-			if (*p != ':') continue;
-			p++;
+			char *c = strchr(line, '#');
+			if (c)
+				*c = 0;
+			const char *p = skip_hspace(line);
+			if (strncmp(p, db, dblen) != 0)
+				continue;
+			p = skip_hspace(p + dblen);
+			if (*p != ':')
+				continue;
 			found = 1;
-			walk_line(p, cb, ctx);
+			walk_line(p + 1, cb, ctx);
 			break;
 		}
 		__fclose_ca(f);

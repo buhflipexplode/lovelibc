@@ -13,6 +13,11 @@ void (*error_print_progname)(void) = 0;
 unsigned int error_message_count = 0;
 int error_one_per_line = 0;
 
+/*
+ * Lock stderr across the entire diagnostic line (with cancellation deferred)
+ * so concurrent threads never interleave progname, file:line, message, and
+ * errno description fragments.
+ */
 static void error_emit(int status, int errnum, const char *filename,
                        unsigned int linenum, int at_line,
                        const char *format, va_list ap)
@@ -31,10 +36,7 @@ static void error_emit(int status, int errnum, const char *filename,
 		(*error_print_progname)();
 	} else {
 		fputs(program_invocation_name ? program_invocation_name : "", f);
-		if (at_line)
-			putc(':', f);
-		else
-			fputs(": ", f);
+		fputs(at_line ? ":" : ": ", f);
 	}
 
 	if (at_line) {

@@ -2,30 +2,52 @@
 #include <stdint.h>
 #include <string.h>
 
-static bool_t xdrmem_getlong(XDR *xdrs, long *lp)
+/*
+ * Memory-buffer XDR stream: x_base points to the start of the buffer,
+ * x_private tracks the current read/write cursor, and x_handy holds the
+ * remaining unread/unwritten byte count.
+ */
+
+static bool_t xdrmem_getint32(XDR *xdrs, int32_t *ip)
 {
 	uint32_t u;
-	if (xdrs->x_handy < 4)
+	if (xdrs->x_handy < BYTES_PER_XDR_UNIT)
 		return FALSE;
-	xdrs->x_handy -= 4;
-	memcpy(&u, xdrs->x_private, 4);
-	xdrs->x_private += 4;
-	*lp = (long)(int32_t)ntohl(u);
+	xdrs->x_handy -= BYTES_PER_XDR_UNIT;
+	memcpy(&u, xdrs->x_private, BYTES_PER_XDR_UNIT);
+	xdrs->x_private += BYTES_PER_XDR_UNIT;
+	*ip = (int32_t)ntohl(u);
+	return TRUE;
+}
+
+static bool_t xdrmem_putint32(XDR *xdrs, const int32_t *ip)
+{
+	uint32_t u;
+	if (xdrs->x_handy < BYTES_PER_XDR_UNIT)
+		return FALSE;
+	xdrs->x_handy -= BYTES_PER_XDR_UNIT;
+	u = htonl((uint32_t)*ip);
+	memcpy(xdrs->x_private, &u, BYTES_PER_XDR_UNIT);
+	xdrs->x_private += BYTES_PER_XDR_UNIT;
+	return TRUE;
+}
+
+static bool_t xdrmem_getlong(XDR *xdrs, long *lp)
+{
+	int32_t v;
+	if (!xdrmem_getint32(xdrs, &v))
+		return FALSE;
+	*lp = (long)v;
 	return TRUE;
 }
 
 static bool_t xdrmem_putlong(XDR *xdrs, const long *lp)
 {
-	uint32_t u;
-	if (sizeof(long) > 4 && (long)(int32_t)*lp != *lp)
+	int32_t v;
+	if (sizeof(long) > BYTES_PER_XDR_UNIT && (long)(int32_t)*lp != *lp)
 		return FALSE;
-	if (xdrs->x_handy < 4)
-		return FALSE;
-	xdrs->x_handy -= 4;
-	u = htonl((uint32_t)(int32_t)*lp);
-	memcpy(xdrs->x_private, &u, 4);
-	xdrs->x_private += 4;
-	return TRUE;
+	v = (int32_t)*lp;
+	return xdrmem_putint32(xdrs, &v);
 }
 
 static bool_t xdrmem_getbytes(XDR *xdrs, caddr_t addr, u_int len)
@@ -60,13 +82,12 @@ static u_int xdrmem_getpostn(const XDR *xdrs)
 static bool_t xdrmem_setpostn(XDR *xdrs, u_int pos)
 {
 	uintptr_t base = (uintptr_t)xdrs->x_base;
-	uintptr_t last = (uintptr_t)xdrs->x_private + xdrs->x_handy;
-	uintptr_t target = base + pos;
+	uintptr_t end = (uintptr_t)xdrs->x_private + xdrs->x_handy;
 
-	if (target < base || target > last)
+	if (pos > end - base)
 		return FALSE;
-	xdrs->x_private = (caddr_t)target;
-	xdrs->x_handy = (u_int)(last - target);
+	xdrs->x_private = (caddr_t)(base + pos);
+	xdrs->x_handy = (u_int)((end - base) - pos);
 	return TRUE;
 }
 
@@ -84,30 +105,6 @@ static int32_t *xdrmem_inline(XDR *xdrs, u_int len)
 static void xdrmem_destroy(XDR *xdrs)
 {
 	(void)xdrs;
-}
-
-static bool_t xdrmem_getint32(XDR *xdrs, int32_t *ip)
-{
-	uint32_t u;
-	if (xdrs->x_handy < 4)
-		return FALSE;
-	xdrs->x_handy -= 4;
-	memcpy(&u, xdrs->x_private, 4);
-	xdrs->x_private += 4;
-	*ip = (int32_t)ntohl(u);
-	return TRUE;
-}
-
-static bool_t xdrmem_putint32(XDR *xdrs, const int32_t *ip)
-{
-	uint32_t u;
-	if (xdrs->x_handy < 4)
-		return FALSE;
-	xdrs->x_handy -= 4;
-	u = htonl((uint32_t)*ip);
-	memcpy(xdrs->x_private, &u, 4);
-	xdrs->x_private += 4;
-	return TRUE;
 }
 
 static struct xdr_ops xdrmem_ops = {

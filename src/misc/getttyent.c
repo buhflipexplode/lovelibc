@@ -2,14 +2,19 @@
 #include <string.h>
 #include <ttyent.h>
 
+enum {
+	TTYS_LINE_CAP = 1024
+};
+
 static FILE *tf;
-static char line[1024];
-static char parsed[1024];
+static char line[TTYS_LINE_CAP];
+static char parsed[TTYS_LINE_CAP];
 static struct ttyent tty;
 
 static char *skip_ws(char *p)
 {
-	while (*p == ' ' || *p == '\t') p++;
+	while (*p == ' ' || *p == '\t')
+		p++;
 	return p;
 }
 
@@ -84,8 +89,6 @@ int endttyent(void)
 
 struct ttyent *getttyent(void)
 {
-	char *p, *dst, *tok;
-
 	if (!tf && !setttyent())
 		return 0;
 
@@ -98,18 +101,19 @@ struct ttyent *getttyent(void)
 				line[--len] = 0;
 		} else if (!feof(tf)) {
 			int c;
-			while ((c = getc(tf)) != '\n' && c != EOF);
+			while ((c = getc(tf)) != '\n' && c != EOF)
+				;
 			continue;
 		} else {
 			while (len > 0 && line[len - 1] == '\r')
 				line[--len] = 0;
 		}
 
-		p = skip_ws(line);
+		char *p = skip_ws(line);
 		if (!*p || *p == '#')
 			continue;
 
-		dst = parsed;
+		char *dst = parsed;
 		tty.ty_name = next_tok(&p, &dst, dst_end);
 		if (!tty.ty_name)
 			continue;
@@ -119,6 +123,7 @@ struct ttyent *getttyent(void)
 		tty.ty_window = 0;
 		tty.ty_comment = 0;
 
+		char *tok;
 		while ((tok = next_tok(&p, &dst, dst_end))) {
 			if (!strcmp(tok, _TTYS_ON))
 				tty.ty_status |= TTY_ON;
@@ -135,10 +140,8 @@ struct ttyent *getttyent(void)
 		}
 
 		p = skip_ws(p);
-		if (*p == '#') {
-			p = skip_ws(p + 1);
-			tty.ty_comment = p;
-		}
+		if (*p == '#')
+			tty.ty_comment = skip_ws(p + 1);
 
 		return &tty;
 	}
