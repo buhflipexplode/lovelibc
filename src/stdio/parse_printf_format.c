@@ -22,6 +22,12 @@ int __printf_spec_query(int, const struct printf_info *, size_t, int *, int *,
 	(sizeof(T) > sizeof(unsigned long) ? PA_FLAG_LONG_LONG : \
 	 sizeof(T) > sizeof(unsigned int) ? PA_FLAG_LONG : 0)
 
+enum fmt_mod {
+	MOD_NONE = 0,
+	MOD_HH, MOD_H, MOD_L, MOD_LL,
+	MOD_LD, MOD_Q, MOD_J, MOD_Z, MOD_T
+};
+
 static size_t parse_pos(const char **pp)
 {
 	const char *p = *pp;
@@ -54,6 +60,55 @@ static void record_arg(size_t idx_1based, int type, size_t n, int *argtypes, siz
 		*max_arg = idx_1based;
 }
 
+static int parse_c23_w_mod(const char **pp, enum fmt_mod *mod_out,
+                           struct printf_info *info)
+{
+	const char *p = *pp;
+	int fast = 0;
+	size_t sz;
+
+	if (*p != 'w')
+		return 0;
+	p++;
+	if (*p == 'f') {
+		fast = 1;
+		p++;
+	}
+	if (p[0] == '8' && (unsigned)(p[1] - '0') >= 10U) {
+		p += 1;
+		sz = fast ? sizeof(int_fast8_t) : sizeof(int8_t);
+	} else if (p[0] == '1' && p[1] == '6' && (unsigned)(p[2] - '0') >= 10U) {
+		p += 2;
+		sz = fast ? sizeof(int_fast16_t) : sizeof(int16_t);
+	} else if (p[0] == '3' && p[1] == '2' && (unsigned)(p[2] - '0') >= 10U) {
+		p += 2;
+		sz = fast ? sizeof(int_fast32_t) : sizeof(int32_t);
+	} else if (p[0] == '6' && p[1] == '4' && (unsigned)(p[2] - '0') >= 10U) {
+		p += 2;
+		sz = fast ? sizeof(int_fast64_t) : sizeof(int64_t);
+	} else {
+		return 0;
+	}
+
+	*pp = p;
+	if (sz == sizeof(signed char)) {
+		*mod_out = MOD_HH;
+		info->is_char = 1;
+	} else if (sz == sizeof(short)) {
+		*mod_out = MOD_H;
+		info->is_short = 1;
+	} else if (sz == sizeof(int)) {
+		*mod_out = MOD_NONE;
+	} else if (sz == sizeof(long)) {
+		*mod_out = MOD_L;
+		info->is_long = 1;
+	} else {
+		*mod_out = MOD_LL;
+		info->is_long_double = 1;
+	}
+	return 1;
+}
+
 size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict argtypes)
 {
 	const char *p = fmt;
@@ -63,7 +118,7 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 
 	while (*p) {
 		size_t pos_arg;
-		int mod = 0;
+		enum fmt_mod mod = MOD_NONE;
 		int type = -1;
 		struct printf_info info = {0};
 		int zero = 0;
@@ -146,11 +201,6 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 			}
 		}
 
-		enum {
-			MOD_NONE = 0,
-			MOD_HH, MOD_H, MOD_L, MOD_LL,
-			MOD_LD, MOD_Q, MOD_J, MOD_Z, MOD_T
-		};
 		for (;;) {
 			if (custom_on && __printf_match_mod_mb) {
 				unsigned short umask = 0;
@@ -185,6 +235,8 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 				p++; mod = MOD_T;
 				if (sizeof(ptrdiff_t) > sizeof(long)) info.is_long_double = 1;
 				else info.is_long = 1;
+			} else if (*p == 'w' && parse_c23_w_mod(&p, &mod, &info)) {
+				continue;
 			} else {
 				break;
 			}
