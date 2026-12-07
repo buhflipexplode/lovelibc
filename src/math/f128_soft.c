@@ -810,8 +810,11 @@ hidden double __f128_to_double(f128_u a)
 hidden f128_u __f128_from_ld80(long double ld)
 {
 #if LDBL_MANT_DIG == 113
-	f128_abi_t f = (f128_abi_t)ld;
+	f128_abi_t f;
+	memcpy(&f, &ld, sizeof f);
 	return f128_from_abi(f);
+#elif LDBL_MANT_DIG == 53
+	return __f128_from_double((double)ld);
 #else
 	union { long double ld; struct { uint64_t m; uint16_t se; } s; } u;
 	uint64_t sign, exp, m, hi, lo;
@@ -841,7 +844,12 @@ hidden f128_u __f128_from_ld80(long double ld)
 hidden long double __f128_to_ld80(f128_u a)
 {
 #if LDBL_MANT_DIG == 113
-	return (long double)f128_to_abi(a);
+	f128_abi_t f = f128_to_abi(a);
+	long double ld;
+	memcpy(&ld, &f, sizeof ld);
+	return ld;
+#elif LDBL_MANT_DIG == 53
+	return (long double)__f128_to_double(a);
 #else
 	union { long double ld; struct { uint64_t m; uint16_t se; } s; } u;
 	int sa;
@@ -912,69 +920,131 @@ hidden long double __f128_to_ld80(f128_u a)
 #endif
 }
 
+static inline int round_int_away(int round_dir, int sign, int gt_half,
+	int eq_half, int lsb_odd)
+{
+	switch (round_dir) {
+	case FP_INT_UPWARD:
+		return !sign;
+	case FP_INT_DOWNWARD:
+		return sign;
+	case FP_INT_TONEARESTFROMZERO:
+		return gt_half || eq_half;
+	case FP_INT_TONEAREST:
+		return gt_half || (eq_half && lsb_odd);
+	case FP_INT_TOWARDZERO:
+	default:
+		return 0;
+	}
+}
+
+hidden f128_u __f128_round_int(f128_u a, int round_dir, int *inexact_out)
+{
+	int sign = f128_sign(a);
+	int bexp = f128_exp(a);
+	int e, f, inexact = 0;
+
+	if (bexp == 0x7fff) {
+		if (inexact_out)
+			*inexact_out = 0;
+		return f128_is_nan(a) ? f128_canon_nan(a) : a;
+	}
+	if (f128_is_zero(a)) {
+		if (inexact_out)
+			*inexact_out = 0;
+		return a;
+	}
+
+	e = bexp - F128_EXP_BIAS;
+	if (e >= 112) {
+		if (inexact_out)
+			*inexact_out = 0;
+		return a;
+	}
+
+	if (e < 0) {
+		int eq_half = (e == -1) && (((a.hi & F128_FRAC_HI) | a.lo) == 0);
+		int gt_half = (e == -1) && !eq_half;
+		if (inexact_out)
+			*inexact_out = 1;
+		return round_int_away(round_dir, sign, gt_half, eq_half, 0)
+			? f128_one(sign) : f128_zero(sign);
+	}
+
+	f = 112 - e;
+	if (f < 64) {
+		uint64_t mask = (UINT64_C(1) << f) - 1;
+		uint64_t frac = a.lo & mask;
+		if (frac != 0) {
+			uint64_t half = UINT64_C(1) << (f - 1);
+			int gt_half = frac > half;
+			int eq_half = frac == half;
+			int lsb_odd = (a.lo & (UINT64_C(1) << f)) != 0;
+			inexact = 1;
+			a.lo &= ~mask;
+			if (round_int_away(round_dir, sign, gt_half, eq_half, lsb_odd)) {
+				uint64_t nlo = a.lo + (UINT64_C(1) << f);
+				if (nlo < a.lo)
+					a.hi++;
+				a.lo = nlo;
+			}
+		}
+	} else if (f == 64) {
+		if (a.lo != 0) {
+			uint64_t half = UINT64_C(1) << 63;
+			int gt_half = a.lo > half;
+			int eq_half = a.lo == half;
+			int lsb_odd = (a.hi & 1) != 0;
+			inexact = 1;
+			a.lo = 0;
+			if (round_int_away(round_dir, sign, gt_half, eq_half, lsb_odd))
+				a.hi++;
+		}
+	} else {
+		int fh = f - 64;
+		uint64_t mask_hi = (UINT64_C(1) << fh) - 1;
+		uint64_t frac_hi = a.hi & mask_hi;
+		if (frac_hi != 0 || a.lo != 0) {
+			uint64_t half_hi = UINT64_C(1) << (fh - 1);
+			int gt_half = (frac_hi > half_hi) || (frac_hi == half_hi && a.lo != 0);
+			int eq_half = (frac_hi == half_hi && a.lo == 0);
+			int lsb_odd = (fh == 48) ? 1 : ((a.hi & (UINT64_C(1) << fh)) != 0);
+			inexact = 1;
+			a.hi &= ~mask_hi;
+			a.lo = 0;
+			if (round_int_away(round_dir, sign, gt_half, eq_half, lsb_odd))
+				a.hi += UINT64_C(1) << fh;
+		}
+	}
+
+	if (inexact_out)
+		*inexact_out = inexact;
+	return a;
+}
+
 hidden f128_u __f128_trunc(f128_u a)
 {
-	int exp = f128_exp(a), sa = f128_sign(a);
-	int32_t e;
-	if (exp == 0x7fff) return a;
-	e = exp - F128_EXP_BIAS;
-	if (e < 0) return f128_zero(sa);
-	if (e >= 112) return a;
-	if (e < 48) {
-		uint64_t mask = (1ULL << (48 - e)) - 1;
-		a.hi &= ~mask;
-		a.lo = 0;
-	} else {
-		uint64_t mask = (1ULL << (112 - e)) - 1;
-		a.lo &= ~mask;
-	}
-	return a;
+	return __f128_round_int(a, FP_INT_TOWARDZERO, 0);
 }
 
 hidden f128_u __f128_floor(f128_u a)
 {
-	int exp = f128_exp(a), sa = f128_sign(a);
-	int32_t e;
-	f128_u t;
-	if (exp == 0x7fff || f128_is_zero(a)) return a;
-	e = exp - F128_EXP_BIAS;
-	if (e < 0) return sa ? f128_one(1) : f128_zero(0);
-	if (e >= 112) return a;
-	t = __f128_trunc(a);
-	if (sa && (t.hi != a.hi || t.lo != a.lo))
-		return __f128_sub(t, f128_one(0));
-	return t;
+	return __f128_round_int(a, FP_INT_DOWNWARD, 0);
 }
 
 hidden f128_u __f128_ceil(f128_u a)
 {
-	int exp = f128_exp(a), sa = f128_sign(a);
-	int32_t e;
-	f128_u t;
-	if (exp == 0x7fff || f128_is_zero(a)) return a;
-	e = exp - F128_EXP_BIAS;
-	if (e < 0) return sa ? f128_zero(1) : f128_one(0);
-	if (e >= 112) return a;
-	t = __f128_trunc(a);
-	if (!sa && (t.hi != a.hi || t.lo != a.lo))
-		return __f128_add(t, f128_one(0));
-	return t;
+	return __f128_round_int(a, FP_INT_UPWARD, 0);
 }
 
 hidden f128_u __f128_round(f128_u a)
 {
-	int exp = f128_exp(a), sa = f128_sign(a);
-	int32_t e;
-	f128_u mag, half;
-	if (exp == 0x7fff || f128_is_zero(a)) return a;
-	e = exp - F128_EXP_BIAS;
-	if (e >= 112) return a;
-	mag = f128_abs(a);
-	if (e < -1) return f128_zero(sa);
-	half = f128_half(0);
-	mag = __f128_add(mag, half);
-	mag = __f128_trunc(mag);
-	return f128_copysign(mag, a);
+	return __f128_round_int(a, FP_INT_TONEARESTFROMZERO, 0);
+}
+
+hidden f128_u __f128_roundeven(f128_u a)
+{
+	return __f128_round_int(a, FP_INT_TONEAREST, 0);
 }
 
 hidden f128_u __f128_frexp(f128_u a, int *eptr)

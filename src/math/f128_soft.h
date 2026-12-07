@@ -9,7 +9,17 @@
 #include "features.h"
 #include "libm.h"
 
-#if defined(__FLOAT128__) || defined(__SIZEOF_FLOAT128__)
+#if defined(__clang__) && defined(__is_identifier)
+# if !__is_identifier(_Float128)
+#  define F128_HAS_BUILTIN_KEYWORD 1
+# endif
+#elif defined(__GNUC__) && !defined(__clang__) && __GNUC__ >= 7 && defined(__FLT128_MANT_DIG__)
+# define F128_HAS_BUILTIN_KEYWORD 1
+#endif
+
+#if defined(F128_HAS_BUILTIN_KEYWORD)
+__extension__ typedef _Float128 f128_abi_t;
+#elif defined(__FLOAT128__) || defined(__SIZEOF_FLOAT128__)
 __extension__ typedef __float128 f128_abi_t;
 #else
 typedef long double f128_abi_t;
@@ -40,6 +50,14 @@ typedef struct {
 #define F128_IMPLICIT    (1ULL << 48)
 #define F128_INF_HI      0x7fff000000000000ULL
 #define F128_NAN_HI      0x7fff800000000000ULL
+
+#ifndef FP_INT_UPWARD
+#define FP_INT_UPWARD            0
+#define FP_INT_DOWNWARD          1
+#define FP_INT_TOWARDZERO        2
+#define FP_INT_TONEARESTFROMZERO 3
+#define FP_INT_TONEAREST         4
+#endif
 
 static inline f128_u f128_from_abi(f128_abi_t f)
 {
@@ -140,6 +158,13 @@ static inline f128_u f128_quiet_nan(f128_u a)
 	return (f128_u){ a.lo, a.hi | (1ULL << 47) };
 }
 
+static inline f128_u f128_canon_nan(f128_u a)
+{
+	if (f128_is_snan(a))
+		feraiseexcept(FE_INVALID);
+	return f128_quiet_nan(a);
+}
+
 static inline f128_u f128_abs(f128_u a)
 {
 	return (f128_u){ a.lo, a.hi & ~F128_SIGN_BIT };
@@ -197,10 +222,12 @@ hidden double __f128_to_double(f128_u a);
 hidden f128_u __f128_from_ld80(long double ld);
 hidden long double __f128_to_ld80(f128_u a);
 
+hidden f128_u __f128_round_int(f128_u a, int round_dir, int *inexact_out);
 hidden f128_u __f128_trunc(f128_u a);
 hidden f128_u __f128_floor(f128_u a);
 hidden f128_u __f128_ceil(f128_u a);
 hidden f128_u __f128_round(f128_u a);
+hidden f128_u __f128_roundeven(f128_u a);
 hidden f128_u __f128_frexp(f128_u a, int *eptr);
 hidden f128_u __f128_ldexp(f128_u a, int n);
 hidden f128_u __f128_modf(f128_u a, f128_u *iptr);
