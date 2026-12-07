@@ -48,9 +48,7 @@ int malloc_trim(size_t pad)
 			if (seg->dirty_slices && __atomic_load_n(&__minano_warm_seg_cnt, __ATOMIC_RELAXED) > 0)
 				__atomic_sub_fetch(&__minano_warm_seg_cnt, 1, __ATOMIC_RELAXED);
 
-			size_t idx = (uintptr_t)seg >> MI_SEG_SHIFT;
-			__atomic_fetch_and(&__minano_seg_bmap[idx >> MI_BMAP_SHIFT],
-				~(MI_BMAP_ONE << (idx & MI_BMAP_MASK)), __ATOMIC_RELEASE);
+			mi_seg_bmap_clear((uintptr_t)seg);
 
 			if (seg->all_prev) seg->all_prev->all_next = seg->all_next;
 			else __minano_all_segs = seg->all_next;

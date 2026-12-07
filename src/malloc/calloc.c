@@ -31,6 +31,16 @@ static int allzerop(void *p)
 }
 weak_alias(allzerop, __malloc_allzerop);
 
+static void *default_calloc_impl(size_t n)
+{
+	void *p = __libc_malloc_impl(n);
+	if (!p || __malloc_allzerop(p))
+		return p;
+	n = mal0_clear(p, n);
+	return memset(p, 0, n);
+}
+weak_alias(default_calloc_impl, __libc_calloc_impl);
+
 #ifndef calloc
 static inline int is_default_malloc(void)
 {

@@ -56,7 +56,7 @@ static const uint64_t odd_inv_tab[16] = {
 	0, MI_INV64_9,  0, MI_INV64_11, 0, MI_INV64_13, 0, MI_INV64_15
 };
 
-hidden mi_bmap_t *__minano_seg_bmap;
+hidden mi_seg_bmap_root_t *__minano_seg_bmap;
 hidden volatile int __minano_heaps_lock[1];
 hidden volatile int __minano_seg_lock[1];
 hidden volatile int __minano_huge_lock[1];
@@ -140,7 +140,7 @@ hidden void __minano_global_init(void)
 	huge_lock();
 	__minano_ensure_tune();
 	huge_unlock();
-	__atomic_store_n(&__minano_seg_bmap, (mi_bmap_t *)bm, __ATOMIC_RELEASE);
+	__atomic_store_n(&__minano_seg_bmap, (mi_seg_bmap_root_t *)bm, __ATOMIC_RELEASE);
 	__atomic_store_n(&__minano_init_done, 1, __ATOMIC_RELEASE);
 }
 
@@ -208,18 +208,78 @@ static void heap_unlink_page(mi_heap_t *h, int bin, mi_page_t *page)
 	page->in_bin = 0;
 }
 
-static void heap_move_page_back(mi_heap_t *h, int bin, mi_page_t *page)
+static inline unsigned max_contiguous_slices(uint32_t m)
 {
-	if (!page->in_bin || !page->next) return;
-	if (page->prev) page->prev->next = page->next;
-	else h->pages[bin] = page->next;
-	page->next->prev = page->prev;
+	if (!m) return 0;
+	uint32_t m1 = m & (m >> 1);
+	if (!m1) return 1;
+	uint32_t m2 = m1 & (m1 >> 2);
+	uint32_t m4 = m2 & (m2 >> 4);
+	uint32_t m8 = m4 & (m4 >> 8);
+	uint32_t cur;
+	unsigned len;
+	if (m8)      { cur = m8; len = 16; }
+	else if (m4) { cur = m4; len = 8; }
+	else if (m2) { cur = m2; len = 4; }
+	else         { cur = m1; len = 2; }
+	uint32_t t;
+	if (len >= 16 && (t = cur & (m4 >> len)) != 0) { cur = t; len += 8; }
+	if (len >= 8  && (t = cur & (m2 >> len)) != 0) { cur = t; len += 4; }
+	if (len >= 4  && (t = cur & (m1 >> len)) != 0) { cur = t; len += 2; }
+	if ((cur & (m >> len)) != 0) len += 1;
+	return len;
+}
 
-	mi_page_t *tail = h->pages_tail[bin];
-	tail->next = page;
-	page->prev = tail;
-	page->next = 0;
-	h->pages_tail[bin] = page;
+static inline void heap_avail_remove_locked(mi_heap_t *h, mi_segment_t *seg)
+{
+	unsigned b = seg->avail_bin;
+	if (!b)
+		return;
+	if (seg->avail_prev) {
+		seg->avail_prev->avail_next = seg->avail_next;
+	} else {
+		h->avail_bins[b] = seg->avail_next;
+		if (!h->avail_bins[b])
+			h->avail_mask &= ~(1U << b);
+	}
+	if (seg->avail_next)
+		seg->avail_next->avail_prev = seg->avail_prev;
+	seg->avail_prev = seg->avail_next = 0;
+	seg->avail_bin = 0;
+}
+
+static inline void heap_avail_sync_locked(mi_heap_t *h, mi_segment_t *seg)
+{
+	unsigned b = max_contiguous_slices(seg->free_slices);
+	if (seg->avail_bin == b)
+		return;
+	heap_avail_remove_locked(h, seg);
+	if (!b)
+		return;
+	seg->avail_prev = 0;
+	seg->avail_next = h->avail_bins[b];
+	if (h->avail_bins[b])
+		h->avail_bins[b]->avail_prev = seg;
+	h->avail_bins[b] = seg;
+	h->avail_mask |= (1U << b);
+	seg->avail_bin = (uint8_t)b;
+}
+
+static inline void heap_avail_promote_locked(mi_heap_t *h, mi_segment_t *seg)
+{
+	unsigned b = max_contiguous_slices(seg->free_slices);
+	if (seg->avail_bin == b && h->avail_bins[b] == seg)
+		return;
+	heap_avail_remove_locked(h, seg);
+	if (!b)
+		return;
+	seg->avail_prev = 0;
+	seg->avail_next = h->avail_bins[b];
+	if (h->avail_bins[b])
+		h->avail_bins[b]->avail_prev = seg;
+	h->avail_bins[b] = seg;
+	h->avail_mask |= (1U << b);
+	seg->avail_bin = (uint8_t)b;
 }
 
 static void seg_all_add(mi_segment_t *seg)
@@ -238,25 +298,35 @@ static void seg_all_remove(mi_segment_t *seg)
 	seg->all_prev = seg->all_next = 0;
 }
 
-static inline void seg_bmap_set(uintptr_t seg_addr)
+hidden int __minano_seg_bmap_set(uintptr_t seg_addr)
 {
+	if (!mi_va_can_be_seg(seg_addr))
+		return -1;
+#if MI_PTR_64
+	mi_bmap_t **l1 = __minano_seg_bmap;
+	if (!l1)
+		return -1;
+	size_t l1_idx = seg_addr >> MI_SEG_L1_SHIFT;
+	mi_bmap_t *leaf = __atomic_load_n(&l1[l1_idx], __ATOMIC_RELAXED);
+	if (!leaf) {
+		void *mem = __mmap(0, MI_SEG_L2_BYTES, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (mem == MAP_FAILED)
+			return -1;
+		__madvise(mem, MI_SEG_L2_BYTES, MADV_NOHUGEPAGE);
+		leaf = (mi_bmap_t *)mem;
+		__atomic_store_n(&l1[l1_idx], leaf, __ATOMIC_RELEASE);
+	}
+	size_t l2_idx = (seg_addr >> MI_SEG_SHIFT) & MI_SEG_L2_MASK;
+	__atomic_fetch_or(&leaf[l2_idx >> MI_BMAP_SHIFT],
+		MI_BMAP_ONE << (l2_idx & MI_BMAP_MASK), __ATOMIC_RELEASE);
+	return 0;
+#else
 	size_t idx = seg_addr >> MI_SEG_SHIFT;
 	__atomic_fetch_or(&__minano_seg_bmap[idx >> MI_BMAP_SHIFT],
 		MI_BMAP_ONE << (idx & MI_BMAP_MASK), __ATOMIC_RELEASE);
-}
-
-static inline void seg_bmap_clear(uintptr_t seg_addr)
-{
-	size_t idx = seg_addr >> MI_SEG_SHIFT;
-	__atomic_fetch_and(&__minano_seg_bmap[idx >> MI_BMAP_SHIFT],
-		~(MI_BMAP_ONE << (idx & MI_BMAP_MASK)), __ATOMIC_RELEASE);
-}
-
-static inline int seg_bmap_test(const mi_bmap_t *bmap, uintptr_t v)
-{
-	size_t seg_idx = v >> MI_SEG_SHIFT;
-	return bmap && ((__atomic_load_n(&bmap[seg_idx >> MI_BMAP_SHIFT], __ATOMIC_RELAXED) >>
-		(seg_idx & MI_BMAP_MASK)) & 1U);
+	return 0;
+#endif
 }
 
 static int init_fresh_segment(mi_segment_t *seg, uintptr_t owner)
@@ -267,13 +337,16 @@ static int init_fresh_segment(mi_segment_t *seg, uintptr_t owner)
 		return -1;
 	seg->cookie = (uintptr_t)seg ^ __minano_secret;
 	__atomic_store_n(&seg->owner_heap, owner, __ATOMIC_RELAXED);
+	seg->avail_prev = seg->avail_next = 0;
 	seg->free_slices = 0xFFFFFFFEU;
 	seg->dirty_slices = 0;
 	seg->used_slices = 0;
 	seg->abandoned_ops = 0;
 	seg->is_warm_empty = 0;
+	seg->avail_bin = 0;
+	if (__minano_seg_bmap_set((uintptr_t)seg) != 0)
+		return -1;
 	seg_all_add(seg);
-	seg_bmap_set((uintptr_t)seg);
 	return 0;
 }
 
@@ -290,11 +363,13 @@ static mi_segment_t *alloc_segment_locked(mi_heap_t *h)
 		if (seg->dirty_slices && __atomic_load_n(&__minano_warm_seg_cnt, __ATOMIC_RELAXED) > 0)
 			__atomic_sub_fetch(&__minano_warm_seg_cnt, 1, __ATOMIC_RELAXED);
 		seg->next = seg->prev = 0;
+		seg->avail_prev = seg->avail_next = 0;
 		__atomic_store_n(&seg->owner_heap, (uintptr_t)h, __ATOMIC_RELAXED);
 		seg->free_slices = 0xFFFFFFFEU;
 		seg->used_slices = 0;
 		seg->abandoned_ops = 0;
 		seg->is_warm_empty = 0;
+		seg->avail_bin = 0;
 		return seg;
 	}
 
@@ -345,16 +420,21 @@ static void heap_add_segment_locked(mi_heap_t *h, mi_segment_t *seg)
 	seg->next = h->seg_head;
 	if (h->seg_head) h->seg_head->prev = seg;
 	h->seg_head = seg;
+	h->cur_seg = seg;
 	h->seg_count++;
+	heap_avail_sync_locked(h, seg);
 	__atomic_store_n(&h->fast_seg, (uintptr_t)seg, __ATOMIC_RELEASE);
 }
 
 static void heap_remove_segment_locked(mi_heap_t *h, mi_segment_t *seg)
 {
+	heap_avail_remove_locked(h, seg);
 	if (seg->prev) seg->prev->next = seg->next;
 	else h->seg_head = seg->next;
 	if (seg->next) seg->next->prev = seg->prev;
 	seg->prev = seg->next = 0;
+	if (h->cur_seg == seg)
+		h->cur_seg = h->seg_head;
 	h->seg_count--;
 	uintptr_t expected = (uintptr_t)seg;
 	uintptr_t repl = (mi_tls_heap() == h && h->seg_head) ? (uintptr_t)h->seg_head : UINTPTR_MAX;
@@ -417,7 +497,7 @@ static void release_empty_segment(mi_segment_t *seg, int keep_warm)
 		__minano_free_segs = seg;
 		__minano_free_seg_cnt++;
 	} else {
-		seg_bmap_clear((uintptr_t)seg);
+		mi_seg_bmap_clear((uintptr_t)seg);
 		seg_all_remove(seg);
 		do_unmap = 1;
 	}
@@ -440,6 +520,24 @@ static inline int find_contiguous_slices(uint32_t free_mask, unsigned k)
 	return m ? __builtin_ctz(m) : -1;
 }
 
+static inline mi_segment_t *heap_find_avail_seg_locked(mi_heap_t *h, unsigned k, int *out_s)
+{
+	mi_segment_t *seg = h->cur_seg;
+	if (!seg || seg->avail_bin < k) {
+		uint32_t eligible = h->avail_mask & (~0U << k);
+		if (!eligible)
+			return 0;
+		unsigned b = 31U - (unsigned)__builtin_clz(eligible);
+		seg = h->avail_bins[b];
+		h->cur_seg = seg;
+	}
+	int s = find_contiguous_slices(seg->free_slices, k);
+	if (MI_UNLIKELY(s <= 0))
+		a_crash();
+	*out_s = s;
+	return seg;
+}
+
 static void segment_release_page_slices(mi_segment_t *seg, mi_page_t *page)
 {
 	size_t s = (size_t)(page - seg->pages);
@@ -448,10 +546,15 @@ static void segment_release_page_slices(mi_segment_t *seg, mi_page_t *page)
 
 	seg->free_slices |= mask;
 	seg->used_slices -= k;
+	uintptr_t oh = __atomic_load_n(&seg->owner_heap, __ATOMIC_RELAXED);
+	if (oh > MI_OWNER_ABANDONED)
+		heap_avail_sync_locked((mi_heap_t *)oh, seg);
 	__atomic_signal_fence(__ATOMIC_RELEASE);
 
 	__atomic_store_n(&page->capacity, 0, __ATOMIC_RELEASE);
 	__atomic_store_n(&page->owner_heap, MI_OWNER_FREE, __ATOMIC_RELEASE);
+	__atomic_store_n(&page->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
+	page->xfree_next = 0;
 	for (unsigned j = 1; j < k; j++)
 		__atomic_store_n(&seg->pages[s + j].lead_offset, 0, __ATOMIC_RELAXED);
 	page->free = 0;
@@ -529,26 +632,101 @@ static int page_drain_and_can_release(mi_page_t *page)
 	}
 }
 
-static int sweep_seg_xfree_spans_locked(mi_segment_t *seg)
+static void free_owner_empty_page(mi_heap_t *h, mi_segment_t *seg, mi_page_t *page);
+
+static void retire_or_relink_bin_page(mi_heap_t *h, mi_page_t *p)
 {
-	int released = 0;
-	for (size_t s = 1; s < MI_SLICES_PER_SEG; ) {
-		if (seg->free_slices & (1U << s)) {
-			s++;
+	if (p->free || p->bump_cur < p->bump_end) {
+		heap_link_page_front(h, p->bin, p);
+		return;
+	}
+	__atomic_store_n(&p->xfree_state, MI_XFREE_FULL, __ATOMIC_SEQ_CST);
+	if (MI_UNLIKELY(__atomic_load_n(&p->xfree_summary, __ATOMIC_SEQ_CST) != 0)) {
+		uint32_t exp = MI_XFREE_FULL;
+		if (__atomic_compare_exchange_n(&p->xfree_state, &exp, MI_XFREE_NORMAL,
+				0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+			page_collect_xthread(p);
+			if (p->free)
+				heap_link_page_front(h, p->bin, p);
+			else
+				__atomic_store_n(&p->xfree_state, MI_XFREE_FULL, __ATOMIC_SEQ_CST);
+		}
+	}
+}
+
+static void detach_queued_bin_page(mi_heap_t *h, mi_page_t *target)
+{
+	if (__atomic_load_n(&target->xfree_state, __ATOMIC_ACQUIRE) != MI_XFREE_QUEUED)
+		return;
+	mi_page_t *list = __atomic_exchange_n(&h->delayed_xfree, 0, __ATOMIC_ACQUIRE);
+	while (list) {
+		mi_page_t *p = list;
+		list = p->xfree_next;
+		p->xfree_next = 0;
+		__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_SEQ_CST);
+		if (p == target)
 			continue;
+		page_collect_xthread(p);
+		retire_or_relink_bin_page(h, p);
+	}
+}
+
+static void drain_delayed_xfree(mi_heap_t *h)
+{
+	mi_page_t *list = __atomic_exchange_n(&h->delayed_xfree, 0, __ATOMIC_ACQUIRE);
+	while (list) {
+		mi_page_t *p = list;
+		list = p->xfree_next;
+		p->xfree_next = 0;
+		__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_SEQ_CST);
+		page_collect_xthread(p);
+		if (MI_UNLIKELY(__atomic_load_n(&p->used, __ATOMIC_RELAXED) == 0)) {
+			mi_segment_t *seg = (mi_segment_t *)((uintptr_t)p & MI_SEG_MASK);
+			heap_link_page_front(h, p->bin, p);
+			free_owner_empty_page(h, seg, p);
+		} else {
+			retire_or_relink_bin_page(h, p);
 		}
-		mi_page_t *p = &seg->pages[s];
-		unsigned k = p->slice_cnt ? p->slice_cnt : 1;
-		if (p->bin == MI_BIN_LARGE_SPAN &&
-		    __atomic_load_n(&p->xfree_summary, __ATOMIC_RELAXED) != 0) {
-			if (page_drain_and_can_release(p)) {
-				segment_release_page_slices(seg, p);
-				released = 1;
-			}
+	}
+}
+
+static int drain_heap_xfree_spans_locked(mi_heap_t *h)
+{
+	mi_page_t *list = __atomic_exchange_n(&h->delayed_xfree_spans, 0, __ATOMIC_ACQUIRE);
+	if (!list)
+		return 0;
+	int released = 0;
+	while (list) {
+		mi_page_t *p = list;
+		list = p->xfree_next;
+		p->xfree_next = 0;
+		__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_SEQ_CST);
+		if (page_drain_and_can_release(p)) {
+			mi_segment_t *seg = (mi_segment_t *)((uintptr_t)p & MI_SEG_MASK);
+			segment_release_page_slices(seg, p);
+			released = 1;
 		}
-		s += k;
 	}
 	return released;
+}
+
+static void detach_queued_span_locked(mi_heap_t *h, mi_page_t *target)
+{
+	if (__atomic_load_n(&target->xfree_state, __ATOMIC_ACQUIRE) != MI_XFREE_QUEUED)
+		return;
+	mi_page_t *list = __atomic_exchange_n(&h->delayed_xfree_spans, 0, __ATOMIC_ACQUIRE);
+	while (list) {
+		mi_page_t *p = list;
+		list = p->xfree_next;
+		p->xfree_next = 0;
+		__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_SEQ_CST);
+		if (p == target)
+			continue;
+		if (page_drain_and_can_release(p)) {
+			mi_segment_t *seg = (mi_segment_t *)((uintptr_t)p & MI_SEG_MASK);
+			segment_release_page_slices(seg, p);
+		}
+	}
 }
 
 static mi_segment_t *sweep_abandoned_seg_locked(mi_segment_t *seg, int purge_dirty, size_t *trimmed_bytes)
@@ -584,10 +762,8 @@ static mi_segment_t *sweep_abandoned_seg_locked(mi_segment_t *seg, int purge_dir
 
 hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap, int purge_dirty, size_t *trimmed_bytes)
 {
-	if (adopt_heap) {
-		__minano_flush_thread_batches(adopt_heap);
+	if (adopt_heap)
 		LOCK(adopt_heap->slice_lock);
-	}
 	mi_segment_t *to_free = 0;
 	seg_lock();
 	mi_segment_t *seg = __minano_abandoned_segs;
@@ -606,7 +782,8 @@ hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap, int purge_dirty, s
 			__atomic_store_n(&seg->owner_heap, (uintptr_t)adopt_heap, __ATOMIC_RELEASE);
 			seg->abandoned_ops = 0;
 			seg->is_warm_empty = 0;
-			heap_add_segment_locked(adopt_heap, seg);
+			seg->avail_prev = seg->avail_next = 0;
+			seg->avail_bin = 0;
 			for (size_t s = 1; s < MI_SLICES_PER_SEG; ) {
 				if (seg->free_slices & (1U << s)) {
 					s++;
@@ -614,15 +791,43 @@ hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap, int purge_dirty, s
 				}
 				mi_page_t *p = &seg->pages[s];
 				unsigned k = p->slice_cnt ? p->slice_cnt : 1;
+				p->xfree_next = 0;
 				if (page_drain_and_can_release(p)) {
 					segment_release_page_slices(seg, p);
-				} else {
-					__atomic_store_n(&p->owner_heap, (uintptr_t)adopt_heap, __ATOMIC_RELEASE);
-					if (p->bin < MI_BIN_COUNT)
+				} else if (p->bin < MI_BIN_COUNT) {
+					if (p->free || p->bump_cur < p->bump_end) {
+						__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
+						__atomic_store_n(&p->owner_heap, (uintptr_t)adopt_heap, __ATOMIC_SEQ_CST);
 						heap_link_page_front(adopt_heap, p->bin, p);
+					} else {
+						__atomic_store_n(&p->xfree_state, MI_XFREE_FULL, __ATOMIC_RELAXED);
+						__atomic_store_n(&p->owner_heap, (uintptr_t)adopt_heap, __ATOMIC_SEQ_CST);
+						if (MI_UNLIKELY(__atomic_load_n(&p->xfree_summary, __ATOMIC_SEQ_CST) != 0))
+							retire_or_relink_bin_page(adopt_heap, p);
+					}
+				} else {
+					__atomic_store_n(&p->xfree_state, MI_XFREE_FULL, __ATOMIC_RELAXED);
+					__atomic_store_n(&p->owner_heap, (uintptr_t)adopt_heap, __ATOMIC_SEQ_CST);
+					if (MI_UNLIKELY(__atomic_load_n(&p->xfree_summary, __ATOMIC_SEQ_CST) != 0)) {
+						uint32_t exp = MI_XFREE_FULL;
+						if (__atomic_compare_exchange_n(&p->xfree_state, &exp, MI_XFREE_NORMAL,
+								0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED) &&
+						    page_drain_and_can_release(p)) {
+							segment_release_page_slices(seg, p);
+						}
+					}
 				}
 				s += k;
 			}
+			if (seg->used_slices == 0) {
+				heap_avail_remove_locked(adopt_heap, seg);
+				__atomic_store_n(&seg->owner_heap, MI_OWNER_FREE, __ATOMIC_RELEASE);
+				seg->next = to_free;
+				to_free = seg;
+				seg = next_seg;
+				continue;
+			}
+			heap_add_segment_locked(adopt_heap, seg);
 			break;
 		}
 		seg = next_seg;
@@ -648,24 +853,11 @@ static __attribute__((__noinline__)) mi_page_t *alloc_fresh_page(mi_heap_t *h, i
 	int s = -1;
 
 	LOCK(h->slice_lock);
-	for (mi_segment_t *cur = h->seg_head; cur; cur = cur->next) {
-		s = find_contiguous_slices(cur->free_slices, k);
-		if (s > 0) {
-			seg = cur;
-			break;
-		}
-	}
+	seg = heap_find_avail_seg_locked(h, k, &s);
 
-	if (!seg) {
-		for (mi_segment_t *cur = h->seg_head; cur; cur = cur->next) {
-			if (sweep_seg_xfree_spans_locked(cur)) {
-				s = find_contiguous_slices(cur->free_slices, k);
-				if (s > 0) {
-					seg = cur;
-					break;
-				}
-			}
-		}
+	if (!seg && __atomic_load_n(&h->delayed_xfree_spans, __ATOMIC_ACQUIRE) != 0) {
+		if (drain_heap_xfree_spans_locked(h))
+			seg = heap_find_avail_seg_locked(h, k, &s);
 	}
 
 	if (!seg && __atomic_load_n(&__minano_abandoned_segs, __ATOMIC_RELAXED)) {
@@ -674,13 +866,9 @@ static __attribute__((__noinline__)) mi_page_t *alloc_fresh_page(mi_heap_t *h, i
 		if (h->pages[bin] && (h->pages[bin]->free || h->pages[bin]->bump_cur < h->pages[bin]->bump_end))
 			return h->pages[bin];
 		LOCK(h->slice_lock);
-		for (mi_segment_t *cur = h->seg_head; cur; cur = cur->next) {
-			s = find_contiguous_slices(cur->free_slices, k);
-			if (s > 0) {
-				seg = cur;
-				break;
-			}
-		}
+		if (__atomic_load_n(&h->delayed_xfree_spans, __ATOMIC_ACQUIRE) != 0)
+			drain_heap_xfree_spans_locked(h);
+		seg = heap_find_avail_seg_locked(h, k, &s);
 	}
 
 	if (!seg) {
@@ -741,6 +929,7 @@ static __attribute__((__noinline__)) mi_page_t *alloc_fresh_page(mi_heap_t *h, i
 	seg->dirty_slices |= mask;
 	seg->used_slices += k;
 	seg->free_slices &= ~mask;
+	heap_avail_sync_locked(h, seg);
 	UNLOCK(h->slice_lock);
 
 	heap_link_page_front(h, bin, page);
@@ -971,7 +1160,7 @@ static inline void pop_one_page_free_unchecked_tag(mi_page_t *page, void *p)
 {
 	uint64_t raw = mi_dec_slot_raw(*(const uint64_t *)p, p, page->xor_key);
 	uint32_t idx = (uint32_t)(uint16_t)raw;
-	uintptr_t next = (uintptr_t)(raw >> 16);
+	uintptr_t next = mi_dec_slot_next(raw, p);
 	if (MI_UNLIKELY(idx >= page->capacity ||
 	                (next && (((next - page->data_start) >= page->data_len) | (next & 15UL)))))
 		a_crash();
@@ -1091,37 +1280,20 @@ static __attribute__((__noinline__)) void *alloc_large_span(mi_heap_t *h, size_t
 	int s = -1;
 
 	LOCK(h->slice_lock);
-	for (mi_segment_t *cur = h->seg_head; cur; cur = cur->next) {
-		s = find_contiguous_slices(cur->free_slices, k);
-		if (s > 0) {
-			seg = cur;
-			break;
-		}
-	}
+	seg = heap_find_avail_seg_locked(h, k, &s);
 
-	if (!seg) {
-		for (mi_segment_t *cur = h->seg_head; cur; cur = cur->next) {
-			if (sweep_seg_xfree_spans_locked(cur)) {
-				s = find_contiguous_slices(cur->free_slices, k);
-				if (s > 0) {
-					seg = cur;
-					break;
-				}
-			}
-		}
+	if (!seg && __atomic_load_n(&h->delayed_xfree_spans, __ATOMIC_ACQUIRE) != 0) {
+		if (drain_heap_xfree_spans_locked(h))
+			seg = heap_find_avail_seg_locked(h, k, &s);
 	}
 
 	if (!seg && __atomic_load_n(&__minano_abandoned_segs, __ATOMIC_RELAXED)) {
 		UNLOCK(h->slice_lock);
 		__minano_reclaim_abandoned(h, 0, 0);
 		LOCK(h->slice_lock);
-		for (mi_segment_t *cur = h->seg_head; cur; cur = cur->next) {
-			s = find_contiguous_slices(cur->free_slices, k);
-			if (s > 0) {
-				seg = cur;
-				break;
-			}
-		}
+		if (__atomic_load_n(&h->delayed_xfree_spans, __ATOMIC_ACQUIRE) != 0)
+			drain_heap_xfree_spans_locked(h);
+		seg = heap_find_avail_seg_locked(h, k, &s);
 	}
 
 	if (!seg) {
@@ -1170,6 +1342,8 @@ static __attribute__((__noinline__)) void *alloc_large_span(mi_heap_t *h, size_t
 	page->xfree_bmap[0] = 0;
 	__atomic_store_n(&page->xfree_summary, 0, __ATOMIC_RELAXED);
 	__atomic_store_n(&page->xfree_inflight, 0, __ATOMIC_RELAXED);
+	page->xfree_next = 0;
+	__atomic_store_n(&page->xfree_state, MI_XFREE_FULL, __ATOMIC_RELAXED);
 	page->shift = MI_SLICE_SHIFT;
 	page->bin = MI_BIN_LARGE_SPAN;
 	__atomic_store_n(&page->slice_cnt, (uint8_t)k, __ATOMIC_RELAXED);
@@ -1185,6 +1359,7 @@ static __attribute__((__noinline__)) void *alloc_large_span(mi_heap_t *h, size_t
 	seg->dirty_slices |= mask;
 	seg->used_slices += k;
 	seg->free_slices &= ~mask;
+	heap_avail_sync_locked(h, seg);
 	UNLOCK(h->slice_lock);
 
 	void *ret = (void *)dstart;
@@ -1238,28 +1413,37 @@ static __attribute__((__noinline__)) void *malloc_bin_slow(mi_heap_t *h, int bin
 		}
 	}
 
-	mi_page_t *head = h->pages[bin];
-	if (head && (head->free || head->bump_cur < head->bump_end))
-		return alloc_from_ready_page(h, bin, head, req_n, zero_req, use_mag);
+	for (;;) {
+		mi_page_t *head = h->pages[bin];
+		if (head) {
+			if (MI_LIKELY(head->free || head->bump_cur < head->bump_end))
+				return alloc_from_ready_page(h, bin, head, req_n, zero_req, use_mag);
+			page_collect_xthread(head);
+			if (head->free)
+				return alloc_from_ready_page(h, bin, head, req_n, zero_req, use_mag);
 
-	mi_page_t *first_checked = 0;
-	mi_page_t *p = head;
-	while (p && p != first_checked) {
-		if (!p->free && p->bump_cur >= p->bump_end)
-			page_collect_xthread(p);
-
-		if (p->free || p->bump_cur < p->bump_end) {
-			if (p != h->pages[bin]) {
-				heap_unlink_page(h, bin, p);
-				heap_link_page_front(h, bin, p);
+			heap_unlink_page(h, bin, head);
+			__atomic_store_n(&head->xfree_state, MI_XFREE_FULL, __ATOMIC_SEQ_CST);
+			if (MI_UNLIKELY(__atomic_load_n(&head->xfree_summary, __ATOMIC_SEQ_CST) != 0)) {
+				uint32_t exp = MI_XFREE_FULL;
+				if (__atomic_compare_exchange_n(&head->xfree_state, &exp, MI_XFREE_NORMAL,
+						0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+					page_collect_xthread(head);
+					if (head->free) {
+						heap_link_page_front(h, bin, head);
+						return alloc_from_ready_page(h, bin, head, req_n, zero_req, use_mag);
+					}
+					__atomic_store_n(&head->xfree_state, MI_XFREE_FULL, __ATOMIC_SEQ_CST);
+				}
 			}
-			return alloc_from_ready_page(h, bin, p, req_n, zero_req, use_mag);
+			continue;
 		}
-
-		if (!first_checked) first_checked = p;
-		mi_page_t *nxt = p->next;
-		heap_move_page_back(h, bin, p);
-		p = nxt;
+		if (__atomic_load_n(&h->delayed_xfree, __ATOMIC_ACQUIRE) != 0) {
+			drain_delayed_xfree(h);
+			if (h->pages[bin])
+				continue;
+		}
+		break;
 	}
 
 	mi_page_t *fresh = alloc_fresh_page(h, bin);
@@ -1366,7 +1550,7 @@ static void reclaim_abandoned_seg_hint(uintptr_t seg_addr)
 {
 	mi_segment_t *empty_seg = 0;
 	seg_lock();
-	if (seg_bmap_test(__minano_seg_bmap, seg_addr)) {
+	if (mi_seg_bmap_test(seg_addr)) {
 		mi_segment_t *seg = (mi_segment_t *)seg_addr;
 		if (__atomic_load_n(&seg->owner_heap, __ATOMIC_RELAXED) == MI_OWNER_ABANDONED)
 			empty_seg = sweep_abandoned_seg_locked(seg, 1, 0);
@@ -1376,63 +1560,101 @@ static void reclaim_abandoned_seg_hint(uintptr_t seg_addr)
 		release_empty_segment(empty_seg, 0);
 }
 
-static void xfree_publish_mask(mi_page_t *page, uint32_t word_idx, mi_bmap_t mask, uint32_t count)
+static inline void store_slot_tag_ordered(void *p, uintptr_t tag)
+{
+	if (MI_LIKELY(!libc.threaded)) {
+		*mi_slot_tag_ptr(p) = tag;
+		return;
+	}
+#if defined(__x86_64__) || defined(__i386__)
+	__atomic_exchange_n(mi_slot_tag_ptr(p), tag, __ATOMIC_SEQ_CST);
+#else
+	__atomic_store_n(mi_slot_tag_ptr(p), tag, __ATOMIC_RELEASE);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+static inline void check_no_concurrent_xfree(mi_page_t *page, uint32_t w, mi_bmap_t bit)
+{
+	if (MI_LIKELY(!libc.threaded)) {
+		if (MI_UNLIKELY(page->xfree_bmap[w] & bit))
+			a_crash();
+		return;
+	}
+	while (MI_UNLIKELY(__atomic_load_n(&page->xfree_inflight, __ATOMIC_ACQUIRE) != 0))
+		a_spin();
+	if (MI_UNLIKELY(__atomic_load_n(&page->xfree_bmap[w], __ATOMIC_ACQUIRE) & bit))
+		a_crash();
+}
+
+static void xfree_publish_slot(mi_page_t *page, void *p, uint32_t word_idx, mi_bmap_t bit)
 {
 	uintptr_t seg_addr = (uintptr_t)page & MI_SEG_MASK;
-	__atomic_add_fetch(&page->xfree_inflight, 1, __ATOMIC_ACQUIRE);
-	mi_bmap_t prev = __atomic_fetch_or(&page->xfree_bmap[word_idx], mask, __ATOMIC_RELEASE);
-	if (MI_UNLIKELY((prev & mask) != 0))
+	__atomic_add_fetch(&page->xfree_inflight, 1, __ATOMIC_SEQ_CST);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+
+	if (MI_UNLIKELY(!(__atomic_load_n(&page->owner_bmap[word_idx], __ATOMIC_ACQUIRE) & bit)))
 		a_crash();
+	if (MI_UNLIKELY(__atomic_load_n(mi_slot_tag_cptr(p), __ATOMIC_ACQUIRE) ==
+	                mi_free_tag((uintptr_t)p, __minano_secret)))
+		a_crash();
+
+	int pb = __atomic_load_n(&__minano_perturb, __ATOMIC_RELAXED);
+	if (MI_UNLIKELY(pb != 0)) {
+		memset(p, (unsigned char)pb, page->stride);
+		*mi_slot_tag_ptr(p) = 0;
+	}
+
+	mi_bmap_t prev = __atomic_fetch_or(&page->xfree_bmap[word_idx], bit, __ATOMIC_SEQ_CST);
+	if (MI_UNLIKELY((prev & bit) != 0))
+		a_crash();
+
 	__atomic_fetch_or(&page->xfree_summary,
 		MI_BMAP_ONE << (word_idx >> MI_SUM_GROUP_SHIFT), __ATOMIC_SEQ_CST);
-	int was_abandoned = (__atomic_load_n(&page->owner_heap, __ATOMIC_SEQ_CST) == MI_OWNER_ABANDONED);
+
+	uintptr_t oh = __atomic_load_n(&page->owner_heap, __ATOMIC_SEQ_CST);
+	int was_abandoned = (oh == MI_OWNER_ABANDONED);
 	int need_hint = 0;
-	if (MI_UNLIKELY(was_abandoned)) {
+
+	if (MI_LIKELY(oh > MI_OWNER_ABANDONED)) {
+		if (__atomic_load_n(&page->xfree_state, __ATOMIC_SEQ_CST) == MI_XFREE_FULL) {
+			uint32_t exp = MI_XFREE_FULL;
+			if (__atomic_compare_exchange_n(&page->xfree_state, &exp, MI_XFREE_QUEUED,
+					0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED)) {
+				mi_heap_t *oh_ptr = (mi_heap_t *)oh;
+				mi_page_t **qhead = (page->bin == MI_BIN_LARGE_SPAN)
+					? &oh_ptr->delayed_xfree_spans
+					: &oh_ptr->delayed_xfree;
+				mi_page_t *old_head = __atomic_load_n(qhead, __ATOMIC_RELAXED);
+				do {
+					page->xfree_next = old_head;
+				} while (!__atomic_compare_exchange_n(qhead, &old_head, page,
+					1, __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+			}
+		}
+	} else if (MI_UNLIKELY(was_abandoned)) {
 		if (page->bin == MI_BIN_LARGE_SPAN) {
 			need_hint = 1;
 		} else {
 			mi_segment_t *seg = (mi_segment_t *)seg_addr;
-			uint32_t aops = __atomic_add_fetch(&seg->abandoned_ops, count, __ATOMIC_RELAXED);
+			uint32_t aops = __atomic_add_fetch(&seg->abandoned_ops, 1U, __ATOMIC_RELAXED);
 			if (aops >= 32 || aops >= __atomic_load_n(&page->used, __ATOMIC_RELAXED)) {
 				__atomic_store_n(&seg->abandoned_ops, 0, __ATOMIC_RELAXED);
 				need_hint = 1;
 			}
 		}
 	}
+
 	__atomic_sub_fetch(&page->xfree_inflight, 1, __ATOMIC_RELEASE);
 
 	if (MI_UNLIKELY(need_hint)) {
 		reclaim_abandoned_seg_hint(seg_addr);
 	} else if (MI_UNLIKELY(was_abandoned)) {
-		uint32_t ops = __atomic_fetch_add(&g_abandoned_free_ops, count, __ATOMIC_RELAXED) + count;
+		uint32_t ops = __atomic_fetch_add(&g_abandoned_free_ops, 1U, __ATOMIC_RELAXED) + 1U;
 		if (ops >= 64) {
 			__atomic_store_n(&g_abandoned_free_ops, 0, __ATOMIC_RELAXED);
 			__minano_reclaim_abandoned(0, 1, 0);
 		}
-	}
-}
-
-static void flush_remote_batch_slot(mi_remote_batch_t *b)
-{
-	mi_bmap_t mask = b->mask;
-	if (!mask) return;
-	mi_page_t *page = b->page;
-	uint32_t word_idx = b->word_idx;
-	uint32_t count = b->count;
-	b->mask = 0;
-	b->page = 0;
-	b->word_idx = 0;
-	b->count = 0;
-	__atomic_signal_fence(__ATOMIC_RELEASE);
-	xfree_publish_mask(page, word_idx, mask, count);
-}
-
-hidden void __minano_flush_thread_batches(mi_heap_t *h)
-{
-	if (!h) return;
-	for (size_t i = 0; i < MI_REMOTE_BATCH_SLOTS; i++) {
-		if (h->remote_batch[i].mask)
-			flush_remote_batch_slot(&h->remote_batch[i]);
 	}
 }
 
@@ -1441,11 +1663,13 @@ static mi_segment_t *detach_excess_empty_seg_locked(mi_heap_t *h, mi_segment_t *
 	if (seg->used_slices != 0)
 		return 0;
 	unsigned empty_total = 0;
-	for (mi_segment_t *cur = h->seg_head; cur; cur = cur->next) {
+	for (mi_segment_t *cur = h->avail_bins[MI_MAX_SPAN_SLICES]; cur; cur = cur->avail_next) {
 		if (cur->used_slices == 0 && ++empty_total > MI_HEAP_WARM_EMPTY_SEGS)
 			break;
 	}
 	if (empty_total <= MI_HEAP_WARM_EMPTY_SEGS && heap_try_mark_warm_seg_locked(seg)) {
+		heap_avail_promote_locked(h, seg);
+		h->cur_seg = seg;
 		if (seg != h->seg_head) {
 			seg_lock();
 			if (seg->prev) seg->prev->next = seg->next;
@@ -1475,6 +1699,7 @@ static void free_owner_empty_page(mi_heap_t *h, mi_segment_t *seg, mi_page_t *pa
 		UNLOCK(h->slice_lock);
 		return;
 	}
+	detach_queued_bin_page(h, page);
 	heap_unlink_page(h, bin, page);
 	segment_release_page_slices(seg, page);
 	mi_segment_t *rel_seg = detach_excess_empty_seg_locked(h, seg);
@@ -1493,16 +1718,18 @@ static void return_slot_to_page(mi_heap_t *h, mi_segment_t *seg, mi_page_t *page
 	mi_bmap_t bit = MI_BMAP_ONE << (idx & MI_BMAP_MASK);
 
 	if (h && (uintptr_t)h == owner) {
-		if (MI_UNLIKELY(__atomic_load_n(&page->xfree_bmap[w], __ATOMIC_ACQUIRE) & bit))
-			a_crash();
-		if (MI_UNLIKELY(!(page->owner_bmap[w] & bit)))
-			a_crash();
 		if (MI_UNLIKELY(page->bin == MI_BIN_LARGE_SPAN)) {
 			LOCK(h->slice_lock);
-			page->owner_bmap[w] &= ~bit;
+			if (MI_UNLIKELY(!(page->owner_bmap[w] & bit)))
+				a_crash();
+			__atomic_store_n(&page->owner_bmap[w], page->owner_bmap[w] & ~bit, __ATOMIC_RELEASE);
+			if (libc.threaded)
+				__atomic_thread_fence(__ATOMIC_SEQ_CST);
+			check_no_concurrent_xfree(page, w, bit);
 			__atomic_store_n(&page->used, 0U, __ATOMIC_RELAXED);
 			mi_segment_t *rel_seg = 0;
 			if (page_drain_and_can_release(page)) {
+				detach_queued_span_locked(h, page);
 				segment_release_page_slices(seg, page);
 				rel_seg = detach_excess_empty_seg_locked(h, seg);
 			}
@@ -1511,7 +1738,17 @@ static void return_slot_to_page(mi_heap_t *h, mi_segment_t *seg, mi_page_t *page
 				release_empty_segment(rel_seg, 1);
 			return;
 		}
-		page->owner_bmap[w] &= ~bit;
+		if (MI_UNLIKELY(!(page->owner_bmap[w] & bit)))
+			a_crash();
+		__atomic_store_n(&page->owner_bmap[w], page->owner_bmap[w] & ~bit, __ATOMIC_RELEASE);
+		if (!already_tagged) {
+			if (libc.threaded)
+				__atomic_thread_fence(__ATOMIC_SEQ_CST);
+			check_no_concurrent_xfree(page, w, bit);
+		} else if (MI_UNLIKELY(__atomic_load_n(&page->xfree_bmap[w], __ATOMIC_ACQUIRE) & bit)) {
+			a_crash();
+		}
+
 		int was_empty_free = (page->free == 0);
 		*(uint64_t *)p = mi_enc_slot((uintptr_t)page->free, idx, p, page->xor_key);
 		if (!already_tagged)
@@ -1523,46 +1760,32 @@ static void return_slot_to_page(mi_heap_t *h, mi_segment_t *seg, mi_page_t *page
 			if (rem_used > 0 && __atomic_load_n(&page->xfree_summary, __ATOMIC_RELAXED) != 0)
 				page_collect_xthread(page);
 			if (MI_UNLIKELY(__atomic_load_n(&page->used, __ATOMIC_RELAXED) == 0)) {
+				if (!page->in_bin) {
+					uint32_t exp = MI_XFREE_FULL;
+					if (__atomic_compare_exchange_n(&page->xfree_state, &exp, MI_XFREE_NORMAL,
+							0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+						heap_link_page_front(h, page->bin, page);
+				}
 				free_owner_empty_page(h, seg, page);
 				return;
 			}
-			if (was_empty_free) {
-				int bin = page->bin;
-				heap_unlink_page(h, bin, page);
-				heap_link_page_front(h, bin, page);
+			if (page->in_bin) {
+				if (was_empty_free) {
+					int bin = page->bin;
+					heap_unlink_page(h, bin, page);
+					heap_link_page_front(h, bin, page);
+				}
+			} else {
+				uint32_t exp = MI_XFREE_FULL;
+				if (__atomic_compare_exchange_n(&page->xfree_state, &exp, MI_XFREE_NORMAL,
+						0, __ATOMIC_SEQ_CST, __ATOMIC_RELAXED))
+					heap_link_page_front(h, page->bin, page);
 			}
 		}
 		return;
 	}
 
-	/* Remote / abandoned free: zero writes to p when !already_tagged (no cross-core RFO!) */
-	if (MI_UNLIKELY(__atomic_load_n(&page->xfree_bmap[w], __ATOMIC_ACQUIRE) & bit))
-		a_crash();
-
-	if (h && owner != MI_OWNER_ABANDONED && page->capacity >= 64) {
-		size_t slot = ((((uintptr_t)page >> 7) ^ ((uintptr_t)w * 13UL)) & (MI_REMOTE_BATCH_SLOTS - 1));
-		mi_remote_batch_t *b = &h->remote_batch[slot];
-		if (b->page == page && b->word_idx == w) {
-			if (MI_UNLIKELY(b->mask & bit))
-				a_crash();
-			b->mask |= bit;
-			if (++b->count >= MI_REMOTE_BATCH_MAX)
-				flush_remote_batch_slot(b);
-			return;
-		}
-		if (b->mask)
-			flush_remote_batch_slot(b);
-		b->mask = 0;
-		__atomic_signal_fence(__ATOMIC_RELEASE);
-		b->page = page;
-		b->word_idx = w;
-		__atomic_signal_fence(__ATOMIC_RELEASE);
-		b->mask = bit;
-		b->count = 1;
-		return;
-	}
-
-	xfree_publish_mask(page, w, bit, 1);
+	xfree_publish_slot(page, p, w, bit);
 }
 
 static __attribute__((__noinline__)) void flush_mag_entries(mi_heap_t *h, int bin, uint32_t keep)
@@ -1616,20 +1839,20 @@ static __attribute__((__noinline__)) void free_non_seg(void *p)
 	errno = saved;
 }
 
-static __attribute__((__noinline__)) void free_mag_miss_or_slow(mi_heap_t *h, mi_segment_t *seg, mi_page_t *page, void *p, uint32_t idx, uintptr_t tag)
+static __attribute__((__noinline__)) void free_local_slow(mi_heap_t *h, mi_segment_t *seg, mi_page_t *page, void *p, uint32_t idx, uintptr_t tag)
 {
 	int pb = __atomic_load_n(&__minano_perturb, __ATOMIC_RELAXED);
-	if (pb) {
+	if (pb)
 		memset(p, (unsigned char)pb, page->stride);
-		__atomic_store_n(mi_slot_tag_ptr(p), tag, __ATOMIC_RELEASE);
-	}
 
 	int bin = page->bin;
 	if (bin < MI_MAG_BINS) {
 		uint32_t cap = h->mag_hdr[bin].cap;
 		if (cap > 0) {
-			if (!pb)
-				__atomic_store_n(mi_slot_tag_ptr(p), tag, __ATOMIC_RELEASE);
+			uint32_t w = idx >> MI_BMAP_SHIFT;
+			mi_bmap_t bit = MI_BMAP_ONE << (idx & MI_BMAP_MASK);
+			store_slot_tag_ordered(p, tag);
+			check_no_concurrent_xfree(page, w, bit);
 			flush_mag_entries(h, bin, cap >> 1);
 			uint32_t top = h->mag_hdr[bin].top;
 			h->mag_slots[bin][top] = (uintptr_t)p ^ h->mag_key;
@@ -1639,7 +1862,8 @@ static __attribute__((__noinline__)) void free_mag_miss_or_slow(mi_heap_t *h, mi
 		}
 	}
 
-	/* Pure consumer thread (cap == 0) or bin >= MI_MAG_BINS: avoid writing to p unless pb != 0! */
+	if (pb)
+		store_slot_tag_ordered(p, tag);
 	return_slot_to_page(h, seg, page, p, idx, pb ? 1 : 0);
 	check_heap_pending_trim(h);
 }
@@ -1647,10 +1871,10 @@ static __attribute__((__noinline__)) void free_mag_miss_or_slow(mi_heap_t *h, mi
 static __attribute__((__noinline__)) void free_no_tls_slow(void *p)
 {
 	uintptr_t v = (uintptr_t)p;
-	if (MI_UNLIKELY((v & 15UL) != 0 || !mi_va_can_be_seg(v)))
+	if (MI_UNLIKELY((v & 15UL) != 0))
 		a_crash();
 
-	if (!seg_bmap_test(__minano_seg_bmap, v)) {
+	if (!mi_seg_bmap_test(v)) {
 		free_non_seg(p);
 		return;
 	}
@@ -1666,8 +1890,9 @@ static __attribute__((__noinline__)) void free_no_tls_slow(void *p)
 	uint64_t idx = mi_rotr64(rel, page->shift) * page->inv64_odd;
 	if (MI_UNLIKELY(idx >= __atomic_load_n(&page->capacity, __ATOMIC_ACQUIRE)))
 		a_crash();
+	uint32_t w = (uint32_t)(idx >> MI_BMAP_SHIFT);
 	mi_bmap_t bit = MI_BMAP_ONE << (idx & MI_BMAP_MASK);
-	if (MI_UNLIKELY(!(__atomic_load_n(&page->owner_bmap[idx >> MI_BMAP_SHIFT], __ATOMIC_RELAXED) & bit)))
+	if (MI_UNLIKELY(!(__atomic_load_n(&page->owner_bmap[w], __ATOMIC_RELAXED) & bit)))
 		a_crash();
 
 	mi_heap_t *h = get_or_init_heap();
@@ -1676,16 +1901,14 @@ static __attribute__((__noinline__)) void free_no_tls_slow(void *p)
 	if (MI_UNLIKELY(__atomic_load_n(mi_slot_tag_cptr(p), __ATOMIC_ACQUIRE) == tag))
 		a_crash();
 
-	if (h) {
-		free_mag_miss_or_slow(h, seg, page, p, (uint32_t)idx, tag);
+	if (h && __atomic_load_n(&page->owner_heap, __ATOMIC_ACQUIRE) == (uintptr_t)h) {
+		free_local_slow(h, seg, page, p, (uint32_t)idx, tag);
 		return;
 	}
-	int pb = __atomic_load_n(&__minano_perturb, __ATOMIC_RELAXED);
-	if (pb) {
-		memset(p, (unsigned char)pb, page->stride);
-		__atomic_store_n(mi_slot_tag_ptr(p), tag, __ATOMIC_RELEASE);
-	}
-	return_slot_to_page(0, seg, page, p, (uint32_t)idx, pb ? 1 : 0);
+
+	xfree_publish_slot(page, p, w, bit);
+	if (h)
+		check_heap_pending_trim(h);
 }
 
 void __libc_free(void *p)
@@ -1704,13 +1927,16 @@ void __libc_free(void *p)
 
 	uintptr_t seg_base = v & MI_SEG_MASK;
 	mi_segment_t *seg = (mi_segment_t *)seg_base;
+	int is_local = 1;
 	if (MI_UNLIKELY(seg_base != __atomic_load_n(&h->fast_seg, __ATOMIC_ACQUIRE))) {
-		if (MI_UNLIKELY(!mi_va_can_be_seg(v) || !seg_bmap_test(__minano_seg_bmap, v))) {
+		if (MI_UNLIKELY(!mi_seg_bmap_test(v))) {
 			free_non_seg(p);
 			return;
 		}
-		if (__atomic_load_n(&seg->owner_heap, __ATOMIC_RELAXED) == (uintptr_t)h)
+		if (__atomic_load_n(&seg->owner_heap, __ATOMIC_ACQUIRE) == (uintptr_t)h)
 			__atomic_store_n(&h->fast_seg, seg_base, __ATOMIC_RELAXED);
+		else
+			is_local = 0;
 	}
 
 	size_t slice_idx = (v & (MI_SEG_SIZE - 1UL)) >> MI_SLICE_SHIFT;
@@ -1725,27 +1951,35 @@ void __libc_free(void *p)
 	if (MI_UNLIKELY(idx >= __atomic_load_n(&page->capacity, __ATOMIC_ACQUIRE)))
 		a_crash();
 
+	uint32_t w = (uint32_t)(idx >> MI_BMAP_SHIFT);
 	mi_bmap_t bit = MI_BMAP_ONE << (idx & MI_BMAP_MASK);
-	if (MI_UNLIKELY(!(__atomic_load_n(&page->owner_bmap[idx >> MI_BMAP_SHIFT], __ATOMIC_RELAXED) & bit)))
+	if (MI_UNLIKELY(!(__atomic_load_n(&page->owner_bmap[w], __ATOMIC_RELAXED) & bit)))
 		a_crash();
 
 	uintptr_t tag = mi_free_tag(v, h->secret_copy);
 	if (MI_UNLIKELY(__atomic_load_n(mi_slot_tag_cptr(p), __ATOMIC_ACQUIRE) == tag))
 		a_crash();
 
+	if (MI_UNLIKELY(!is_local)) {
+		xfree_publish_slot(page, p, w, bit);
+		check_heap_pending_trim(h);
+		return;
+	}
+
 	int bin = page->bin;
 	if (MI_LIKELY(bin < MI_MAG_BINS && __atomic_load_n(&__minano_slow_flags, __ATOMIC_RELAXED) == 0)) {
 		uint32_t top = h->mag_hdr[bin].top;
 		uint32_t cap = h->mag_hdr[bin].cap;
 		if (MI_LIKELY(top < cap)) {
-			__atomic_store_n(mi_slot_tag_ptr(p), tag, __ATOMIC_RELEASE);
+			store_slot_tag_ordered(p, tag);
+			check_no_concurrent_xfree(page, w, bit);
 			h->mag_slots[bin][top] = v ^ h->mag_key;
 			__atomic_store_n(&h->mag_hdr[bin].top, (uint16_t)(top + 1), __ATOMIC_RELAXED);
 			return;
 		}
 	}
 
-	free_mag_miss_or_slow(h, seg, page, p, (uint32_t)idx, tag);
+	free_local_slow(h, seg, page, p, (uint32_t)idx, tag);
 }
 
 static inline mi_page_t *validate_seg_live_page(uintptr_t v, mi_segment_t **seg_out)
@@ -1776,10 +2010,10 @@ size_t malloc_usable_size(void *p)
 {
 	if (!p) return 0;
 	uintptr_t v = (uintptr_t)p;
-	if (MI_UNLIKELY((v & 15UL) != 0 || !mi_va_can_be_seg(v)))
+	if (MI_UNLIKELY((v & 15UL) != 0))
 		a_crash();
 
-	if (MI_LIKELY(seg_bmap_test(__minano_seg_bmap, v)))
+	if (MI_LIKELY(mi_seg_bmap_test(v)))
 		return __atomic_load_n(&validate_seg_live_page(v, 0)->stride, __ATOMIC_RELAXED);
 
 	if ((v & 4095UL) != 0 || !__atomic_load_n(&__minano_init_done, __ATOMIC_ACQUIRE))
@@ -1837,6 +2071,7 @@ static __attribute__((__noinline__)) void *realloc_large_span(mi_segment_t *seg,
 			seg->dirty_slices |= rel_mask;
 			seg->free_slices |= rel_mask;
 			seg->used_slices -= diff;
+			heap_avail_sync_locked(h, seg);
 			UNLOCK(h->slice_lock);
 			return p;
 		}
@@ -1844,12 +2079,14 @@ static __attribute__((__noinline__)) void *realloc_large_span(mi_segment_t *seg,
 			unsigned extra = new_k - old_k;
 			uint32_t need_mask = mi_slice_range_mask(s + old_k, extra);
 			LOCK(h->slice_lock);
-			if ((seg->free_slices & need_mask) != need_mask)
-				sweep_seg_xfree_spans_locked(seg);
+			if ((seg->free_slices & need_mask) != need_mask &&
+			    __atomic_load_n(&h->delayed_xfree_spans, __ATOMIC_ACQUIRE) != 0)
+				drain_heap_xfree_spans_locked(h);
 			if ((seg->free_slices & need_mask) == need_mask) {
 				seg->dirty_slices |= need_mask;
 				seg->used_slices += extra;
 				seg->free_slices &= ~need_mask;
+				heap_avail_sync_locked(h, seg);
 				for (unsigned j = old_k; j < new_k; j++)
 					__atomic_store_n(&seg->pages[s + j].lead_offset, (uint8_t)j, __ATOMIC_RELAXED);
 				size_t new_bytes = (size_t)new_k << MI_SLICE_SHIFT;
@@ -1932,10 +2169,10 @@ void *__libc_realloc(void *p, size_t n)
 	}
 
 	uintptr_t v = (uintptr_t)p;
-	if (MI_UNLIKELY((v & 15UL) != 0 || !mi_va_can_be_seg(v)))
+	if (MI_UNLIKELY((v & 15UL) != 0))
 		a_crash();
 
-	if (MI_LIKELY(seg_bmap_test(__minano_seg_bmap, v))) {
+	if (MI_LIKELY(mi_seg_bmap_test(v))) {
 		mi_segment_t *seg;
 		mi_page_t *page = validate_seg_live_page(v, &seg);
 		size_t old_cap = __atomic_load_n(&page->stride, __ATOMIC_RELAXED);
@@ -2024,9 +2261,9 @@ int __malloc_allzerop(void *p)
 	if (!p || __atomic_load_n(&__minano_perturb, __ATOMIC_RELAXED))
 		return 0;
 	uintptr_t v = (uintptr_t)p;
-	if ((v & 4095UL) != 0 || !mi_va_can_be_seg(v) || !__atomic_load_n(&__minano_init_done, __ATOMIC_ACQUIRE))
+	if ((v & 4095UL) != 0 || !__atomic_load_n(&__minano_init_done, __ATOMIC_ACQUIRE))
 		return 0;
-	if (seg_bmap_test(__minano_seg_bmap, v))
+	if (mi_seg_bmap_test(v))
 		return 0;
 	huge_lock();
 	int is_huge = (find_huge_locked(v) != 0);
@@ -2051,7 +2288,6 @@ hidden void __malloc_thread_cleanup(void)
 		if (h->mag_hdr[b].top)
 			flush_mag_entries(h, b, 0);
 	}
-	__minano_flush_thread_batches(h);
 
 	self->malloc_tls = 0;
 	__atomic_store_n(&h->fast_seg, UINTPTR_MAX, __ATOMIC_RELEASE);
@@ -2070,11 +2306,20 @@ hidden void __malloc_thread_cleanup(void)
 			p->prev = p->next = 0;
 			p->in_bin = 0;
 			__atomic_store_n(&p->owner_heap, MI_OWNER_ABANDONED, __ATOMIC_SEQ_CST);
-			if (page_drain_and_can_release(p))
+			if (page_drain_and_can_release(p)) {
 				segment_release_page_slices(sseg, p);
+			} else {
+				p->xfree_next = 0;
+				__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
+			}
 			s += k;
 		}
 	}
+	__atomic_store_n(&h->delayed_xfree, 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&h->delayed_xfree_spans, 0, __ATOMIC_RELAXED);
+	h->cur_seg = 0;
+	h->avail_mask = 0;
+	memset(h->avail_bins, 0, sizeof(h->avail_bins));
 
 	mi_segment_t *empty_segs = 0;
 
@@ -2085,6 +2330,8 @@ hidden void __malloc_thread_cleanup(void)
 	while (seg) {
 		mi_segment_t *next_seg = seg->next;
 		seg->prev = seg->next = 0;
+		seg->avail_prev = seg->avail_next = 0;
+		seg->avail_bin = 0;
 		if (seg->used_slices == 0) {
 			seg->next = empty_segs;
 			empty_segs = seg;
@@ -2126,16 +2373,19 @@ hidden void __minano_trim_heap_pages(mi_heap_t *h, size_t *trimmed_bytes)
 		if (h->mag_hdr[b].top)
 			flush_mag_entries(h, b, 0);
 	}
+	if (__atomic_load_n(&h->delayed_xfree, __ATOMIC_ACQUIRE) != 0)
+		drain_delayed_xfree(h);
+
 	size_t halloc_sz = (sizeof(mi_heap_t) + 4095UL) & ~4095UL;
 	uintptr_t ms0 = ((uintptr_t)h->mag_slots + 4095UL) & ~4095UL;
 	uintptr_t ms1 = (uintptr_t)h + halloc_sz;
 	if (ms1 > ms0 && __madvise((void *)ms0, ms1 - ms0, MADV_DONTNEED) == 0 && trimmed_bytes)
 		*trimmed_bytes += (ms1 - ms0);
 
-	__minano_flush_thread_batches(h);
-
 	mi_segment_t *unmap_list = 0;
 	LOCK(h->slice_lock);
+	if (__atomic_load_n(&h->delayed_xfree_spans, __ATOMIC_ACQUIRE) != 0)
+		drain_heap_xfree_spans_locked(h);
 	mi_segment_t *seg = h->seg_head;
 	while (seg) {
 		mi_segment_t *next_seg = seg->next;
@@ -2147,8 +2397,12 @@ hidden void __minano_trim_heap_pages(mi_heap_t *h, size_t *trimmed_bytes)
 			mi_page_t *p = &seg->pages[s];
 			unsigned k = p->slice_cnt ? p->slice_cnt : 1;
 			if (page_drain_and_can_release(p)) {
-				if (p->bin < MI_BIN_COUNT)
+				if (p->bin < MI_BIN_COUNT) {
+					detach_queued_bin_page(h, p);
 					heap_unlink_page(h, p->bin, p);
+				} else {
+					detach_queued_span_locked(h, p);
+				}
 				segment_release_page_slices(seg, p);
 			}
 			s += k;
@@ -2159,7 +2413,7 @@ hidden void __minano_trim_heap_pages(mi_heap_t *h, size_t *trimmed_bytes)
 			seg_lock();
 			__atomic_store_n(&seg->owner_heap, MI_OWNER_FREE, __ATOMIC_RELEASE);
 			heap_remove_segment_locked(h, seg);
-			seg_bmap_clear((uintptr_t)seg);
+			mi_seg_bmap_clear((uintptr_t)seg);
 			seg_all_remove(seg);
 			seg_unlock();
 			seg->next = unmap_list;
@@ -2192,16 +2446,32 @@ hidden void __minano_trim_other_heaps(mi_heap_t *caller, size_t *trimmed_bytes)
 			continue;
 		__atomic_store_n(&cur->need_trim, 1, __ATOMIC_RELEASE);
 		LOCK(cur->slice_lock);
+		if (__atomic_load_n(&cur->delayed_xfree_spans, __ATOMIC_ACQUIRE) != 0)
+			drain_heap_xfree_spans_locked(cur);
 		mi_segment_t *seg = cur->seg_head;
 		while (seg) {
 			mi_segment_t *next_seg = seg->next;
-			sweep_seg_xfree_spans_locked(seg);
+			for (size_t s = 1; s < MI_SLICES_PER_SEG; ) {
+				if (seg->free_slices & (1U << s)) {
+					s++;
+					continue;
+				}
+				mi_page_t *p = &seg->pages[s];
+				unsigned k = p->slice_cnt ? p->slice_cnt : 1;
+				if (p->bin == MI_BIN_LARGE_SPAN &&
+				    __atomic_load_n(&p->xfree_summary, __ATOMIC_RELAXED) != 0 &&
+				    page_drain_and_can_release(p)) {
+					detach_queued_span_locked(cur, p);
+					segment_release_page_slices(seg, p);
+				}
+				s += k;
+			}
 			if (seg->used_slices == 0) {
 				heap_unmark_warm_seg_locked(seg);
 				seg_lock();
 				__atomic_store_n(&seg->owner_heap, MI_OWNER_FREE, __ATOMIC_RELEASE);
 				heap_remove_segment_locked(cur, seg);
-				seg_bmap_clear((uintptr_t)seg);
+				mi_seg_bmap_clear((uintptr_t)seg);
 				seg_all_remove(seg);
 				seg_unlock();
 				seg->next = unmap_list;
@@ -2264,52 +2534,31 @@ hidden void __minano_trim_free_heaps(size_t *trimmed_bytes)
 
 static void fork_salvage_vanished_heap(mi_heap_t *cur)
 {
-	mi_bmap_t *sbmap = __minano_seg_bmap;
-	if (sbmap) {
-		for (size_t i = 0; i < MI_REMOTE_BATCH_SLOTS; i++) {
-			mi_bmap_t m = cur->remote_batch[i].mask;
-			mi_page_t *bp = cur->remote_batch[i].page;
-			uint32_t w = cur->remote_batch[i].word_idx;
-			if (!m || !bp || w >= MI_SLICE_BMAP_WORDS) continue;
-			uintptr_t bv = (uintptr_t)bp;
-			if (!mi_va_can_be_seg(bv) || !seg_bmap_test(sbmap, bv)) continue;
-			mi_segment_t *bseg = (mi_segment_t *)(bv & MI_SEG_MASK);
-			size_t p_off = (size_t)((bv - (uintptr_t)bseg->pages) / sizeof(mi_page_t));
-			if (p_off < 1 || p_off >= MI_SLICES_PER_SEG || (bseg->free_slices & (1U << p_off)))
-				continue;
-			if (&bseg->pages[p_off] != bp || bp->lead_offset != 0 || ((uint64_t)w << MI_BMAP_SHIFT) >= bp->capacity)
-				continue;
-			mi_bmap_t valid = m & bp->owner_bmap[w] & ~bp->xfree_bmap[w];
-			if (valid) {
-				bp->xfree_bmap[w] |= valid;
-				bp->xfree_summary |= (MI_BMAP_ONE << (w >> MI_SUM_GROUP_SHIFT));
-			}
-		}
-
-		uintptr_t mkey = cur->mag_key;
-		uint64_t secret = __minano_secret;
-		for (int b = 0; b < MI_MAG_BINS; b++) {
-			uint32_t top = cur->mag_hdr[b].top;
-			if (top > MI_MAG_SLOTS) top = MI_MAG_SLOTS;
-			for (uint32_t ti = 0; ti < top; ti++) {
-				uintptr_t pa = cur->mag_slots[b][ti] ^ mkey;
-				if ((pa & 15UL) != 0 || !mi_va_can_be_seg(pa) || !seg_bmap_test(sbmap, pa)) continue;
-				mi_segment_t *seg = (mi_segment_t *)(pa & MI_SEG_MASK);
-				size_t slice_idx = (pa & (MI_SEG_SIZE - 1UL)) >> MI_SLICE_SHIFT;
-				if (slice_idx == 0 || (seg->free_slices & (1U << slice_idx))) continue;
-				mi_page_t *page = &seg->pages[slice_idx];
-				if (page->lead_offset >= slice_idx) continue;
-				page -= page->lead_offset;
-				if (!page->capacity || (pa - page->data_start) >= page->data_len) continue;
-				uint64_t idx = mi_rotr64(pa - page->data_start, page->shift) * page->inv64_odd;
-				if (idx >= page->capacity) continue;
-				if (*mi_slot_tag_cptr((const void *)pa) != mi_free_tag(pa, secret)) continue;
-				uint32_t w = (uint32_t)(idx >> MI_BMAP_SHIFT);
-				mi_bmap_t bit = MI_BMAP_ONE << (idx & MI_BMAP_MASK);
-				if ((page->owner_bmap[w] & bit) && !(page->xfree_bmap[w] & bit)) {
-					page->xfree_bmap[w] |= bit;
-					page->xfree_summary |= (MI_BMAP_ONE << (w >> MI_SUM_GROUP_SHIFT));
-				}
+	if (!__minano_seg_bmap)
+		return;
+	uintptr_t mkey = cur->mag_key;
+	uint64_t secret = __minano_secret;
+	for (int b = 0; b < MI_MAG_BINS; b++) {
+		uint32_t top = cur->mag_hdr[b].top;
+		if (top > MI_MAG_SLOTS) top = MI_MAG_SLOTS;
+		for (uint32_t ti = 0; ti < top; ti++) {
+			uintptr_t pa = cur->mag_slots[b][ti] ^ mkey;
+			if ((pa & 15UL) != 0 || !mi_seg_bmap_test(pa)) continue;
+			mi_segment_t *seg = (mi_segment_t *)(pa & MI_SEG_MASK);
+			size_t slice_idx = (pa & (MI_SEG_SIZE - 1UL)) >> MI_SLICE_SHIFT;
+			if (slice_idx == 0 || (seg->free_slices & (1U << slice_idx))) continue;
+			mi_page_t *page = &seg->pages[slice_idx];
+			if (page->lead_offset >= slice_idx) continue;
+			page -= page->lead_offset;
+			if (!page->capacity || (pa - page->data_start) >= page->data_len) continue;
+			uint64_t idx = mi_rotr64(pa - page->data_start, page->shift) * page->inv64_odd;
+			if (idx >= page->capacity) continue;
+			if (*mi_slot_tag_cptr((const void *)pa) != mi_free_tag(pa, secret)) continue;
+			uint32_t w = (uint32_t)(idx >> MI_BMAP_SHIFT);
+			mi_bmap_t bit = MI_BMAP_ONE << (idx & MI_BMAP_MASK);
+			if ((page->owner_bmap[w] & bit) && !(page->xfree_bmap[w] & bit)) {
+				page->xfree_bmap[w] |= bit;
+				page->xfree_summary |= (MI_BMAP_ONE << (w >> MI_SUM_GROUP_SHIFT));
 			}
 		}
 	}
@@ -2353,8 +2602,6 @@ void __malloc_atfork(int who)
 
 		struct pthread *self = __pthread_self();
 		mi_heap_t *self_h = self ? (mi_heap_t *)self->malloc_tls : 0;
-		if (self_h)
-			__minano_flush_thread_batches(self_h);
 
 		for (mi_heap_t *h = g_active_heaps; h; h = h->next_heap) {
 			if (h != self_h)
@@ -2368,11 +2615,48 @@ void __malloc_atfork(int who)
 		size_t kept_warm = 0;
 		while (cur) {
 			mi_heap_t *next_h = cur->next_heap;
+			__atomic_store_n(&cur->delayed_xfree, 0, __ATOMIC_RELAXED);
+			__atomic_store_n(&cur->delayed_xfree_spans, 0, __ATOMIC_RELAXED);
+			cur->cur_seg = (cur == self_h) ? cur->seg_head : 0;
+			cur->avail_mask = 0;
+			memset(cur->avail_bins, 0, sizeof(cur->avail_bins));
 			if (cur == self_h) {
 				cur->prev_heap = 0;
 				cur->next_heap = 0;
 				g_active_heaps = cur;
 				for (mi_segment_t *s = cur->seg_head; s; s = s->next) {
+					s->avail_prev = s->avail_next = 0;
+					s->avail_bin = 0;
+					for (size_t sl = 1; sl < MI_SLICES_PER_SEG; ) {
+						if (s->free_slices & (1U << sl)) {
+							sl++;
+							continue;
+						}
+						mi_page_t *p = &s->pages[sl];
+						unsigned k = p->slice_cnt ? p->slice_cnt : 1;
+						p->xfree_next = 0;
+						page_collect_xthread(p);
+						if (p->bin == MI_BIN_LARGE_SPAN) {
+							if (__atomic_load_n(&p->used, __ATOMIC_RELAXED) == 0) {
+								__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
+								segment_release_page_slices(s, p);
+							} else {
+								__atomic_store_n(&p->xfree_state, MI_XFREE_FULL, __ATOMIC_RELAXED);
+							}
+						} else if (p->in_bin) {
+							__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
+						} else if (__atomic_load_n(&p->used, __ATOMIC_RELAXED) == 0) {
+							__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
+							segment_release_page_slices(s, p);
+						} else if (p->free || p->bump_cur < p->bump_end) {
+							__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
+							heap_link_page_front(cur, p->bin, p);
+						} else {
+							__atomic_store_n(&p->xfree_state, MI_XFREE_FULL, __ATOMIC_RELAXED);
+						}
+						sl += k;
+					}
+					heap_avail_sync_locked(cur, s);
 					if (s->is_warm_empty)
 						kept_warm++;
 				}
@@ -2383,6 +2667,9 @@ void __malloc_atfork(int who)
 				while (seg) {
 					mi_segment_t *next_seg = seg->next;
 					seg->is_warm_empty = 0;
+					seg->avail_prev = seg->avail_next = 0;
+					seg->avail_bin = 0;
+					__atomic_store_n(&seg->owner_heap, MI_OWNER_ABANDONED, __ATOMIC_RELAXED);
 					for (size_t s = 1; s < MI_SLICES_PER_SEG; ) {
 						if (seg->free_slices & (1U << s)) {
 							s++;
@@ -2391,7 +2678,9 @@ void __malloc_atfork(int who)
 						mi_page_t *p = &seg->pages[s];
 						unsigned k = p->slice_cnt ? p->slice_cnt : 1;
 						p->prev = p->next = 0;
+						p->xfree_next = 0;
 						p->in_bin = 0;
+						__atomic_store_n(&p->xfree_state, MI_XFREE_NORMAL, __ATOMIC_RELAXED);
 						__atomic_store_n(&p->owner_heap, MI_OWNER_ABANDONED, __ATOMIC_RELAXED);
 						page_collect_xthread(p);
 						if (__atomic_load_n(&p->used, __ATOMIC_RELAXED) == 0)
@@ -2399,11 +2688,11 @@ void __malloc_atfork(int who)
 						s += k;
 					}
 					if (seg->used_slices == 0) {
+						__atomic_store_n(&seg->owner_heap, MI_OWNER_FREE, __ATOMIC_RELAXED);
 						seg->prev = 0;
 						seg->next = empty_segs;
 						empty_segs = seg;
 					} else {
-						__atomic_store_n(&seg->owner_heap, MI_OWNER_ABANDONED, __ATOMIC_RELAXED);
 						seg->prev = 0;
 						seg->next = __minano_abandoned_segs;
 						if (__minano_abandoned_segs)
