@@ -262,6 +262,7 @@ hidden f128_u __f128_cos(f128_u x);
 hidden void __f128_sincos(f128_u x, f128_u *s, f128_u *c);
 hidden void __f128_sincos_dd(f128_u x, dd128_u *s_out, dd128_u *c_out);
 hidden dd128_u __f128_sin_kernel_dd(dd128_u r);
+hidden dd128_u __f128_cos_kernel_dd(dd128_u r);
 hidden f128_u __f128_tan(f128_u x);
 hidden f128_u __f128_atan(f128_u x);
 hidden f128_u __f128_atan2(f128_u y, f128_u x);

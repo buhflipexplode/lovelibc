@@ -132,9 +132,8 @@ hidden f128_u __f128_erfc(f128_u x)
 	}
 }
 
-static dd128_u lgamma_pos_dd(f128_u x)
+static dd128_u lgamma_pos_dd(dd128_u z)
 {
-	dd128_u z = { x, f128_zero(0) };
 	dd128_u prod = { f128_one(0), f128_zero(0) };
 	f128_u sixteen = __f128_from_i64(16);
 	dd128_u lnz, zhalf, s, invz, invz2, p, hl2pi, lg;
@@ -177,14 +176,19 @@ static int neg_gamma_refl(f128_u x, dd128_u *lg_mag, int *sg_out)
 	f128_u ax = f128_abs(x);
 	f128_u n = __f128_round(ax);
 	f128_u fl = __f128_floor(ax);
-	f128_u d = __f128_sub(ax, n);
-	dd128_u pix, sinpix, pi_dd, one_minus_x, lg1mx, ln_rat;
+	f128_u ad = f128_abs(__f128_sub(ax, n));
+	f128_u quarter = __f128_ldexp(f128_one(0), -2);
+	dd128_u pi_dd = { F128_PI_HI, F128_PI_LO };
+	dd128_u sinpix, one_minus_x, lg1mx, ln_rat;
 
 	*sg_out = __f128_is_odd_int(fl) ? 1 : -1;
-	pix = __f128_dd_mul_q((dd128_u){ F128_PI_HI, F128_PI_LO }, f128_abs(d));
-	sinpix = __f128_sin_kernel_dd(pix);
+	if (__f128_gt(ad, quarter)) {
+		f128_u u = __f128_sub(f128_half(0), ad);
+		sinpix = __f128_cos_kernel_dd(__f128_dd_mul_q(pi_dd, u));
+	} else {
+		sinpix = __f128_sin_kernel_dd(__f128_dd_mul_q(pi_dd, ad));
+	}
 	if (f128_is_zero(sinpix.hi)) return -1;
-	pi_dd = (dd128_u){ F128_PI_HI, F128_PI_LO };
 	{
 		dd128_u lnpi = __f128_log_dd(pi_dd.hi);
 		dd128_u lnsin = __f128_log_dd(sinpix.hi);
@@ -193,7 +197,7 @@ static int neg_gamma_refl(f128_u x, dd128_u *lg_mag, int *sg_out)
 		ln_rat = __f128_dd_sub(lnpi, lnsin);
 	}
 	one_minus_x = __f128_dd_add_q((dd128_u){ ax, f128_zero(0) }, f128_one(0));
-	lg1mx = lgamma_pos_dd(one_minus_x.hi);
+	lg1mx = lgamma_pos_dd(one_minus_x);
 	*lg_mag = __f128_dd_sub(ln_rat, lg1mx);
 	return 0;
 }
@@ -225,7 +229,7 @@ hidden f128_u __f128_lgamma(f128_u x)
 		return __f128_add(lg.hi, lg.lo);
 	}
 	__signgam = 1;
-	lg = lgamma_pos_dd(x);
+	lg = lgamma_pos_dd((dd128_u){ x, f128_zero(0) });
 	{
 		f128_u r = __f128_add(lg.hi, lg.lo);
 		if (f128_is_inf(r)) errno = ERANGE;
@@ -267,7 +271,7 @@ hidden f128_u __f128_tgamma(f128_u x)
 	}
 	if (__f128_gt(x, __f128_from_i64(1756)))
 		return __f128_overflow(0);
-	lg = lgamma_pos_dd(x);
+	lg = lgamma_pos_dd((dd128_u){ x, f128_zero(0) });
 	if (__f128_gt(lg.hi, __f128_from_i64(11357)))
 		return __f128_overflow(0);
 	r = __f128_exp_dd(lg);

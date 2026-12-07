@@ -37,7 +37,7 @@ hidden dd128_u __f128_sin_kernel_dd(dd128_u r)
 	return __f128_dd_mul(r, p);
 }
 
-static dd128_u cos_kernel_dd(dd128_u r)
+hidden dd128_u __f128_cos_kernel_dd(dd128_u r)
 {
 	dd128_u r2 = __f128_dd_mul(r, r);
 	dd128_u p = { f128_one(0), f128_zero(0) };
@@ -56,7 +56,7 @@ hidden void __f128_sincos_dd(f128_u x, dd128_u *s_out, dd128_u *c_out)
 	int n = __f128_rem_pio2(x, &rhi, &rlo);
 	dd128_u r = { rhi, rlo };
 	dd128_u sk = __f128_sin_kernel_dd(r);
-	dd128_u ck = cos_kernel_dd(r);
+	dd128_u ck = __f128_cos_kernel_dd(r);
 	switch (n & 3) {
 	case 0:
 		*s_out = sk;
@@ -125,21 +125,12 @@ hidden f128_u __f128_tan(f128_u x)
 	return __f128_add(q.hi, q.lo);
 }
 
-static dd128_u atan_dd(f128_u x)
+static dd128_u atan_unit_dd(dd128_u z)
 {
-	int sx = f128_sign(x), inv = 0, k;
-	f128_u ax = f128_abs(x), ck;
-	dd128_u z, num, den, t, t2, s, res;
+	int k = (int)__f128_to_double(__f128_round(__f128_ldexp(z.hi, 3)));
+	f128_u ck;
+	dd128_u num, den, t, t2, s;
 
-	if (__f128_gt(ax, f128_one(0))) {
-		inv = 1;
-		z = __f128_dd_div((dd128_u){ f128_one(0), f128_zero(0) },
-			(dd128_u){ ax, f128_zero(0) });
-	} else {
-		z = (dd128_u){ ax, f128_zero(0) };
-	}
-
-	k = (int)__f128_to_double(__f128_round(__f128_ldexp(z.hi, 3)));
 	if (k < 0) k = 0;
 	if (k > 8) k = 8;
 	ck = __f128_ldexp(__f128_from_i64(k), -3);
@@ -154,8 +145,25 @@ static dd128_u atan_dd(f128_u x)
 			(dd128_u){ __f128_from_i64(i), f128_zero(0) });
 		s = __f128_dd_sub(invk, __f128_dd_mul(t2, s));
 	}
-	res = __f128_dd_add((dd128_u){ atan_tbl_hi[k], atan_tbl_lo[k] },
+	return __f128_dd_add((dd128_u){ atan_tbl_hi[k], atan_tbl_lo[k] },
 		__f128_dd_mul(t, s));
+}
+
+static dd128_u atan_dd(f128_u x)
+{
+	int sx = f128_sign(x), inv = 0;
+	f128_u ax = f128_abs(x);
+	dd128_u z, res;
+
+	if (__f128_gt(ax, f128_one(0))) {
+		inv = 1;
+		z = __f128_dd_div((dd128_u){ f128_one(0), f128_zero(0) },
+			(dd128_u){ ax, f128_zero(0) });
+	} else {
+		z = (dd128_u){ ax, f128_zero(0) };
+	}
+
+	res = atan_unit_dd(z);
 	if (inv)
 		res = __f128_dd_sub((dd128_u){ F128_PI_2_HI, F128_PI_2_LO }, res);
 	if (sx) {
@@ -197,30 +205,19 @@ hidden f128_u __f128_atan2(f128_u y, f128_u x)
 	if (f128_is_inf(y))
 		return f128_copysign(F128_PI_2_HI, y);
 
-	if (sx == 0) {
-		q = __f128_dd_div((dd128_u){ f128_abs(y), f128_zero(0) },
-			(dd128_u){ f128_abs(x), f128_zero(0) });
-		if (__f128_gt(f128_abs(y), f128_abs(x))) {
-			dd128_u inv = __f128_dd_div((dd128_u){ f128_abs(x), f128_zero(0) },
-				(dd128_u){ f128_abs(y), f128_zero(0) });
+	{
+		f128_u ax = f128_abs(x), ay = f128_abs(y);
+		if (__f128_gt(ay, ax)) {
+			q = __f128_dd_div((dd128_u){ ax, f128_zero(0) },
+				(dd128_u){ ay, f128_zero(0) });
 			a = __f128_dd_sub((dd128_u){ F128_PI_2_HI, F128_PI_2_LO },
-				atan_dd(__f128_add(inv.hi, inv.lo)));
+				atan_unit_dd(q));
 		} else {
-			a = atan_dd(__f128_add(q.hi, q.lo));
+			q = __f128_dd_div((dd128_u){ ay, f128_zero(0) },
+				(dd128_u){ ax, f128_zero(0) });
+			a = atan_unit_dd(q);
 		}
-		r = a;
-	} else {
-		q = __f128_dd_div((dd128_u){ f128_abs(y), f128_zero(0) },
-			(dd128_u){ f128_abs(x), f128_zero(0) });
-		if (__f128_gt(f128_abs(y), f128_abs(x))) {
-			dd128_u inv = __f128_dd_div((dd128_u){ f128_abs(x), f128_zero(0) },
-				(dd128_u){ f128_abs(y), f128_zero(0) });
-			a = __f128_dd_sub((dd128_u){ F128_PI_2_HI, F128_PI_2_LO },
-				atan_dd(__f128_add(inv.hi, inv.lo)));
-		} else {
-			a = atan_dd(__f128_add(q.hi, q.lo));
-		}
-		r = __f128_dd_sub((dd128_u){ F128_PI_HI, F128_PI_LO }, a);
+		r = sx ? __f128_dd_sub((dd128_u){ F128_PI_HI, F128_PI_LO }, a) : a;
 	}
 	return f128_copysign(__f128_add(r.hi, r.lo), y);
 }

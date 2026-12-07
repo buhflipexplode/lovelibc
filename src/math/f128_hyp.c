@@ -13,7 +13,9 @@ hidden f128_u __f128_sinh(f128_u x)
 	if (__f128_gt(ax, __f128_from_i64(11358)))
 		return __f128_overflow(sx);
 	if (__f128_gt(ax, __f128_from_i64(120))) {
-		r = __f128_exp(__f128_sub(ax, F128_LN2_HI));
+		dd128_u sh = __f128_dd_sub((dd128_u){ ax, f128_zero(0) },
+			(dd128_u){ F128_LN2_HI, F128_LN2_LO });
+		r = __f128_exp_dd(sh);
 		if (f128_is_inf(r)) errno = ERANGE;
 		return sx ? f128_neg(r) : r;
 	}
@@ -34,7 +36,9 @@ hidden f128_u __f128_cosh(f128_u x)
 	if (__f128_gt(ax, __f128_from_i64(11358)))
 		return __f128_overflow(0);
 	if (__f128_gt(ax, __f128_from_i64(120))) {
-		r = __f128_exp(__f128_sub(ax, F128_LN2_HI));
+		dd128_u sh = __f128_dd_sub((dd128_u){ ax, f128_zero(0) },
+			(dd128_u){ F128_LN2_HI, F128_LN2_LO });
+		r = __f128_exp_dd(sh);
 		if (f128_is_inf(r)) errno = ERANGE;
 		return r;
 	}
@@ -71,7 +75,9 @@ hidden f128_u __f128_asinh(f128_u x)
 	sx = f128_sign(x);
 	ax = f128_abs(x);
 	if (__f128_gt(ax, __f128_ldexp(f128_one(0), 60))) {
-		r = __f128_add(__f128_log(ax), F128_LN2_HI);
+		dd128_u l = __f128_dd_add(__f128_log_dd(ax),
+			(dd128_u){ F128_LN2_HI, F128_LN2_LO });
+		r = __f128_add(l.hi, l.lo);
 	} else if (__f128_lt(ax, __f128_ldexp(f128_one(0), -58))) {
 		return x;
 	} else {
@@ -89,8 +95,11 @@ hidden f128_u __f128_acosh(f128_u x)
 	if (__f128_lt(x, one)) return __f128_domain(x);
 	if (f128_is_inf(x)) return x;
 	if (__f128_eq(x, one)) return f128_zero(0);
-	if (__f128_gt(x, __f128_ldexp(one, 60)))
-		return __f128_add(__f128_log(x), F128_LN2_HI);
+	if (__f128_gt(x, __f128_ldexp(one, 60))) {
+		dd128_u l = __f128_dd_add(__f128_log_dd(x),
+			(dd128_u){ F128_LN2_HI, F128_LN2_LO });
+		return __f128_add(l.hi, l.lo);
+	}
 	dm1 = __f128_sub(x, one);
 	return __f128_log1p(__f128_add(dm1,
 		__f128_sqrt(__f128_mul(dm1, __f128_add(x, one)))));

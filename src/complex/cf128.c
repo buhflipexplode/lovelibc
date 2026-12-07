@@ -71,7 +71,7 @@ cf128_abi_t csqrtf128(cf128_abi_t z)
 static void clog_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 {
 	int32_t ex, ey, mx, scale = 0;
-	f128_u sx, sy, h, lnh;
+	f128_u sx, sy, h;
 
 	if (f128_is_zero(x) && f128_is_zero(y)) {
 		feraiseexcept(FE_DIVBYZERO);
@@ -90,18 +90,52 @@ static void clog_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 		return;
 	}
 
-	ex = f128_is_zero(x) ? -20000 : f128_exp(x) - F128_EXP_BIAS;
-	ey = f128_is_zero(y) ? -20000 : f128_exp(y) - F128_EXP_BIAS;
-	mx = ex > ey ? ex : ey;
-	if (mx > 16300) scale = -8192;
-	else if (mx < -16300) scale = 8192;
-	sx = scale ? __f128_ldexp(x, scale) : x;
-	sy = scale ? __f128_ldexp(y, scale) : y;
-	h = __f128_hypot(sx, sy);
-	lnh = __f128_log(h);
-	if (scale)
-		lnh = __f128_sub(lnh, __f128_mul(__f128_from_i64(scale), F128_LN2_HI));
-	*re_out = lnh;
+	{
+		f128_u ax = f128_abs(x), ay = f128_abs(y), big, small;
+		if (__f128_ge(ax, ay)) {
+			big = ax;
+			small = ay;
+		} else {
+			big = ay;
+			small = ax;
+		}
+		if (f128_is_zero(small)) {
+			*re_out = __f128_log(big);
+		} else if (__f128_ge(big, f128_half(0)) &&
+		           __f128_le(big, __f128_ldexp(__f128_from_i64(3), -1))) {
+			dd128_u bdd = { big, f128_zero(0) };
+			dd128_u sdd = { small, f128_zero(0) };
+			dd128_u s2 = __f128_dd_mul(sdd, sdd);
+			dd128_u t;
+			if (__f128_lt(big, __f128_from_double(0.85))) {
+				t = __f128_dd_sub(__f128_dd_add(__f128_dd_mul(bdd, bdd), s2),
+					(dd128_u){ f128_one(0), f128_zero(0) });
+			} else {
+				dd128_u bm1 = { __f128_sub(big, f128_one(0)), f128_zero(0) };
+				dd128_u bp1 = __f128_dd_add_q(bdd, f128_one(0));
+				t = __f128_dd_add(__f128_dd_mul(bm1, bp1), s2);
+			}
+			*re_out = __f128_ldexp(__f128_log1p(__f128_add(t.hi, t.lo)), -1);
+		} else {
+			dd128_u lnh_dd;
+			ex = f128_is_zero(ax) ? -20000 : f128_exp(ax) - F128_EXP_BIAS;
+			ey = f128_is_zero(ay) ? -20000 : f128_exp(ay) - F128_EXP_BIAS;
+			mx = ex > ey ? ex : ey;
+			if (mx > 16300) scale = -8192;
+			else if (mx < -16300) scale = 8192;
+			sx = scale ? __f128_ldexp(ax, scale) : ax;
+			sy = scale ? __f128_ldexp(ay, scale) : ay;
+			h = __f128_hypot(sx, sy);
+			lnh_dd = __f128_log_dd(h);
+			if (scale) {
+				dd128_u sln2 = __f128_dd_mul_q(
+					(dd128_u){ F128_LN2_HI, F128_LN2_LO },
+					__f128_from_i64(scale));
+				lnh_dd = __f128_dd_sub(lnh_dd, sln2);
+			}
+			*re_out = __f128_add(lnh_dd.hi, lnh_dd.lo);
+		}
+	}
 	*im_out = __f128_atan2(y, x);
 }
 
@@ -167,7 +201,9 @@ static void cexp_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 	}
 	__f128_sincos(y, &sy, &cy);
 	if (__f128_gt(x, __f128_from_i64(11350)) && __f128_le(x, __f128_from_i64(11365))) {
-		f128_u half_ex = __f128_exp(__f128_sub(x, __f128_mul(__f128_from_i64(512), F128_LN2_HI)));
+		dd128_u shift = __f128_dd_mul_q(
+			(dd128_u){ F128_LN2_HI, F128_LN2_LO }, __f128_from_i64(512));
+		f128_u half_ex = __f128_exp_dd(__f128_dd_sub((dd128_u){ x, f128_zero(0) }, shift));
 		*re_out = __f128_ldexp(__f128_mul(half_ex, cy), 512);
 		*im_out = __f128_ldexp(__f128_mul(half_ex, sy), 512);
 		return;
@@ -345,8 +381,8 @@ cf128_abi_t cpowf128(cf128_abi_t x_in, cf128_abi_t y_in)
 	if (f128_is_nan(lr) || f128_is_nan(li) || f128_is_nan(yr) || f128_is_nan(yi))
 		return cf128_to_abi(f128_nan(0), f128_nan(0));
 	/* (yr + i*yi) * (lr + i*li) */
-	pr = __f128_sub(__f128_mul(yr, lr), __f128_mul(yi, li));
-	pi = __f128_add(__f128_mul(yr, li), __f128_mul(yi, lr));
+	pr = __f128_fma(yr, lr, f128_neg(__f128_mul(yi, li)));
+	pi = __f128_fma(yr, li, __f128_mul(yi, lr));
 	cexp_parts(pr, pi, &re, &im);
 	return cf128_to_abi(re, im);
 }
