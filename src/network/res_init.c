@@ -14,21 +14,38 @@
 #include "stdio_impl.h"
 #include "syscall.h"
 
-static void apply_res_options(res_state statp, const char *s)
-{
-	const char *p = s;
+#define DNS_PORT 53
 
+struct res_flag_opt {
+	const char *name;
+	uint8_t len;
+	unsigned long flag;
+};
+
+static const struct res_flag_opt res_flag_opts[] = {
+	{ "debug",                 5,  RES_DEBUG       },
+	{ "use-vc",                6,  RES_USEVC       },
+	{ "usevc",                 5,  RES_USEVC       },
+	{ "rotate",                6,  RES_ROTATE      },
+	{ "edns0",                 5,  RES_USE_EDNS0   },
+	{ "no-tld-query",          12, RES_NOTLDQUERY  },
+	{ "trust-ad",              8,  RES_TRUSTAD     },
+	{ "no-aaaa",               7,  RES_NOAAAA      },
+	{ "single-request",        14, RES_SNGLKUP     },
+	{ "single-request-reopen", 21, RES_SNGLKUPREOP },
+};
+
+static void apply_res_options(res_state statp, const char *p)
+{
 	while (*p) {
-		const char *end;
-		size_t len;
 		while (*p && isspace((unsigned char)*p))
 			p++;
 		if (!*p)
 			break;
-		end = p;
+		const char *end = p;
 		while (*end && !isspace((unsigned char)*end))
 			end++;
-		len = (size_t)(end - p);
+		size_t len = (size_t)(end - p);
 
 		if (len > 6 && !strncmp(p, "ndots:", 6)) {
 			unsigned long v = strtoul(p + 6, 0, 10);
@@ -43,25 +60,14 @@ static void apply_res_options(res_state statp, const char *s)
 			if (v < 1) v = 1;
 			if (v > RES_MAXRETRY) v = RES_MAXRETRY;
 			statp->retry = (int)v;
-		} else if (len == 5 && !strncmp(p, "debug", 5)) {
-			statp->options |= RES_DEBUG;
-		} else if ((len == 6 && !strncmp(p, "use-vc", 6)) ||
-			   (len == 5 && !strncmp(p, "usevc", 5))) {
-			statp->options |= RES_USEVC;
-		} else if (len == 6 && !strncmp(p, "rotate", 6)) {
-			statp->options |= RES_ROTATE;
-		} else if (len == 5 && !strncmp(p, "edns0", 5)) {
-			statp->options |= RES_USE_EDNS0;
-		} else if (len == 12 && !strncmp(p, "no-tld-query", 12)) {
-			statp->options |= RES_NOTLDQUERY;
-		} else if (len == 8 && !strncmp(p, "trust-ad", 8)) {
-			statp->options |= RES_TRUSTAD;
-		} else if (len == 7 && !strncmp(p, "no-aaaa", 7)) {
-			statp->options |= RES_NOAAAA;
-		} else if (len == 14 && !strncmp(p, "single-request", 14)) {
-			statp->options |= RES_SNGLKUP;
-		} else if (len == 21 && !strncmp(p, "single-request-reopen", 21)) {
-			statp->options |= RES_SNGLKUPREOP;
+		} else {
+			for (size_t i = 0; i < sizeof(res_flag_opts) / sizeof(res_flag_opts[0]); i++) {
+				if (len == res_flag_opts[i].len &&
+				    !memcmp(p, res_flag_opts[i].name, len)) {
+					statp->options |= res_flag_opts[i].flag;
+					break;
+				}
+			}
 		}
 		p = end;
 	}
@@ -71,23 +77,20 @@ static void store_search_list(res_state statp, const char *s)
 {
 	size_t off = 0;
 	int n = 0;
-	int i;
 
-	for (i = 0; i <= MAXDNSRCH; i++)
+	for (int i = 0; i <= MAXDNSRCH; i++)
 		statp->dnsrch[i] = 0;
 	statp->defdname[0] = 0;
 
 	while (*s && n < MAXDNSRCH) {
-		const char *end;
-		size_t len;
 		while (*s && isspace((unsigned char)*s))
 			s++;
 		if (!*s)
 			break;
-		end = s;
+		const char *end = s;
 		while (*end && !isspace((unsigned char)*end))
 			end++;
-		len = (size_t)(end - s);
+		size_t len = (size_t)(end - s);
 		if (len > 0 && off + len + 1 <= sizeof statp->defdname) {
 			memcpy(statp->defdname + off, s, len);
 			statp->defdname[off + len] = '\0';
@@ -99,13 +102,50 @@ static void store_search_list(res_state statp, const char *s)
 	statp->dnsrch[n] = 0;
 }
 
+static char *match_directive(char *p, const char *kw, size_t kwlen)
+{
+	if (strncmp(p, kw, kwlen) != 0 || !isspace((unsigned char)p[kwlen]))
+		return 0;
+	p += kwlen;
+	while (*p && isspace((unsigned char)*p))
+		p++;
+	return p;
+}
+
+static void add_nameserver(res_state statp, const char *tok)
+{
+	struct address addr;
+	if (__lookup_ipliteral(&addr, tok, AF_UNSPEC) <= 0)
+		return;
+
+	if (addr.family == AF_INET && statp->nscount < MAXNS) {
+		int idx = statp->nscount++;
+		statp->nsaddr_list[idx].sin_family = AF_INET;
+		statp->nsaddr_list[idx].sin_port = htons(DNS_PORT);
+		memcpy(&statp->nsaddr_list[idx].sin_addr, addr.addr, 4);
+		statp->_u._ext.nsmap[idx] = (uint16_t)idx;
+		if (statp->_u._ext.nscount < MAXNS)
+			statp->_u._ext.nscount++;
+	} else if (addr.family == AF_INET6 && statp->_u._ext.nscount6 < MAXNS) {
+		struct sockaddr_in6 *s6 = calloc(1, sizeof *s6);
+		if (s6) {
+			s6->sin6_family = AF_INET6;
+			s6->sin6_port = htons(DNS_PORT);
+			s6->sin6_scope_id = addr.scopeid;
+			memcpy(&s6->sin6_addr, addr.addr, 16);
+			statp->_u._ext.nsaddrs[statp->_u._ext.nscount6++] = s6;
+			if (statp->_u._ext.nscount < MAXNS)
+				statp->_u._ext.nscount++;
+		}
+	}
+}
+
 int res_ninit(res_state statp)
 {
 	char line[512];
 	unsigned char _buf[512];
 	FILE *f, _f;
 	struct timespec ts;
-	int i;
 
 	if (!statp) {
 		errno = EINVAL;
@@ -118,7 +158,7 @@ int res_ninit(res_state statp)
 	statp->options = RES_DEFAULT;
 	statp->ndots = 1;
 	statp->_vcsock = -1;
-	for (i = 0; i < MAXNS; i++)
+	for (int i = 0; i < MAXNS; i++)
 		statp->_u._ext.nssocks[i] = -1;
 
 	clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -127,7 +167,7 @@ int res_ninit(res_state statp)
 	f = __fopen_rb_ca(_PATH_RESCONF, &_f, _buf, sizeof _buf);
 	if (f) {
 		while (fgets(line, sizeof line, f)) {
-			char *p, *z;
+			char *p, *z, *arg;
 			if (!strchr(line, '\n') && !feof(f)) {
 				int c;
 				do c = getc(f);
@@ -141,46 +181,20 @@ int res_ninit(res_state statp)
 			if ((z = strchr(p, '#'))) *z = 0;
 			if ((z = strchr(p, ';'))) *z = 0;
 
-			if (!strncmp(p, "nameserver", 10) && isspace((unsigned char)p[10])) {
-				struct address addr;
-				for (p += 10; *p && isspace((unsigned char)*p); p++)
-					;
-				for (z = p; *z && !isspace((unsigned char)*z); z++)
+			if ((arg = match_directive(p, "nameserver", 10))) {
+				for (z = arg; *z && !isspace((unsigned char)*z); z++)
 					;
 				*z = 0;
-				if (__lookup_ipliteral(&addr, p, AF_UNSPEC) > 0) {
-					if (addr.family == AF_INET && statp->nscount < MAXNS) {
-						int idx = statp->nscount++;
-						statp->nsaddr_list[idx].sin_family = AF_INET;
-						statp->nsaddr_list[idx].sin_port = htons(53);
-						memcpy(&statp->nsaddr_list[idx].sin_addr, addr.addr, 4);
-						statp->_u._ext.nsmap[idx] = (uint16_t)idx;
-						if (statp->_u._ext.nscount < MAXNS)
-							statp->_u._ext.nscount++;
-					} else if (addr.family == AF_INET6 && statp->_u._ext.nscount6 < MAXNS) {
-						struct sockaddr_in6 *s6 = calloc(1, sizeof *s6);
-						if (s6) {
-							s6->sin6_family = AF_INET6;
-							s6->sin6_port = htons(53);
-							s6->sin6_scope_id = addr.scopeid;
-							memcpy(&s6->sin6_addr, addr.addr, 16);
-							statp->_u._ext.nsaddrs[statp->_u._ext.nscount6++] = s6;
-							if (statp->_u._ext.nscount < MAXNS)
-								statp->_u._ext.nscount++;
-						}
-					}
-				}
-			} else if (!strncmp(p, "domain", 6) && isspace((unsigned char)p[6])) {
-				for (p += 6; *p && isspace((unsigned char)*p); p++)
-					;
-				for (z = p; *z && !isspace((unsigned char)*z); z++)
+				add_nameserver(statp, arg);
+			} else if ((arg = match_directive(p, "domain", 6))) {
+				for (z = arg; *z && !isspace((unsigned char)*z); z++)
 					;
 				*z = 0;
-				store_search_list(statp, p);
-			} else if (!strncmp(p, "search", 6) && isspace((unsigned char)p[6])) {
-				store_search_list(statp, p + 6);
-			} else if (!strncmp(p, "options", 7) && isspace((unsigned char)p[7])) {
-				apply_res_options(statp, p + 7);
+				store_search_list(statp, arg);
+			} else if ((arg = match_directive(p, "search", 6))) {
+				store_search_list(statp, arg);
+			} else if ((arg = match_directive(p, "options", 7))) {
+				apply_res_options(statp, arg);
 			}
 		}
 		__fclose_ca(f);
@@ -197,7 +211,7 @@ int res_ninit(res_state statp)
 
 	if (statp->nscount == 0 && statp->_u._ext.nscount6 == 0) {
 		statp->nsaddr_list[0].sin_family = AF_INET;
-		statp->nsaddr_list[0].sin_port = htons(53);
+		statp->nsaddr_list[0].sin_port = htons(DNS_PORT);
 		statp->nsaddr_list[0].sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		statp->nscount = 1;
 		statp->_u._ext.nscount = 1;
@@ -210,8 +224,6 @@ int res_ninit(res_state statp)
 
 void res_nclose(res_state statp)
 {
-	int i;
-
 	if (!statp || !(statp->options & RES_INIT))
 		return;
 
@@ -219,7 +231,7 @@ void res_nclose(res_state statp)
 		__syscall(SYS_close, statp->_vcsock);
 		statp->_vcsock = -1;
 	}
-	for (i = 0; i < MAXNS; i++) {
+	for (int i = 0; i < MAXNS; i++) {
 		if (statp->_u._ext.nssocks[i] >= 0) {
 			__syscall(SYS_close, statp->_u._ext.nssocks[i]);
 			statp->_u._ext.nssocks[i] = -1;
@@ -229,7 +241,7 @@ void res_nclose(res_state statp)
 			statp->_u._ext.nsaddrs[i] = 0;
 		}
 	}
-	for (i = 0; i <= MAXDNSRCH; i++)
+	for (int i = 0; i <= MAXDNSRCH; i++)
 		statp->dnsrch[i] = 0;
 	statp->nscount = 0;
 	statp->_u._ext.nscount = 0;

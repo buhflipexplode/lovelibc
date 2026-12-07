@@ -10,12 +10,9 @@
 #include "lock.h"
 #include "netdb_ent.h"
 
-static FILE *nf;
-static char *p_line;
-static size_t p_cap;
-static size_t p_ntok;
-static size_t p_end;
-static int p_valid;
+#define NETWORKS_PATH "/etc/networks"
+
+static struct netdb_reader nr;
 
 static struct netent leg_ne;
 static char *leg_buf;
@@ -23,6 +20,10 @@ static size_t leg_cap;
 
 static volatile int nets_lock[1];
 
+/*
+ * /etc/networks numbers are 1..4 dot-separated octets left-justified into a
+ * 32-bit host-byte-order network number (e.g. "127" -> 0x7f000000).
+ */
 static int parse_net_addr(const char *s, uint32_t *out)
 {
 	uint32_t val = 0;
@@ -57,67 +58,33 @@ static int parse_net_addr(const char *s, uint32_t *out)
 static int pack_net_line(char *line, size_t ntok, size_t end_off,
 	struct netent *ne, char *buf, size_t buflen, struct netent **res)
 {
-	size_t pos = 0, align, i, nalias, str_bytes;
-	char *name, *addr_tok, *dst;
+	size_t pos = 0, align;
 	uint32_t net_val;
 
 	if (ntok < 2)
 		return -1;
-	name = netdb_next_tok(line, end_off, &pos);
-	addr_tok = netdb_next_tok(line, end_off, &pos);
+	char *name = netdb_next_tok(line, end_off, &pos);
+	char *addr_tok = netdb_next_tok(line, end_off, &pos);
 	if (!name || !addr_tok || !parse_net_addr(addr_tok, &net_val))
 		return -1;
 
-	nalias = ntok - 2;
-	str_bytes = strlen(name) + 1;
-	{
-		size_t tpos = pos;
-		for (i = 0; i < nalias; i++) {
-			char *a = netdb_next_tok(line, end_off, &tpos);
-			str_bytes += strlen(a) + 1;
-		}
-	}
+	size_t nalias = ntok - 2;
+	size_t nl = strlen(name) + 1;
+	size_t str_bytes = nl + netdb_alias_bytes(line, end_off, pos, nalias);
 
 	if (!netdb_buf_fits(buf, buflen, nalias + 1, str_bytes, &align))
 		return ERANGE;
 
 	ne->n_aliases = (char **)(buf + align);
-	dst = buf + align + (nalias + 1) * sizeof(char *);
-
-	{
-		size_t nl = strlen(name) + 1;
-		ne->n_name = dst;
-		memcpy(dst, name, nl);
-		dst += nl;
-	}
-	for (i = 0; i < nalias; i++) {
-		char *a = netdb_next_tok(line, end_off, &pos);
-		size_t al = strlen(a) + 1;
-		ne->n_aliases[i] = dst;
-		memcpy(dst, a, al);
-		dst += al;
-	}
-	ne->n_aliases[nalias] = 0;
+	char *dst = (char *)(ne->n_aliases + nalias + 1);
+	ne->n_name = dst;
+	memcpy(dst, name, nl);
+	dst += nl;
+	netdb_copy_aliases(line, end_off, &pos, nalias, ne->n_aliases, dst);
 	ne->n_addrtype = AF_INET;
 	ne->n_net = net_val;
 	*res = ne;
 	return 0;
-}
-
-static void reset_nets_unlocked(int close_stream)
-{
-	if (close_stream && nf) {
-		fclose(nf);
-		nf = 0;
-	} else if (nf) {
-		rewind(nf);
-	}
-	free(p_line);
-	p_line = 0;
-	p_cap = 0;
-	p_ntok = 0;
-	p_end = 0;
-	p_valid = 0;
 }
 
 void setnetent(int stayopen)
@@ -126,9 +93,9 @@ void setnetent(int stayopen)
 	(void)stayopen;
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
 	LOCK(nets_lock);
-	reset_nets_unlocked(0);
-	if (!nf)
-		nf = fopen("/etc/networks", "rbe");
+	netdb_reader_reset(&nr, 0);
+	if (!nr.fp)
+		nr.fp = fopen(NETWORKS_PATH, "rbe");
 	UNLOCK(nets_lock);
 	pthread_setcancelstate(cs, 0);
 }
@@ -138,7 +105,7 @@ void endnetent(void)
 	int cs;
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
 	LOCK(nets_lock);
-	reset_nets_unlocked(1);
+	netdb_reader_reset(&nr, 1);
 	UNLOCK(nets_lock);
 	pthread_setcancelstate(cs, 0);
 }
@@ -158,42 +125,42 @@ int getnetent_r(struct netent *restrict result_buf, char *restrict buf,
 	LOCK(nets_lock);
 
 	for (;;) {
-		if (!p_valid) {
-			if (!nf)
-				nf = fopen("/etc/networks", "rbe");
-			if (!nf) {
+		if (!nr.valid) {
+			if (!nr.fp)
+				nr.fp = fopen(NETWORKS_PATH, "rbe");
+			if (!nr.fp) {
 				rv = ENOENT;
 				goto out_eof;
 			}
 			for (;;) {
-				ssize_t l = getline(&p_line, &p_cap, nf);
-				if (l < 0) {
-					rv = ferror(nf) ? errno : ENOENT;
-					if (!rv) rv = ENOENT;
+				if (getline(&nr.line, &nr.cap, nr.fp) < 0) {
+					rv = ferror(nr.fp) ? errno : ENOENT;
+					if (!rv)
+						rv = ENOENT;
 					goto out_eof;
 				}
-				p_ntok = netdb_split_line(p_line, &p_end);
-				if (p_ntok >= 2) {
+				nr.ntok = netdb_split_line(nr.line, &nr.end_off);
+				if (nr.ntok >= 2) {
 					size_t tpos = 0;
-					char *n0 = netdb_next_tok(p_line, p_end, &tpos);
-					char *n1 = netdb_next_tok(p_line, p_end, &tpos);
+					char *n0 = netdb_next_tok(nr.line, nr.end_off, &tpos);
+					char *n1 = netdb_next_tok(nr.line, nr.end_off, &tpos);
 					uint32_t dummy;
 					if (n0 && n1 && parse_net_addr(n1, &dummy)) {
-						p_valid = 1;
+						nr.valid = 1;
 						break;
 					}
 				}
 			}
 		}
 
-		rv = pack_net_line(p_line, p_ntok, p_end, result_buf, buf, buflen, result);
+		rv = pack_net_line(nr.line, nr.ntok, nr.end_off, result_buf, buf, buflen, result);
 		if (rv == ERANGE) {
 			UNLOCK(nets_lock);
 			pthread_setcancelstate(cs, 0);
 			errno = ERANGE;
 			return ERANGE;
 		}
-		p_valid = 0;
+		nr.valid = 0;
 		if (rv == 0) {
 			UNLOCK(nets_lock);
 			pthread_setcancelstate(cs, 0);
@@ -210,12 +177,10 @@ out_eof:
 	return rv;
 }
 
-int getnetbyname_r(const char *restrict name, struct netent *restrict result_buf,
-	char *restrict buf, size_t buflen, struct netent **restrict result, int *restrict h_errnop)
+static int lookup_net(int by_name, const char *name, uint32_t net, int type,
+	struct netent *restrict result_buf, char *restrict buf,
+	size_t buflen, struct netent **restrict result, int *restrict h_errnop)
 {
-	FILE *lf;
-	char *line = 0;
-	size_t cap = 0;
 	int cs, rv = ENOENT;
 
 	if (!result)
@@ -223,31 +188,31 @@ int getnetbyname_r(const char *restrict name, struct netent *restrict result_buf
 	*result = 0;
 	if (!result_buf || (!buf && buflen))
 		return EINVAL;
-	if (!name) {
-		if (h_errnop) *h_errnop = HOST_NOT_FOUND;
+	if ((by_name && !name) || (!by_name && type != AF_INET && type != 0)) {
+		if (h_errnop)
+			*h_errnop = HOST_NOT_FOUND;
 		errno = ENOENT;
 		return ENOENT;
 	}
 
 	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
-	lf = fopen("/etc/networks", "rbe");
+	FILE *lf = fopen(NETWORKS_PATH, "rbe");
 	if (lf) {
-		ssize_t l;
-		while ((l = getline(&line, &cap, lf)) >= 0) {
-			size_t end_off, ntok, pos = 0, i;
-			char *n0, *n1;
-			uint32_t dummy;
-			int matched = 0;
-			ntok = netdb_split_line(line, &end_off);
-			if (ntok < 2) continue;
-			n0 = netdb_next_tok(line, end_off, &pos);
-			n1 = netdb_next_tok(line, end_off, &pos);
-			if (!n0 || !n1 || !parse_net_addr(n1, &dummy)) continue;
-			if (!strcmp(n0, name)) matched = 1;
-			for (i = 2; !matched && i < ntok; i++) {
-				char *a = netdb_next_tok(line, end_off, &pos);
-				if (a && !strcmp(a, name)) matched = 1;
-			}
+		char *line = 0;
+		size_t cap = 0;
+		while (getline(&line, &cap, lf) >= 0) {
+			size_t end_off, pos = 0;
+			size_t ntok = netdb_split_line(line, &end_off);
+			if (ntok < 2)
+				continue;
+			char *n0 = netdb_next_tok(line, end_off, &pos);
+			char *n1 = netdb_next_tok(line, end_off, &pos);
+			uint32_t parsed_net;
+			if (!n0 || !n1 || !parse_net_addr(n1, &parsed_net))
+				continue;
+			int matched = by_name
+				? netdb_line_has_name(line, ntok, end_off, pos, n0, name)
+				: (parsed_net == net);
 			if (matched) {
 				rv = pack_net_line(line, ntok, end_off, result_buf, buf, buflen, result);
 				break;
@@ -266,76 +231,32 @@ int getnetbyname_r(const char *restrict name, struct netent *restrict result_buf
 	return rv;
 }
 
+int getnetbyname_r(const char *restrict name, struct netent *restrict result_buf,
+	char *restrict buf, size_t buflen, struct netent **restrict result, int *restrict h_errnop)
+{
+	return lookup_net(1, name, 0, 0, result_buf, buf, buflen, result, h_errnop);
+}
+
 int getnetbyaddr_r(uint32_t net, int type, struct netent *restrict result_buf,
 	char *restrict buf, size_t buflen, struct netent **restrict result, int *restrict h_errnop)
 {
-	FILE *lf;
-	char *line = 0;
-	size_t cap = 0;
-	int cs, rv = ENOENT;
-
-	if (!result)
-		return EINVAL;
-	*result = 0;
-	if (!result_buf || (!buf && buflen))
-		return EINVAL;
-	if (type != AF_INET && type != 0) {
-		if (h_errnop) *h_errnop = HOST_NOT_FOUND;
-		errno = ENOENT;
-		return ENOENT;
-	}
-
-	pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cs);
-	lf = fopen("/etc/networks", "rbe");
-	if (lf) {
-		ssize_t l;
-		while ((l = getline(&line, &cap, lf)) >= 0) {
-			size_t end_off, ntok, pos = 0;
-			char *n0, *n1;
-			uint32_t parsed_net;
-			ntok = netdb_split_line(line, &end_off);
-			if (ntok < 2) continue;
-			n0 = netdb_next_tok(line, end_off, &pos);
-			n1 = netdb_next_tok(line, end_off, &pos);
-			if (!n0 || !n1 || !parse_net_addr(n1, &parsed_net)) continue;
-			if (parsed_net == net) {
-				rv = pack_net_line(line, ntok, end_off, result_buf, buf, buflen, result);
-				break;
-			}
-		}
-		free(line);
-		fclose(lf);
-	}
-	pthread_setcancelstate(cs, 0);
-
-	if (rv == 0)
-		return 0;
-	if (rv != ERANGE && h_errnop)
-		*h_errnop = HOST_NOT_FOUND;
-	errno = rv;
-	return rv;
+	return lookup_net(0, 0, net, type, result_buf, buf, buflen, result, h_errnop);
 }
 
 static struct netent *net_alloc_wrap(int mode, const char *name, uint32_t net, int type)
 {
 	struct netent *res = 0;
 	int err = 0;
-	if (!leg_buf) {
-		leg_cap = 256;
-		leg_buf = malloc(leg_cap);
-		if (!leg_buf) { leg_cap = 0; return 0; }
-	}
+	if (netdb_ensure_buf(&leg_buf, &leg_cap, 0) < 0)
+		return 0;
 	for (;;) {
 		int rv = mode == 0 ? getnetent_r(&leg_ne, leg_buf, leg_cap, &res, &err)
 		       : mode == 1 ? getnetbyname_r(name, &leg_ne, leg_buf, leg_cap, &res, &err)
 		                   : getnetbyaddr_r(net, type, &leg_ne, leg_buf, leg_cap, &res, &err);
-		if (rv == 0) return res;
-		if (rv != ERANGE) return 0;
-		if (leg_cap > SIZE_MAX / 2) return 0;
-		char *nb = realloc(leg_buf, leg_cap * 2);
-		if (!nb) return 0;
-		leg_buf = nb;
-		leg_cap *= 2;
+		if (rv == 0)
+			return res;
+		if (rv != ERANGE || netdb_ensure_buf(&leg_buf, &leg_cap, 1) < 0)
+			return 0;
 	}
 }
 

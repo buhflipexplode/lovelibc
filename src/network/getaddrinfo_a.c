@@ -8,10 +8,28 @@
 #include <unistd.h>
 #include "pthread_impl.h"
 
+/*
+ * Asynchronous address resolution (getaddrinfo_a / gai_suspend / gai_cancel):
+ *
+ * - GAI_NOWAIT batches allocate a single struct gai_batch owned by a detached
+ *   worker thread. While an item is QUEUED or RUNNING, it is linked into
+ *   gai_active_head under gai_lock so gai_cancel() can inspect or cancel it.
+ * - Each gaicb->__return status is written with RELEASE and read with ACQUIRE,
+ *   allowing gai_error() to poll completion lock-free while guaranteeing that
+ *   gaicb->ar_result is visible as soon as __return != EAI_INPROGRESS.
+ * - Every completion or cancellation broadcasts gai_cond (-1) to wake any
+ *   threads blocked in gai_suspend(). Once all items in a batch finish (or are
+ *   skipped because they were canceled while queued), the worker delivers the
+ *   batch sigevent notification (SIGEV_SIGNAL or SIGEV_THREAD) and frees the
+ *   batch allocation.
+ */
+
+#define NSEC_PER_SEC 1000000000L
+
 enum {
-	GAI_ST_QUEUED = 0,
-	GAI_ST_RUNNING = 1,
-	GAI_ST_DONE = 2,
+	GAI_ST_QUEUED   = 0,
+	GAI_ST_RUNNING  = 1,
+	GAI_ST_DONE     = 2,
 	GAI_ST_CANCELED = 3
 };
 
@@ -60,16 +78,19 @@ static void gai_notify(const struct sigevent *sev)
 	}
 }
 
+static void cancel_queued_item_locked(struct gai_item *it)
+{
+	it->state = GAI_ST_CANCELED;
+	__atomic_store_n(&it->cb->__return, EAI_CANCELED, __ATOMIC_RELEASE);
+	gai_unlink(it);
+}
+
 static void *gai_worker(void *arg)
 {
 	struct gai_batch *b = arg;
 	for (int i = 0; i < b->nitems; i++) {
 		struct gai_item *it = &b->items[i];
-		const char *name, *service;
-		const struct addrinfo *req;
-		struct gaicb *cb;
 		struct addrinfo *res = 0;
-		int rc;
 
 		__pthread_mutex_lock(&gai_lock);
 		if (it->state != GAI_ST_QUEUED || !it->cb) {
@@ -77,13 +98,13 @@ static void *gai_worker(void *arg)
 			continue;
 		}
 		it->state = GAI_ST_RUNNING;
-		cb = it->cb;
-		name = cb->ar_name;
-		service = cb->ar_service;
-		req = cb->ar_request;
+		struct gaicb *cb = it->cb;
+		const char *name = cb->ar_name;
+		const char *service = cb->ar_service;
+		const struct addrinfo *req = cb->ar_request;
 		__pthread_mutex_unlock(&gai_lock);
 
-		rc = getaddrinfo(name, service, req, &res);
+		int rc = getaddrinfo(name, service, req, &res);
 
 		__pthread_mutex_lock(&gai_lock);
 		cb->ar_result = res;
@@ -118,10 +139,10 @@ int getaddrinfo_a(int mode, struct gaicb *__restrict const list[], int nitems,
 	if (mode == GAI_WAIT) {
 		for (int i = 0; i < nitems; i++) {
 			struct gaicb *cb = list[i];
+			if (!cb)
+				continue;
 			struct addrinfo *res = 0;
-			int rc;
-			if (!cb) continue;
-			rc = getaddrinfo(cb->ar_name, cb->ar_service, cb->ar_request, &res);
+			int rc = getaddrinfo(cb->ar_name, cb->ar_service, cb->ar_request, &res);
 			cb->ar_result = res;
 			__atomic_store_n(&cb->__return, rc, __ATOMIC_RELEASE);
 		}
@@ -187,9 +208,7 @@ int gai_cancel(struct gaicb *req)
 		while (it) {
 			struct gai_item *next = it->next;
 			if (it->state == GAI_ST_QUEUED && it->cb) {
-				it->state = GAI_ST_CANCELED;
-				__atomic_store_n(&it->cb->__return, EAI_CANCELED, __ATOMIC_RELEASE);
-				gai_unlink(it);
+				cancel_queued_item_locked(it);
 				canceled_any = 1;
 			} else if (it->state == GAI_ST_RUNNING) {
 				found_running = 1;
@@ -205,11 +224,10 @@ int gai_cancel(struct gaicb *req)
 	}
 
 	for (struct gai_item *it = gai_active_head; it; it = it->next) {
-		if (it->cb != req) continue;
+		if (it->cb != req)
+			continue;
 		if (it->state == GAI_ST_QUEUED) {
-			it->state = GAI_ST_CANCELED;
-			__atomic_store_n(&req->__return, EAI_CANCELED, __ATOMIC_RELEASE);
-			gai_unlink(it);
+			cancel_queued_item_locked(it);
 			__private_cond_signal(&gai_cond, -1);
 			__pthread_mutex_unlock(&gai_lock);
 			return EAI_CANCELED;
@@ -233,16 +251,16 @@ int gai_suspend(const struct gaicb *const list[], int nitems, const struct times
 		return EAI_SYSTEM;
 	}
 	if (timeout) {
-		if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000L) {
+		if (timeout->tv_sec < 0 || timeout->tv_nsec < 0 || timeout->tv_nsec >= NSEC_PER_SEC) {
 			errno = EINVAL;
 			return EAI_SYSTEM;
 		}
 		clock_gettime(CLOCK_REALTIME, &abs_ts);
 		abs_ts.tv_sec += timeout->tv_sec;
 		abs_ts.tv_nsec += timeout->tv_nsec;
-		if (abs_ts.tv_nsec >= 1000000000L) {
+		if (abs_ts.tv_nsec >= NSEC_PER_SEC) {
 			abs_ts.tv_sec++;
-			abs_ts.tv_nsec -= 1000000000L;
+			abs_ts.tv_nsec -= NSEC_PER_SEC;
 		}
 		have_deadline = 1;
 	}
@@ -251,7 +269,8 @@ int gai_suspend(const struct gaicb *const list[], int nitems, const struct times
 	for (;;) {
 		int any_non_null = 0;
 		for (int i = 0; i < nitems; i++) {
-			if (!list[i]) continue;
+			if (!list[i])
+				continue;
 			any_non_null = 1;
 			if (__atomic_load_n(&list[i]->__return, __ATOMIC_ACQUIRE) != EAI_INPROGRESS) {
 				__pthread_mutex_unlock(&gai_lock);
@@ -262,9 +281,8 @@ int gai_suspend(const struct gaicb *const list[], int nitems, const struct times
 			__pthread_mutex_unlock(&gai_lock);
 			return EAI_ALLDONE;
 		}
-		int rc = have_deadline
-			? __pthread_cond_timedwait(&gai_cond, &gai_lock, &abs_ts)
-			: __pthread_cond_timedwait(&gai_cond, &gai_lock, 0);
+		int rc = __pthread_cond_timedwait(&gai_cond, &gai_lock,
+			have_deadline ? &abs_ts : 0);
 		if (rc == ETIMEDOUT) {
 			__pthread_mutex_unlock(&gai_lock);
 			return EAI_AGAIN;

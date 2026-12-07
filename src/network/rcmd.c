@@ -7,6 +7,15 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+static void close_keep_errno(int fd)
+{
+	if (fd < 0)
+		return;
+	int saved = errno;
+	close(fd);
+	errno = saved;
+}
+
 static int rcmd_resv_socket(sa_family_t af, int *portp)
 {
 	union {
@@ -15,8 +24,6 @@ static int rcmd_resv_socket(sa_family_t af, int *portp)
 		struct sockaddr_in6 sin6;
 	} u;
 	socklen_t len;
-	int port;
-	int s;
 
 	if (af == AF_INET) {
 		len = sizeof u.sin;
@@ -27,11 +34,11 @@ static int rcmd_resv_socket(sa_family_t af, int *portp)
 		return -1;
 	}
 
-	s = socket(af, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	int s = socket(af, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (s < 0)
 		return -1;
 
-	for (port = IPPORT_RESERVED - 1; port >= IPPORT_RESERVED / 2; port--) {
+	for (int port = IPPORT_RESERVED - 1; port >= IPPORT_RESERVED / 2; port--) {
 		memset(&u, 0, sizeof u);
 		u.sa.sa_family = af;
 		if (af == AF_INET)
@@ -39,13 +46,12 @@ static int rcmd_resv_socket(sa_family_t af, int *portp)
 		else
 			u.sin6.sin6_port = htons((uint16_t)port);
 		if (bind(s, &u.sa, len) == 0) {
-			if (portp) *portp = port;
+			if (portp)
+				*portp = port;
 			return s;
 		}
 		if (errno != EADDRINUSE) {
-			int saved = errno;
-			close(s);
-			errno = saved;
+			close_keep_errno(s);
 			return -1;
 		}
 	}
@@ -61,7 +67,8 @@ static int write_all(int fd, const void *buf, size_t len)
 	while (len > 0) {
 		ssize_t n = write(fd, p, len);
 		if (n < 0) {
-			if (errno == EINTR) continue;
+			if (errno == EINTR)
+				continue;
 			return -1;
 		}
 		p += n;
@@ -74,21 +81,18 @@ int rcmd_af(char **ahost, unsigned short inport, const char *locuser,
 	const char *remuser, const char *cmd, int *fd2p, sa_family_t af)
 {
 	static char canon_buf[NI_MAXHOST];
-	struct addrinfo hints, *res = 0, *ai;
-	int s = -1, s2 = -1, s3 = -1;
-	char pbuf[16];
-	unsigned char status;
-	ssize_t n;
+	struct addrinfo hints = {
+		.ai_family = af,
+		.ai_socktype = SOCK_STREAM,
+		.ai_flags = AI_CANONNAME,
+	};
+	struct addrinfo *res = 0;
 
 	if (!ahost || !*ahost || !locuser || !remuser || !cmd) {
 		errno = EINVAL;
 		return -1;
 	}
 
-	memset(&hints, 0, sizeof hints);
-	hints.ai_family = af;
-	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_flags = AI_CANONNAME;
 	if (getaddrinfo(*ahost, 0, &hints, &res) != 0 || !res) {
 		errno = ENOENT;
 		return -1;
@@ -99,7 +103,8 @@ int rcmd_af(char **ahost, unsigned short inport, const char *locuser,
 		*ahost = canon_buf;
 	}
 
-	for (ai = res; ai; ai = ai->ai_next) {
+	for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+		int s = -1, s2 = -1, s3 = -1;
 		int lport = 0;
 
 		if (ai->ai_family == AF_INET)
@@ -113,76 +118,57 @@ int rcmd_af(char **ahost, unsigned short inport, const char *locuser,
 		if (s < 0)
 			continue;
 		if (connect(s, ai->ai_addr, ai->ai_addrlen) < 0) {
-			int saved = errno;
-			close(s);
-			s = -1;
-			errno = saved;
+			close_keep_errno(s);
 			continue;
 		}
 
 		if (fd2p) {
+			char pbuf[16];
 			s2 = rcmd_resv_socket((sa_family_t)ai->ai_family, &lport);
 			if (s2 < 0 || listen(s2, 1) < 0) {
-				int saved = errno;
-				if (s2 >= 0) close(s2);
-				close(s);
-				s = -1;
-				s2 = -1;
-				errno = saved;
+				close_keep_errno(s2);
+				close_keep_errno(s);
 				break;
 			}
 			snprintf(pbuf, sizeof pbuf, "%d", lport);
 			if (write_all(s, pbuf, strlen(pbuf) + 1) < 0) {
-				int saved = errno;
-				close(s2);
-				close(s);
-				s = -1;
-				s2 = -1;
-				errno = saved;
+				close_keep_errno(s2);
+				close_keep_errno(s);
 				break;
 			}
 			s3 = accept(s2, 0, 0);
-			close(s2);
-			s2 = -1;
+			close_keep_errno(s2);
 			if (s3 < 0) {
-				int saved = errno;
-				close(s);
-				s = -1;
-				errno = saved;
+				close_keep_errno(s);
 				break;
 			}
 			*fd2p = s3;
-		} else {
-			if (write_all(s, "0", 2) < 0) {
-				int saved = errno;
-				close(s);
-				s = -1;
-				errno = saved;
-				break;
-			}
+		} else if (write_all(s, "0", 2) < 0) {
+			close_keep_errno(s);
+			break;
 		}
 
 		if (write_all(s, locuser, strlen(locuser) + 1) < 0 ||
 		    write_all(s, remuser, strlen(remuser) + 1) < 0 ||
 		    write_all(s, cmd, strlen(cmd) + 1) < 0) {
-			int saved = errno;
-			if (s3 >= 0) close(s3);
-			close(s);
-			s = -1;
-			errno = saved;
+			close_keep_errno(s3);
+			close_keep_errno(s);
 			break;
 		}
 
+		unsigned char status;
+		ssize_t n;
 		do {
 			n = read(s, &status, 1);
 		} while (n < 0 && errno == EINTR);
 
 		if (n != 1 || status != 0) {
-			if (s3 >= 0) close(s3);
-			close(s);
-			s = -1;
-			if (n == 1) errno = EACCES;
-			else if (n == 0) errno = ECONNRESET;
+			close_keep_errno(s3);
+			close_keep_errno(s);
+			if (n == 1)
+				errno = EACCES;
+			else if (n == 0)
+				errno = ECONNRESET;
 			break;
 		}
 

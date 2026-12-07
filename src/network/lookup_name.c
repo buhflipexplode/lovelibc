@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <resolv.h>
 #include "lookup.h"
+#include "nss_impl.h"
 #include "stdio_impl.h"
 #include "syscall.h"
 #include <features.h>
@@ -319,102 +320,20 @@ static int addrcmp(const void *_a, const void *_b)
 	return b->sortkey - a->sortkey;
 }
 
-enum {
-	NSS_SUCCESS = 0,
-	NSS_NOTFOUND = 1,
-	NSS_UNAVAIL = 2,
-	NSS_TRYAGAIN = 3
+struct hosts_nss_ctx {
+	struct address *buf;
+	char *canon;
+	const char *name;
+	int family;
+	int best_cnt;
+	int best_err;
+	int merge_mode;
+	int canon_set;
 };
 
-enum {
-	NSS_ACT_CONTINUE = 0,
-	NSS_ACT_RETURN = 1,
-	NSS_ACT_MERGE = 2
-};
-
-static int nss_ieq(const char *s, size_t n, const char *lit)
+static int nss_hosts_cb(const char *svc, size_t len, const int act[4], void *arg)
 {
-	size_t i;
-	for (i = 0; i < n; i++) {
-		if (!lit[i] || tolower((unsigned char)s[i]) != tolower((unsigned char)lit[i]))
-			return 0;
-	}
-	return lit[n] == '\0';
-}
-
-static int nss_parse_status(const char *s, size_t n)
-{
-	if (nss_ieq(s, n, "success")) return NSS_SUCCESS;
-	if (nss_ieq(s, n, "notfound")) return NSS_NOTFOUND;
-	if (nss_ieq(s, n, "unavail")) return NSS_UNAVAIL;
-	if (nss_ieq(s, n, "tryagain")) return NSS_TRYAGAIN;
-	return -1;
-}
-
-static int nss_parse_action(const char *s, size_t n)
-{
-	if (nss_ieq(s, n, "return")) return NSS_ACT_RETURN;
-	if (nss_ieq(s, n, "continue")) return NSS_ACT_CONTINUE;
-	if (nss_ieq(s, n, "merge")) return NSS_ACT_MERGE;
-	return -1;
-}
-
-static const char *nss_parse_actions(const char *p, int act[4])
-{
-	act[NSS_SUCCESS] = NSS_ACT_RETURN;
-	act[NSS_NOTFOUND] = NSS_ACT_CONTINUE;
-	act[NSS_UNAVAIL] = NSS_ACT_CONTINUE;
-	act[NSS_TRYAGAIN] = NSS_ACT_CONTINUE;
-
-	while (*p == ' ' || *p == '\t') p++;
-	while (*p == '[') {
-		p++;
-		while (*p && *p != ']') {
-			int neg = 0, st, a;
-			const char *ss, *as;
-			size_t sl, al;
-			while (*p == ' ' || *p == '\t') p++;
-			if (!*p || *p == ']') break;
-			if (*p == '!') {
-				neg = 1;
-				p++;
-			}
-			ss = p;
-			while (*p && *p != '=' && *p != ' ' && *p != '\t' && *p != ']') p++;
-			sl = p - ss;
-			while (*p == ' ' || *p == '\t') p++;
-			if (*p != '=') {
-				while (*p && *p != ' ' && *p != '\t' && *p != ']') p++;
-				continue;
-			}
-			p++;
-			while (*p == ' ' || *p == '\t') p++;
-			as = p;
-			while (*p && *p != ' ' && *p != '\t' && *p != ']') p++;
-			al = p - as;
-			st = nss_parse_status(ss, sl);
-			a = nss_parse_action(as, al);
-			if (st >= 0 && a >= 0) {
-				if (neg) {
-					int i;
-					for (i = 0; i < 4; i++)
-						if (i != st) act[i] = a;
-				} else {
-					act[st] = a;
-				}
-			}
-		}
-		if (*p == ']') p++;
-		while (*p == ' ' || *p == '\t') p++;
-	}
-	return p;
-}
-
-static int nss_run_service(const char *svc, size_t len, const int act[4],
-	struct address buf[static MAXADDRS], char canon[static 256],
-	const char *name, int family, int *best_cnt, int *best_err,
-	int *merge_mode, int *canon_set)
-{
+	struct hosts_nss_ctx *ctx = arg;
 	struct address tmp[MAXADDRS];
 	char tmp_canon[256];
 	int r = 0, st, err = 0;
@@ -422,148 +341,96 @@ static int nss_run_service(const char *svc, size_t len, const int act[4],
 	tmp_canon[0] = 0;
 
 	if (len == 5 && !memcmp(svc, "files", 5)) {
-		r = name_from_hosts(tmp, tmp_canon, name, family);
+		r = name_from_hosts(tmp, tmp_canon, ctx->name, ctx->family);
 		if (r > 0) {
-			st = NSS_SUCCESS;
+			st = NSS_DB_SUCCESS;
 		} else if (r == 0) {
-			st = NSS_NOTFOUND;
+			st = NSS_DB_NOTFOUND;
 		} else if (r == EAI_NODATA) {
 			err = EAI_NODATA;
-			st = NSS_NOTFOUND;
+			st = NSS_DB_NOTFOUND;
 		} else {
 			err = r;
-			st = NSS_UNAVAIL;
+			st = NSS_DB_UNAVAIL;
 		}
 	} else if (len == 3 && !memcmp(svc, "dns", 3)) {
-		r = name_from_dns_search(tmp, tmp_canon, name, family);
+		r = name_from_dns_search(tmp, tmp_canon, ctx->name, ctx->family);
 		if (r > 0) {
-			st = NSS_SUCCESS;
+			st = NSS_DB_SUCCESS;
 		} else if (r == EAI_AGAIN) {
 			err = r;
-			st = NSS_TRYAGAIN;
+			st = NSS_DB_TRYAGAIN;
 		} else if (r == EAI_FAIL || r == EAI_SYSTEM) {
 			err = r;
-			st = NSS_UNAVAIL;
+			st = NSS_DB_UNAVAIL;
 		} else {
 			err = r;
-			st = NSS_NOTFOUND;
+			st = NSS_DB_NOTFOUND;
 		}
 	} else {
 		st = __nss_hosts_probe(svc, len, tmp, MAXADDRS, tmp_canon,
-		                       name, family, &r, &err);
-		if (st == NSS_SUCCESS && r <= 0) {
-			st = NSS_NOTFOUND;
+		                       ctx->name, ctx->family, &r, &err);
+		if (st == NSS_DB_SUCCESS && r <= 0) {
+			st = NSS_DB_NOTFOUND;
 			err = EAI_NONAME;
 		}
 	}
 
-	if (st == NSS_SUCCESS) {
-		if (*merge_mode && *best_cnt > 0) {
-			int space = MAXADDRS - *best_cnt;
+	if (st == NSS_DB_SUCCESS) {
+		if (ctx->merge_mode && ctx->best_cnt > 0) {
+			int space = MAXADDRS - ctx->best_cnt;
 			int add = r < space ? r : space;
 			if (add > 0)
-				memcpy(buf + *best_cnt, tmp, (size_t)add * sizeof *buf);
-			*best_cnt += add;
-			if (!*canon_set && tmp_canon[0]) {
-				memcpy(canon, tmp_canon, strlen(tmp_canon) + 1);
-				*canon_set = 1;
+				memcpy(ctx->buf + ctx->best_cnt, tmp, (size_t)add * sizeof *ctx->buf);
+			ctx->best_cnt += add;
+			if (!ctx->canon_set && tmp_canon[0]) {
+				memcpy(ctx->canon, tmp_canon, strlen(tmp_canon) + 1);
+				ctx->canon_set = 1;
 			}
 		} else {
 			int add = r < MAXADDRS ? r : MAXADDRS;
-			memcpy(buf, tmp, (size_t)add * sizeof *buf);
-			*best_cnt = add;
+			memcpy(ctx->buf, tmp, (size_t)add * sizeof *ctx->buf);
+			ctx->best_cnt = add;
 			if (tmp_canon[0]) {
-				memcpy(canon, tmp_canon, strlen(tmp_canon) + 1);
-				*canon_set = 1;
+				memcpy(ctx->canon, tmp_canon, strlen(tmp_canon) + 1);
+				ctx->canon_set = 1;
 			}
 		}
-		if (act[NSS_SUCCESS] == NSS_ACT_MERGE) {
-			*merge_mode = 1;
+		if (act[NSS_DB_SUCCESS] == NSS_DB_ACT_MERGE) {
+			ctx->merge_mode = 1;
 			return 0;
 		}
-		*merge_mode = 0;
-		return act[NSS_SUCCESS] == NSS_ACT_RETURN;
+		ctx->merge_mode = 0;
+		return act[NSS_DB_SUCCESS] == NSS_DB_ACT_RETURN;
 	}
 
-	if (st == NSS_NOTFOUND) {
+	if (st == NSS_DB_NOTFOUND) {
 		if (err == EAI_NODATA)
-			*best_err = EAI_NODATA;
-		else if (!*best_err || *best_err == EAI_FAIL)
-			*best_err = (err < 0) ? err : EAI_NONAME;
-	} else if (st == NSS_TRYAGAIN) {
-		*best_err = (err < 0) ? err : EAI_AGAIN;
+			ctx->best_err = EAI_NODATA;
+		else if (!ctx->best_err || ctx->best_err == EAI_FAIL)
+			ctx->best_err = (err < 0) ? err : EAI_NONAME;
+	} else if (st == NSS_DB_TRYAGAIN) {
+		ctx->best_err = (err < 0) ? err : EAI_AGAIN;
 	} else {
-		if (act[NSS_UNAVAIL] == NSS_ACT_RETURN && !*best_err)
-			*best_err = (err < 0) ? err : EAI_FAIL;
-		else if (err == EAI_SYSTEM && !*best_err)
-			*best_err = err;
+		if (act[NSS_DB_UNAVAIL] == NSS_DB_ACT_RETURN && !ctx->best_err)
+			ctx->best_err = (err < 0) ? err : EAI_FAIL;
+		else if (err == EAI_SYSTEM && !ctx->best_err)
+			ctx->best_err = err;
 	}
-	return act[st] == NSS_ACT_RETURN;
+	return act[st] == NSS_DB_ACT_RETURN;
 }
 
 static int nss_hosts_lookup(struct address buf[static MAXADDRS],
 	char canon[static 256], const char *name, int family)
 {
-	unsigned char _buf[1024];
-	FILE _f, *f;
-	char line[1024];
-	int found_hosts = 0;
-	int best_cnt = 0, best_err = 0;
-	int merge_mode = 0, canon_set = 0;
-
-	f = __fopen_rb_ca("/etc/nsswitch.conf", &_f, _buf, sizeof _buf);
-	if (f) {
-		while (fgets(line, sizeof line, f)) {
-			size_t l = strlen(line);
-			char *p, *c;
-			int act[4];
-			if (l == sizeof line - 1 && line[l - 1] != '\n') {
-				int ch;
-				while ((ch = getc(f)) != EOF && ch != '\n');
-			}
-			c = strchr(line, '#');
-			if (c) *c = 0;
-			p = line;
-			while (*p == ' ' || *p == '\t') p++;
-			if (strncmp(p, "hosts", 5) != 0) continue;
-			p += 5;
-			while (*p == ' ' || *p == '\t') p++;
-			if (*p != ':') continue;
-			p++;
-			found_hosts = 1;
-			while (*p) {
-				const char *svc;
-				size_t len;
-				while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
-				if (!*p) break;
-				svc = p;
-				while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n' && *p != '[') p++;
-				len = p - svc;
-				if (!len) {
-					p = (char *)nss_parse_actions(p, act);
-					continue;
-				}
-				p = (char *)nss_parse_actions(p, act);
-				if (nss_run_service(svc, len, act, buf, canon, name, family,
-				                    &best_cnt, &best_err, &merge_mode, &canon_set))
-					break;
-			}
-			break;
-		}
-		__fclose_ca(f);
-	}
-
-	if (!found_hosts) {
-		static const int def_act[4] = {
-			NSS_ACT_RETURN, NSS_ACT_CONTINUE, NSS_ACT_CONTINUE, NSS_ACT_CONTINUE
-		};
-		if (!nss_run_service("files", 5, def_act, buf, canon, name, family,
-		                     &best_cnt, &best_err, &merge_mode, &canon_set))
-			nss_run_service("dns", 3, def_act, buf, canon, name, family,
-			                &best_cnt, &best_err, &merge_mode, &canon_set);
-	}
-
-	return best_cnt > 0 ? best_cnt : (best_err ? best_err : EAI_NONAME);
+	struct hosts_nss_ctx ctx = {
+		.buf = buf,
+		.canon = canon,
+		.name = name,
+		.family = family,
+	};
+	__nss_walk_db("hosts", "files dns", nss_hosts_cb, &ctx);
+	return ctx.best_cnt > 0 ? ctx.best_cnt : (ctx.best_err ? ctx.best_err : EAI_NONAME);
 }
 
 int __lookup_name(struct address buf[static MAXADDRS], char canon[static 256], const char *name, int family, int flags)

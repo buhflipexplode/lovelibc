@@ -14,6 +14,14 @@
 #include <unistd.h>
 #include "syscall.h"
 
+enum {
+	DNS_HDR_LEN    = 12,
+	DNS_TC_FLAG    = 0x02,
+	DNS_PORT       = 53,
+	MIN_TIMEOUT_MS = 100,
+	UDP_RECV_SCRATCH = 4096
+};
+
 struct ns_ep {
 	union {
 		struct sockaddr sa;
@@ -39,15 +47,19 @@ static unsigned long now_ms(void)
 	return (unsigned long)ts.tv_sec * 1000UL + (unsigned long)(ts.tv_nsec / 1000000L);
 }
 
+static int poll_until_deadline(int fd, short events, unsigned long deadline)
+{
+	unsigned long t = now_ms();
+	int rem = t < deadline ? (int)(deadline - t) : 0;
+	struct pollfd pfd = { .fd = fd, .events = events };
+	return poll(&pfd, 1, rem);
+}
+
 static int recv_exact_to(int fd, unsigned char *dst, size_t n, unsigned long deadline)
 {
 	size_t off = 0;
 	while (off < n) {
-		unsigned long t = now_ms();
-		int rem = t < deadline ? (int)(deadline - t) : 0;
-		struct pollfd pfd = { fd, POLLIN, 0 };
-		int pr = poll(&pfd, 1, rem);
-		if (pr <= 0)
+		if (poll_until_deadline(fd, POLLIN, deadline) <= 0)
 			return -1;
 		ssize_t r = recv(fd, dst + off, n - off, 0);
 		if (r <= 0)
@@ -57,6 +69,12 @@ static int recv_exact_to(int fd, unsigned char *dst, size_t n, unsigned long dea
 	return 0;
 }
 
+/*
+ * DNS-over-TCP (RFC 1035 s4.2.2): messages are prefixed with a 2-byte
+ * big-endian byte length. If the reply exceeds anslen, the caller's buffer is
+ * filled and any trailing payload bytes are drained before returning the full
+ * wire length.
+ */
 static int send_tcp_one(const struct ns_ep *ep, const unsigned char *msg,
 	int msglen, unsigned char *answer, int anslen, int timeout_ms)
 {
@@ -73,12 +91,9 @@ static int send_tcp_one(const struct ns_ep *ep, const unsigned char *msg,
 	if (cr < 0 && errno != EINPROGRESS)
 		goto out;
 	if (cr < 0) {
-		unsigned long t = now_ms();
-		int rem = t < deadline ? (int)(deadline - t) : 0;
-		struct pollfd pfd = { fd, POLLOUT, 0 };
 		int soerr = 0;
 		socklen_t slen = sizeof soerr;
-		if (poll(&pfd, 1, rem) <= 0)
+		if (poll_until_deadline(fd, POLLOUT, deadline) <= 0)
 			goto out;
 		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &slen) < 0 || soerr)
 			goto out;
@@ -96,10 +111,7 @@ static int send_tcp_one(const struct ns_ep *ep, const unsigned char *msg,
 		ssize_t w = sendmsg(fd, &mh, MSG_NOSIGNAL);
 		if (w < 0) {
 			if (errno == EAGAIN || errno == EWOULDBLOCK) {
-				unsigned long t = now_ms();
-				int rem = t < deadline ? (int)(deadline - t) : 0;
-				struct pollfd pfd = { fd, POLLOUT, 0 };
-				if (poll(&pfd, 1, rem) <= 0)
+				if (poll_until_deadline(fd, POLLOUT, deadline) <= 0)
 					goto out;
 				continue;
 			}
@@ -122,7 +134,7 @@ static int send_tcp_one(const struct ns_ep *ep, const unsigned char *msg,
 	if (recv_exact_to(fd, lenbuf, 2, deadline) < 0)
 		goto out;
 	int rlen = ((int)lenbuf[0] << 8) | lenbuf[1];
-	if (rlen < 12)
+	if (rlen < DNS_HDR_LEN)
 		goto out;
 
 	int to_read = rlen < anslen ? rlen : anslen;
@@ -160,13 +172,10 @@ static int send_udp_one(const struct ns_ep *ep, const unsigned char *msg,
 		goto out;
 
 	for (;;) {
-		unsigned long t = now_ms();
-		int rem = t < deadline ? (int)(deadline - t) : 0;
-		struct pollfd pfd = { fd, POLLIN, 0 };
-		if (poll(&pfd, 1, rem) <= 0)
+		if (poll_until_deadline(fd, POLLIN, deadline) <= 0)
 			goto out;
 
-		unsigned char rbuf[4096];
+		unsigned char rbuf[UDP_RECV_SCRATCH];
 		unsigned char *dst = (size_t)anslen > sizeof rbuf ? answer : rbuf;
 		size_t cap = (size_t)anslen > sizeof rbuf ? (size_t)anslen : sizeof rbuf;
 		struct sockaddr_storage from;
@@ -177,11 +186,9 @@ static int send_udp_one(const struct ns_ep *ep, const unsigned char *msg,
 				continue;
 			goto out;
 		}
-		if (n < 12)
+		if (n < DNS_HDR_LEN || dst[0] != msg[0] || dst[1] != msg[1])
 			continue;
-		if (dst[0] != msg[0] || dst[1] != msg[1])
-			continue;
-		if (dst[2] & 2)
+		if (dst[2] & DNS_TC_FLAG)
 			*truncated = 1;
 		if (dst != answer)
 			memcpy(answer, dst, (size_t)n < (size_t)anslen ? (size_t)n : (size_t)anslen);
@@ -198,10 +205,9 @@ int res_nsend(res_state statp, const unsigned char *msg, int msglen,
 	unsigned char *answer, int anslen)
 {
 	struct ns_ep eps[MAXNS * 2];
-	int nep = 0;
-	int i, att, retries, timeout_ms, start = 0;
+	int nep = 0, start = 0;
 
-	if (!statp || !msg || msglen < 12 || !answer || anslen <= 0) {
+	if (!statp || !msg || msglen < DNS_HDR_LEN || !answer || anslen <= 0) {
 		if (statp)
 			statp->res_h_errno = NO_RECOVERY;
 		h_errno = NO_RECOVERY;
@@ -209,32 +215,30 @@ int res_nsend(res_state statp, const unsigned char *msg, int msglen,
 		return -1;
 	}
 
-	if (!(statp->options & RES_INIT)) {
-		if (res_ninit(statp) < 0) {
-			statp->res_h_errno = NO_RECOVERY;
-			h_errno = NO_RECOVERY;
-			return -1;
-		}
+	if (!(statp->options & RES_INIT) && res_ninit(statp) < 0) {
+		statp->res_h_errno = NO_RECOVERY;
+		h_errno = NO_RECOVERY;
+		return -1;
 	}
 
-	for (i = 0; i < statp->nscount && i < MAXNS; i++) {
+	for (int i = 0; i < statp->nscount && i < MAXNS; i++) {
 		eps[nep].u.sin = statp->nsaddr_list[i];
 		if (!eps[nep].u.sin.sin_family)
 			eps[nep].u.sin.sin_family = AF_INET;
 		if (!eps[nep].u.sin.sin_port)
-			eps[nep].u.sin.sin_port = htons(53);
+			eps[nep].u.sin.sin_port = htons(DNS_PORT);
 		eps[nep].sl = sizeof(struct sockaddr_in);
 		eps[nep].family = AF_INET;
 		nep++;
 	}
-	for (i = 0; i < (int)statp->_u._ext.nscount6 && i < MAXNS; i++) {
+	for (int i = 0; i < (int)statp->_u._ext.nscount6 && i < MAXNS; i++) {
 		if (!statp->_u._ext.nsaddrs[i])
 			continue;
 		eps[nep].u.sin6 = *statp->_u._ext.nsaddrs[i];
 		if (!eps[nep].u.sin6.sin6_family)
 			eps[nep].u.sin6.sin6_family = AF_INET6;
 		if (!eps[nep].u.sin6.sin6_port)
-			eps[nep].u.sin6.sin6_port = htons(53);
+			eps[nep].u.sin6.sin6_port = htons(DNS_PORT);
 		eps[nep].sl = sizeof(struct sockaddr_in6);
 		eps[nep].family = AF_INET6;
 		nep++;
@@ -249,25 +253,25 @@ int res_nsend(res_state statp, const unsigned char *msg, int msglen,
 	if (statp->options & RES_ROTATE)
 		start = (int)(statp->_u._ext.nsinit++ % (uint16_t)nep);
 
-	retries = statp->retry > 0 ? statp->retry : RES_DFLRETRY;
-	timeout_ms = (statp->retrans > 0 ? statp->retrans : RES_TIMEOUT) * 1000;
-	if (timeout_ms < 100)
-		timeout_ms = 100;
+	int retries = statp->retry > 0 ? statp->retry : RES_DFLRETRY;
+	int timeout_ms = (statp->retrans > 0 ? statp->retrans : RES_TIMEOUT) * 1000;
+	if (timeout_ms < MIN_TIMEOUT_MS)
+		timeout_ms = MIN_TIMEOUT_MS;
 
-	for (att = 0; att < retries; att++) {
-		for (i = 0; i < nep; i++) {
+	for (int att = 0; att < retries; att++) {
+		for (int i = 0; i < nep; i++) {
 			const struct ns_ep *ep = &eps[(start + i) % nep];
-			int r, trunc = 0;
 			if (statp->options & RES_USEVC) {
-				r = send_tcp_one(ep, msg, msglen, answer, anslen, timeout_ms);
-				if (r >= 12)
+				int r = send_tcp_one(ep, msg, msglen, answer, anslen, timeout_ms);
+				if (r >= DNS_HDR_LEN)
 					return r;
 			} else {
-				r = send_udp_one(ep, msg, msglen, answer, anslen, timeout_ms, &trunc);
-				if (r >= 12) {
+				int trunc = 0;
+				int r = send_udp_one(ep, msg, msglen, answer, anslen, timeout_ms, &trunc);
+				if (r >= DNS_HDR_LEN) {
 					if (trunc && !(statp->options & RES_IGNTC)) {
 						int tr = send_tcp_one(ep, msg, msglen, answer, anslen, timeout_ms);
-						if (tr >= 12)
+						if (tr >= DNS_HDR_LEN)
 							return tr;
 					}
 					return r;
