@@ -1,12 +1,24 @@
 #define _GNU_SOURCE
 #include <errno.h>
-#include <fenv.h>
-#include <langinfo.h>
 #include <limits.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 #include "float128_impl.h"
+
+/*
+ * Exact IEEE-754 binary128 to string formatting (strfromf128).
+ *
+ * Decimal conversion invariant:
+ *   Decompose finite non-zero x = M * 2^e2 with integer 1 <= M < 2^113, convert
+ *   M into up to 4 base-10^9 limbs in big[a..z) with `r` anchored at the 10^0
+ *   (ones) limb, and shift by e2:
+ *     - e2 > 0 : multiply limbs by 2^sh (sh <= 29, since 10^9 * 2^29 < 2^64),
+ *                prepending carry limbs before `a`.
+ *     - e2 < 0 : divide limbs by 2^sh (sh <= 9, since 2^9 divides 10^9),
+ *                appending fractional limbs past `r` and truncating beyond the
+ *                requested decimal precision while keeping a sticky remainder.
+ */
+
+#define F128_HEX_FRAC_NIBS  28
+#define F128_HEX_TOTAL_NIBS 29
 
 struct out_buf {
 	char *dest;
@@ -61,9 +73,10 @@ static char *fmt_i32_exp(int e, char *end, int min_digits, char echar)
 	return p;
 }
 
+/* Divide 128-bit (hi:lo) in place by 10^9 via three 64-bit / 32-bit steps */
 static uint32_t u128_div_1e9(uint64_t *hi, uint64_t *lo)
 {
-	const uint64_t D = 1000000000ULL;
+	const uint64_t D = DEC_RADIX;
 	uint64_t qh = *hi / D;
 	uint64_t r1 = *hi % D;
 	uint64_t mid = (r1 << 32) | (*lo >> 32);
@@ -72,22 +85,25 @@ static uint32_t u128_div_1e9(uint64_t *hi, uint64_t *lo)
 	uint64_t bot = (r2 << 32) | (*lo & 0xffffffffULL);
 	uint64_t qb = bot / D;
 	uint32_t rem = (uint32_t)(bot % D);
+
 	*hi = qh;
 	*lo = (qm << 32) | qb;
 	return rem;
 }
 
-static int format_hex_f128(struct out_buf *ob, int sign, int exp_biased,
+static void format_hex_f128(struct out_buf *ob, int sign, int exp_biased,
 	uint64_t m_hi, uint64_t m_lo, int prec, int upper,
 	const char *dp, size_t dplen)
 {
-	static const char xdigs[] = "0123456789abcdef";
+	const char *xdigs = upper ? "0123456789ABCDEF" : "0123456789abcdef";
 	int rmode = fegetround();
+	int nibs[F128_HEX_TOTAL_NIBS];
+	int e2, i, last;
+	char ebuf[16], *estr;
 
 	if (sign)
 		ob_putc(ob, '-');
-	ob_putc(ob, '0');
-	ob_putc(ob, upper ? 'X' : 'x');
+	ob_puts(ob, upper ? "0X" : "0x", 2);
 
 	if (exp_biased == 0 && m_hi == 0 && m_lo == 0) {
 		ob_putc(ob, '0');
@@ -96,12 +112,11 @@ static int format_hex_f128(struct out_buf *ob, int sign, int exp_biased,
 			ob_pad(ob, '0', (size_t)prec);
 		}
 		ob_puts(ob, upper ? "P+0" : "p+0", 3);
-		return 0;
+		return;
 	}
 
-	int e2;
 	if (exp_biased == 0) {
-		e2 = -16382;
+		e2 = F128_MIN_NORMAL_EXP;
 		while (!(m_hi & F128_IMPLICIT)) {
 			m_hi = (m_hi << 1) | (m_lo >> 63);
 			m_lo <<= 1;
@@ -112,18 +127,17 @@ static int format_hex_f128(struct out_buf *ob, int sign, int exp_biased,
 		m_hi |= F128_IMPLICIT;
 	}
 
-	int nibs[29];
-	int i;
-	nibs[0] = (int)(m_hi >> 48) & 0xf;
+	/* Extract leading bit (nibs[0] == 1) + 28 hex fraction nibbles (112 bits) */
+	nibs[0] = (int)(m_hi >> F128_HI_FRAC_BITS) & 0xf;
 	for (i = 0; i < 12; i++)
 		nibs[1 + i] = (int)((m_hi >> (44 - 4 * i)) & 0xf);
 	for (i = 0; i < 16; i++)
 		nibs[13 + i] = (int)((m_lo >> (60 - 4 * i)) & 0xf);
 
-	if (prec >= 0 && prec < 28) {
+	if (prec >= 0 && prec < F128_HEX_FRAC_NIBS) {
 		int d = nibs[1 + prec];
 		int rest = 0;
-		for (i = 2 + prec; i < 29; i++) {
+		for (i = 2 + prec; i < F128_HEX_TOTAL_NIBS; i++) {
 			if (nibs[i]) {
 				rest = 1;
 				break;
@@ -131,15 +145,14 @@ static int format_hex_f128(struct out_buf *ob, int sign, int exp_biased,
 		}
 		int rem_nz = (d != 0) || rest;
 		int half_cmp = (d < 8) ? -1 : ((d > 8 || rest) ? 1 : 0);
-		int lsb = nibs[prec] & 1;
-		if (f128_round_up(rmode, sign, lsb, half_cmp, rem_nz)) {
+		if (f128_round_up(rmode, sign, nibs[prec] & 1, half_cmp, rem_nz)) {
 			int pos = prec;
 			while (pos >= 0 && ++nibs[pos] == 16) {
 				nibs[pos] = 0;
 				pos--;
 			}
 			if (nibs[0] >= 2) {
-				/* Keep 1.xxxx normalized */
+				/* Renormalize 2.000... -> 1.000... * 2^(e2 + 1) */
 				int carry = nibs[0] & 1;
 				nibs[0] >>= 1;
 				for (i = 1; i <= prec; i++) {
@@ -152,47 +165,37 @@ static int format_hex_f128(struct out_buf *ob, int sign, int exp_biased,
 		}
 	}
 
-	int last = 28;
+	last = F128_HEX_FRAC_NIBS;
 	if (prec < 0) {
 		while (last > 0 && nibs[last] == 0)
 			last--;
-	} else {
-		last = prec < 28 ? prec : 28;
+	} else if (prec < F128_HEX_FRAC_NIBS) {
+		last = prec;
 	}
 
-	char leadc = xdigs[nibs[0]];
-	if (upper && leadc >= 'a')
-		leadc -= 32;
-	ob_putc(ob, leadc);
-
+	ob_putc(ob, xdigs[nibs[0]]);
 	if (last > 0 || prec > 0) {
 		ob_puts(ob, dp, dplen);
-		for (i = 1; i <= last; i++) {
-			char c = xdigs[nibs[i]];
-			if (upper && c >= 'a')
-				c -= 32;
-			ob_putc(ob, c);
-		}
-		if (prec > 28)
-			ob_pad(ob, '0', (size_t)(prec - 28));
+		for (i = 1; i <= last; i++)
+			ob_putc(ob, xdigs[nibs[i]]);
+		if (prec > F128_HEX_FRAC_NIBS)
+			ob_pad(ob, '0', (size_t)(prec - F128_HEX_FRAC_NIBS));
 	}
 
-	char ebuf[16];
-	char *estr = fmt_i32_exp(e2, ebuf + sizeof ebuf, 1, upper ? 'P' : 'p');
+	estr = fmt_i32_exp(e2, ebuf + sizeof ebuf, 1, upper ? 'P' : 'p');
 	ob_puts(ob, estr, (size_t)(ebuf + sizeof ebuf - estr));
-	return 0;
 }
 
-static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
+static void format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 	uint64_t m_hi, uint64_t m_lo, int p, char t,
 	const char *dp, size_t dplen)
 {
-	/* max_mant_slots = 13, max_exp_slots = 1837 */
+	/* 16384 * log10(2) / 9 ~= 548 integer limbs; 16494 / 9 ~= 1833 frac limbs */
 	uint32_t big[1850];
 	uint32_t *a, *d, *r, *z;
 	int big_cap = (int)(sizeof big / sizeof *big);
 	int rmode = fegetround();
-	int i, j, e = 0;
+	int i, j, e = 0, e2;
 
 	if (p < 0)
 		p = 6;
@@ -200,47 +203,34 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 	if (exp_biased == 0 && m_hi == 0 && m_lo == 0) {
 		if (sign)
 			ob_putc(ob, '-');
-		if ((t | 32) == 'g') {
-			ob_putc(ob, '0');
-			return 0;
-		}
-		if ((t | 32) == 'f') {
-			ob_putc(ob, '0');
-			if (p > 0) {
-				ob_puts(ob, dp, dplen);
-				ob_pad(ob, '0', (size_t)p);
-			}
-			return 0;
-		}
 		ob_putc(ob, '0');
+		if ((t | 32) == 'g')
+			return;
 		if (p > 0) {
 			ob_puts(ob, dp, dplen);
 			ob_pad(ob, '0', (size_t)p);
 		}
-		ob_putc(ob, t);
-		ob_puts(ob, "+00", 3);
-		return 0;
+		if ((t | 32) != 'f') {
+			ob_putc(ob, t);
+			ob_puts(ob, "+00", 3);
+		}
+		return;
 	}
 
-	int e2;
 	if (exp_biased == 0) {
-		e2 = -16382 - 112;
+		e2 = F128_MIN_NORMAL_EXP - F128_MANT_BITS;
 	} else {
-		e2 = (exp_biased - F128_EXP_BIAS) - 112;
+		e2 = (exp_biased - F128_EXP_BIAS) - F128_MANT_BITS;
 		m_hi |= F128_IMPLICIT;
 	}
 
-	/* Convert 113-bit integer mantissa to base-10^9 limbs in reverse, then place */
+	/* Place 113-bit integer significand into big-endian base-10^9 limbs */
 	uint32_t init[4];
 	int ninit = 0;
-	while (m_hi || m_lo || ninit == 0) {
+	while (m_hi || m_lo || ninit == 0)
 		init[ninit++] = u128_div_1e9(&m_hi, &m_lo);
-	}
 
-	if (e2 < 0)
-		a = big;
-	else
-		a = big + big_cap - 14;
+	a = (e2 < 0) ? big : (big + big_cap - 14);
 	z = a;
 	for (i = ninit - 1; i >= 0; i--)
 		*z++ = init[i];
@@ -251,8 +241,8 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 		int sh = e2 < 29 ? e2 : 29;
 		for (d = z - 1; d >= a; d--) {
 			uint64_t x = ((uint64_t)*d << sh) + carry;
-			*d = (uint32_t)(x % 1000000000ULL);
-			carry = (uint32_t)(x / 1000000000ULL);
+			*d = (uint32_t)(x % DEC_RADIX);
+			carry = (uint32_t)(x / DEC_RADIX);
 		}
 		if (carry)
 			*--a = carry;
@@ -264,11 +254,11 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 	while (e2 < 0) {
 		uint32_t carry = 0, *b;
 		int sh = (-e2) < 9 ? (-e2) : 9;
-		int need = 1 + (p + F128_MANT_DIG / 3 + 8) / 9;
+		int need = 1 + (p + F128_MANT_DIG / 3 + 8) / DEC_LIMB_DIGITS;
 		for (d = a; d < z; d++) {
 			uint32_t rm = *d & ((1U << sh) - 1U);
 			*d = (*d >> sh) + carry;
-			carry = (1000000000U >> sh) * rm;
+			carry = (DEC_RADIX >> sh) * rm;
 		}
 		if (!*a)
 			a++;
@@ -285,40 +275,36 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 
 	if (a < z) {
 		uint32_t pw;
-		for (pw = 10, e = 9 * (int)(r - a); *a >= pw; pw *= 10, e++)
+		for (pw = 10, e = DEC_LIMB_DIGITS * (int)(r - a); *a >= pw; pw *= 10, e++)
 			;
-	} else {
-		e = 0;
 	}
 
+	/* Round at the requested decimal digit position j past the ones limb `r` */
 	j = p - ((t | 32) != 'f') * e - ((t | 32) == 'g' && p);
-	if (j < 9 * (int)(z - r - 1)) {
+	if (j < DEC_LIMB_DIGITS * (int)(z - r - 1)) {
 		uint32_t pw, x;
-		d = r + 1 + ((j + 9 * 16384) / 9 - 16384);
-		j += 9 * 16384;
-		j %= 9;
-		for (pw = 10, j++; j < 9; pw *= 10, j++)
+		d = r + 1 + ((j + DEC_LIMB_DIGITS * 16384) / DEC_LIMB_DIGITS - 16384);
+		j = (j + DEC_LIMB_DIGITS * 16384) % DEC_LIMB_DIGITS;
+		for (pw = 10, j++; j < DEC_LIMB_DIGITS; pw *= 10, j++)
 			;
 		x = *d % pw;
 		if (x || d + 1 != z) {
 			uint32_t half = pw / 2U;
-			int rem_nz = 1;
-			int half_cmp = (x < half) ? -1
-				: ((x > half || d + 1 != z) ? 1 : 0);
+			int half_cmp = (x < half) ? -1 : ((x > half || d + 1 != z) ? 1 : 0);
 			int lsb = (int)((*d / pw) & 1U);
-			if (pw == 1000000000U && d > a)
+			if (pw == DEC_RADIX && d > a)
 				lsb = (int)(d[-1] & 1U);
 			*d -= x;
-			if (f128_round_up(rmode, sign, lsb, half_cmp, rem_nz)) {
+			if (f128_round_up(rmode, sign, lsb, half_cmp, 1)) {
 				*d += pw;
-				while (*d > 999999999U) {
+				while (*d >= DEC_RADIX) {
 					*d-- = 0;
 					if (d < a)
 						*--a = 0;
 					(*d)++;
 				}
 				uint32_t pw2;
-				for (pw2 = 10, e = 9 * (int)(r - a); *a >= pw2; pw2 *= 10, e++)
+				for (pw2 = 10, e = DEC_LIMB_DIGITS * (int)(r - a); *a >= pw2; pw2 *= 10, e++)
 					;
 			}
 		}
@@ -328,14 +314,16 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 	for (; z > a && !z[-1]; z--)
 		;
 
+	/* C23 %g/%G: select fixed (%f/%F) when -4 <= e < p, else scientific (%e/%E), and strip trailing zeros */
 	if ((t | 32) == 'g') {
+		int upper = (t == 'G');
 		if (!p)
-			p++;
+			p = 1;
 		if (p > e && e >= -4) {
-			t--;
+			t = upper ? 'F' : 'f';
 			p -= e + 1;
 		} else {
-			t -= 2;
+			t = upper ? 'E' : 'e';
 			p--;
 		}
 		if (z > a && z[-1]) {
@@ -343,17 +331,13 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 			for (pw = 10, j = 0; z[-1] % pw == 0; pw *= 10, j++)
 				;
 		} else {
-			j = 9;
+			j = DEC_LIMB_DIGITS;
 		}
-		if ((t | 32) == 'f') {
-			int mx = 9 * (int)(z - r - 1) - j;
-			if (mx < 0) mx = 0;
-			if (p > mx) p = mx;
-		} else {
-			int mx = 9 * (int)(z - r - 1) + e - j;
-			if (mx < 0) mx = 0;
-			if (p > mx) p = mx;
-		}
+		int mx = DEC_LIMB_DIGITS * (int)(z - r - 1) - j + (((t | 32) == 'f') ? 0 : e);
+		if (mx < 0)
+			mx = 0;
+		if (p > mx)
+			p = mx;
 	}
 
 	if (sign)
@@ -363,43 +347,44 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 		if (a > r)
 			a = r;
 		for (d = a; d <= r; d++) {
-			char buf9[9];
-			char *s = fmt_u32(*d, buf9 + 9);
+			char buf9[DEC_LIMB_DIGITS];
+			char *s = fmt_u32(*d, buf9 + DEC_LIMB_DIGITS);
 			if (d != a)
 				while (s > buf9)
 					*--s = '0';
-			else if (s == buf9 + 9)
+			else if (s == buf9 + DEC_LIMB_DIGITS)
 				*--s = '0';
-			ob_puts(ob, s, (size_t)(buf9 + 9 - s));
+			ob_puts(ob, s, (size_t)(buf9 + DEC_LIMB_DIGITS - s));
 		}
 		if (p > 0)
 			ob_puts(ob, dp, dplen);
-		for (; d < z && p > 0; d++, p -= 9) {
-			char buf9[9];
-			char *s = fmt_u32(*d, buf9 + 9);
+		for (; d < z && p > 0; d++, p -= DEC_LIMB_DIGITS) {
+			char buf9[DEC_LIMB_DIGITS];
+			char *s = fmt_u32(*d, buf9 + DEC_LIMB_DIGITS);
 			while (s > buf9)
 				*--s = '0';
-			ob_puts(ob, buf9, (size_t)(p < 9 ? p : 9));
+			ob_puts(ob, buf9, (size_t)(p < DEC_LIMB_DIGITS ? p : DEC_LIMB_DIGITS));
 		}
 		if (p > 0)
 			ob_pad(ob, '0', (size_t)p);
 	} else {
+		char ebuf[16], *estr;
 		if (z <= a)
 			z = a + 1;
 		for (d = a; d < z && p >= 0; d++) {
-			char buf9[9];
-			char *s = fmt_u32(*d, buf9 + 9);
-			if (s == buf9 + 9)
+			char buf9[DEC_LIMB_DIGITS];
+			char *s = fmt_u32(*d, buf9 + DEC_LIMB_DIGITS);
+			if (s == buf9 + DEC_LIMB_DIGITS)
 				*--s = '0';
-			if (d != a)
+			if (d != a) {
 				while (s > buf9)
 					*--s = '0';
-			else {
+			} else {
 				ob_putc(ob, *s++);
 				if (p > 0)
 					ob_puts(ob, dp, dplen);
 			}
-			int n = (int)(buf9 + 9 - s);
+			int n = (int)(buf9 + DEC_LIMB_DIGITS - s);
 			if (n > p)
 				n = p;
 			ob_puts(ob, s, (size_t)n);
@@ -407,11 +392,9 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 		}
 		if (p > 0)
 			ob_pad(ob, '0', (size_t)p);
-		char ebuf[16];
-		char *estr = fmt_i32_exp(e, ebuf + sizeof ebuf, 2, t);
+		estr = fmt_i32_exp(e, ebuf + sizeof ebuf, 2, t);
 		ob_puts(ob, estr, (size_t)(ebuf + sizeof ebuf - estr));
 	}
-	return 0;
 }
 
 int strfromf128(char *restrict dest, size_t size,
@@ -420,28 +403,24 @@ int strfromf128(char *restrict dest, size_t size,
 	char fmt[8];
 	int prec = -1;
 	char spec;
+	int saved_errno;
+	uint64_t hi = 0, lo = 0;
+	const char *dp;
+	size_t dplen;
 
 	if (__strfrom_parse(format, &prec, 0, fmt) < 0)
 		return -1;
 	spec = fmt[prec >= 0 ? 3 : 1];
 
-	int saved_errno = errno;
-	uint64_t hi = 0, lo = 0;
+	saved_errno = errno;
 	f128_unpack(f, &hi, &lo);
 
 	int sign = (hi & F128_SIGN_BIT) != 0;
-	int exp_biased = (int)((hi >> 48) & F128_EXP_MAX);
+	int exp_biased = (int)((hi >> F128_HI_FRAC_BITS) & F128_EXP_MAX);
 	uint64_t m_hi = hi & F128_FRAC_HI;
 	uint64_t m_lo = lo;
 
-	const char *dp = nl_langinfo(RADIXCHAR);
-	size_t dplen;
-	if (!dp || !*dp) {
-		dp = ".";
-		dplen = 1;
-	} else {
-		dplen = strlen(dp);
-	}
+	f128_get_radix(0, &dp, &dplen);
 
 	struct out_buf ob = { dest, size, 0, 0 };
 
@@ -449,10 +428,9 @@ int strfromf128(char *restrict dest, size_t size,
 		int upper = (spec >= 'A' && spec <= 'Z');
 		if (sign)
 			ob_putc(&ob, '-');
-		if (m_hi == 0 && m_lo == 0)
-			ob_puts(&ob, upper ? "INF" : "inf", 3);
-		else
-			ob_puts(&ob, upper ? "NAN" : "nan", 3);
+		ob_puts(&ob, (m_hi == 0 && m_lo == 0)
+			? (upper ? "INF" : "inf")
+			: (upper ? "NAN" : "nan"), 3);
 	} else if ((spec | 32) == 'a') {
 		format_hex_f128(&ob, sign, exp_biased, m_hi, m_lo, prec,
 			spec == 'A', dp, dplen);

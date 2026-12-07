@@ -1,8 +1,31 @@
 #include "f128_soft.h"
 
-#define C_LN2_32_1 F128_C(0x3ff962e42fefa39eULL, 0xf35793c7673007e6ULL)
-#define C_LN2_32_2 F128_C(0xbf852a17e1979b31ULL, 0xace93a4ebe5d148fULL)
-#define C_LN2_32_3 F128_C(0x3f13d57d15f3dc3bULL, 0x1036f5d64c2acaa9ULL)
+/*
+ * Exponential, logarithmic, power, hypot, and cube-root functions for binary128.
+ *
+ * Range reduction for exp(x):
+ *   Write x = k * (ln 2 / 32) + r with k = round(x * 32 / ln 2) = 32*m + j,
+ *   j in [0, 31], and |r| <= ln(2)/64 ~= 0.01083. Subtracting k * (ln 2 / 32)
+ *   via a 3-term FMA Cody-Waite split (C_LN2_32_1..3, ~330 bits) leaves r
+ *   accurate to double-quad precision; exp(r) - 1 is evaluated by a degree-18
+ *   Horner Taylor polynomial and combined with precomputed 2^(j/32) tables.
+ *
+ * Range reduction for log(x):
+ *   Write x = 2^e * m with m in [1, 2), choose nearest 1/32 grid point
+ *   c_j = 1 + j/32 (j in [0, 32]), and set u = (m - c_j) / (m + c_j) so
+ *   |u| <= 1/64 and log(m / c_j) = 2 * sum_{n=0..9} u^(2n+1) / (2n+1).
+ */
+
+#define C_32_INV_LN2 F128_C(0x400471547652b82fULL, 0xe1777d0ffda0d23aULL)
+#define C_LN2_32_1   F128_C(0x3ff962e42fefa39eULL, 0xf35793c7673007e6ULL)
+#define C_LN2_32_2   F128_C(0xbf852a17e1979b31ULL, 0xace93a4ebe5d148fULL)
+#define C_LN2_32_3   F128_C(0x3f13d57d15f3dc3bULL, 0x1036f5d64c2acaa9ULL)
+
+/* Overflow/underflow thresholds: 16384*ln(2) ~= 11356.52, -16494*ln(2) ~= -11432.7 */
+#define F128_EXP_MAX_ARG   11357
+#define F128_EXP_MIN_ARG   (-11435)
+#define F128_EXP2_MAX_ARG  16384
+#define F128_EXP2_MIN_ARG  (-16496)
 
 static const f128_u exp2_tbl_hi[32] = {
 	F128_C(0x3fff000000000000ULL, 0x0000000000000000ULL),
@@ -149,64 +172,76 @@ static const f128_u log_tbl_lo[33] = {
 /* Evaluate exp(r) - 1 in double-quad for |r| <= 0.02 */
 static dd128_u exp_poly_dd(dd128_u r)
 {
-	dd128_u p = { f128_one(0), f128_zero(0) };
+	dd128_u p = dd128_from_q(f128_one(0));
 	int i;
+
 	for (i = 18; i >= 2; i--) {
-		dd128_u t = __f128_dd_div(__f128_dd_mul(p, r), (dd128_u){ __f128_from_i64(i), f128_zero(0) });
+		dd128_u t = __f128_dd_div(__f128_dd_mul(p, r),
+			dd128_from_q(__f128_from_i64(i)));
 		p = __f128_dd_add_q(t, f128_one(0));
 	}
 	return __f128_dd_mul(p, r);
 }
 
-hidden f128_u __f128_exp_dd(dd128_u x)
+/* Reduce x = (32*m + j)*(ln2/32) + r and return 2^(j/32) * exp(r) with *m_out = m */
+static dd128_u exp_scaled_dd(dd128_u x, int32_t *m_out)
 {
-	f128_u inv32_ln2 = F128_C(0x400471547652b82fULL, 0xe1777d0ffda0d23aULL); /* 32/ln2 */
-	f128_u kf = __f128_round(__f128_mul(x.hi, inv32_ln2));
+	f128_u kf = __f128_round(__f128_mul(x.hi, C_32_INV_LN2));
 	int32_t k = (int32_t)__f128_to_double(kf);
 	int j = k & 31;
-	int32_t m = (k - j) / 32;
 	f128_u m1 = __f128_mul(kf, C_LN2_32_1);
 	f128_u m2 = __f128_mul(kf, C_LN2_32_2);
 	dd128_u p1 = { m1, __f128_fma(kf, C_LN2_32_1, f128_neg(m1)) };
 	dd128_u p2 = { m2, __f128_fma(kf, C_LN2_32_2, f128_neg(m2)) };
-	dd128_u p3 = { __f128_mul(kf, C_LN2_32_3), f128_zero(0) };
 	dd128_u r = __f128_dd_sub(x, p1);
-	dd128_u pr, tbl, v;
+	dd128_u pr, tbl;
 
+	*m_out = (k - j) / 32;
 	r = __f128_dd_sub(r, p2);
-	r = __f128_dd_sub(r, p3);
-	pr = exp_poly_dd(r);
-	pr = __f128_dd_add_q(pr, f128_one(0));
+	r = __f128_dd_sub(r, dd128_from_q(__f128_mul(kf, C_LN2_32_3)));
+	pr = __f128_dd_add_q(exp_poly_dd(r), f128_one(0));
 	tbl = (dd128_u){ exp2_tbl_hi[j], exp2_tbl_lo[j] };
-	v = __f128_dd_mul(tbl, pr);
-	return __f128_ldexp(__f128_add(v.hi, v.lo), (int)m);
+	return __f128_dd_mul(tbl, pr);
+}
+
+hidden f128_u __f128_exp_dd(dd128_u x)
+{
+	int32_t m;
+	dd128_u v = exp_scaled_dd(x, &m);
+	return __f128_ldexp(dd128_sum(v), (int)m);
 }
 
 hidden f128_u __f128_exp(f128_u a)
 {
-	if (f128_is_nan(a)) return f128_canon_nan(a);
-	if (f128_is_zero(a)) return f128_one(0);
-	if (f128_is_inf(a)) return f128_sign(a) ? f128_zero(0) : a;
-	if (__f128_gt(a, __f128_from_i64(11357)))
+	if (f128_is_nan(a))
+		return f128_canon_nan(a);
+	if (f128_is_zero(a))
+		return f128_one(0);
+	if (f128_is_inf(a))
+		return f128_sign(a) ? f128_zero(0) : a;
+	if (__f128_gt(a, __f128_from_i64(F128_EXP_MAX_ARG)))
 		return __f128_overflow(0);
-	if (__f128_lt(a, __f128_from_i64(-11435)))
+	if (__f128_lt(a, __f128_from_i64(F128_EXP_MIN_ARG)))
 		return __f128_underflow(f128_zero(0));
-	return __f128_exp_dd((dd128_u){ a, f128_zero(0) });
+	return __f128_exp_dd(dd128_from_q(a));
 }
 
-hidden f128_u __f128_exp2(f128_u a)
+static f128_u __f128_exp2(f128_u a)
 {
 	f128_u kf, frac;
 	int32_t k, m;
 	int j;
 	dd128_u r, pr, tbl, v;
 
-	if (f128_is_nan(a)) return f128_canon_nan(a);
-	if (f128_is_zero(a)) return f128_one(0);
-	if (f128_is_inf(a)) return f128_sign(a) ? f128_zero(0) : a;
-	if (__f128_ge(a, __f128_from_i64(16384)))
+	if (f128_is_nan(a))
+		return f128_canon_nan(a);
+	if (f128_is_zero(a))
+		return f128_one(0);
+	if (f128_is_inf(a))
+		return f128_sign(a) ? f128_zero(0) : a;
+	if (__f128_ge(a, __f128_from_i64(F128_EXP2_MAX_ARG)))
 		return __f128_overflow(0);
-	if (__f128_lt(a, __f128_from_i64(-16496)))
+	if (__f128_lt(a, __f128_from_i64(F128_EXP2_MIN_ARG)))
 		return __f128_underflow(f128_zero(0));
 
 	if (__f128_is_int(a))
@@ -221,63 +256,48 @@ hidden f128_u __f128_exp2(f128_u a)
 	pr = __f128_dd_add_q(exp_poly_dd(r), f128_one(0));
 	tbl = (dd128_u){ exp2_tbl_hi[j], exp2_tbl_lo[j] };
 	v = __f128_dd_mul(tbl, pr);
-	return __f128_ldexp(__f128_add(v.hi, v.lo), (int)m);
+	return __f128_ldexp(dd128_sum(v), (int)m);
 }
 
 hidden f128_u __f128_expm1(f128_u a)
 {
-	if (f128_is_nan(a)) return f128_canon_nan(a);
-	if (f128_is_zero(a)) return a;
-	if (f128_is_inf(a)) return f128_sign(a) ? f128_one(1) : a;
-	if (__f128_lt(f128_abs(a), __f128_ldexp(f128_one(0), -7))) {
-		dd128_u res = exp_poly_dd((dd128_u){ a, f128_zero(0) });
-		return __f128_add(res.hi, res.lo);
-	}
+	int32_t m;
+	dd128_u v;
+
+	if (f128_is_nan(a))
+		return f128_canon_nan(a);
+	if (f128_is_zero(a))
+		return a;
+	if (f128_is_inf(a))
+		return f128_sign(a) ? f128_one(1) : a;
+	if (__f128_lt(f128_abs(a), __f128_ldexp(f128_one(0), -7)))
+		return dd128_sum(exp_poly_dd(dd128_from_q(a)));
 	if (__f128_lt(a, __f128_from_i64(-120)))
 		return __f128_add(f128_one(1), __f128_ldexp(f128_one(0), -114));
-	if (__f128_gt(a, __f128_from_i64(11357)))
+	if (__f128_gt(a, __f128_from_i64(F128_EXP_MAX_ARG)))
 		return __f128_overflow(0);
-	{
-		f128_u inv32_ln2 = F128_C(0x400471547652b82fULL, 0xe1777d0ffda0d23aULL);
-		f128_u kf = __f128_round(__f128_mul(a, inv32_ln2));
-		int32_t k = (int32_t)__f128_to_double(kf);
-		int j = k & 31;
-		int32_t m = (k - j) / 32;
-		f128_u p1 = __f128_mul(kf, C_LN2_32_1);
-		dd128_u d1 = { p1, __f128_fma(kf, C_LN2_32_1, f128_neg(p1)) };
-		f128_u p2 = __f128_mul(kf, C_LN2_32_2);
-		dd128_u d2 = { p2, __f128_fma(kf, C_LN2_32_2, f128_neg(p2)) };
-		dd128_u r = __f128_dd_sub((dd128_u){ a, f128_zero(0) }, d1);
-		dd128_u pr, tbl, v;
-		r = __f128_dd_sub(r, d2);
-		r = __f128_dd_sub(r, (dd128_u){ __f128_mul(kf, C_LN2_32_3), f128_zero(0) });
-		pr = __f128_dd_add_q(exp_poly_dd(r), f128_one(0));
-		tbl = (dd128_u){ exp2_tbl_hi[j], exp2_tbl_lo[j] };
-		v = __f128_dd_mul(tbl, pr);
-		if (m >= -120 && m <= 120) {
-			v = __f128_dd_sub(v, (dd128_u){ __f128_ldexp(f128_one(0), (int)(-m)), f128_zero(0) });
-			return __f128_ldexp(__f128_add(v.hi, v.lo), (int)m);
-		}
-		return __f128_sub(__f128_ldexp(__f128_add(v.hi, v.lo), (int)m), f128_one(0));
+
+	v = exp_scaled_dd(dd128_from_q(a), &m);
+	if (m >= -120 && m <= 120) {
+		v = __f128_dd_sub(v, dd128_from_q(__f128_ldexp(f128_one(0), (int)(-m))));
+		return __f128_ldexp(dd128_sum(v), (int)m);
 	}
+	return __f128_sub(__f128_ldexp(dd128_sum(v), (int)m), f128_one(0));
 }
 
-/* Compute log((1+u)/(1-u)) = 2 * (u + u^3/3 + ... + u^19/19) in dd128 */
+/* Evaluate log((1+u)/(1-u)) = 2 * (u + u^3/3 + ... + u^19/19) in double-quad */
 static dd128_u log_u_series_dd(dd128_u u)
 {
 	dd128_u u2 = __f128_dd_mul(u, u);
+	dd128_u one = dd128_from_q(f128_one(0));
 	dd128_u s = { f128_zero(0), f128_zero(0) };
 	int k;
+
 	for (k = 19; k >= 1; k -= 2) {
-		dd128_u term = { __f128_div(f128_one(0), __f128_from_i64(k)), f128_zero(0) };
-		/* compute 1/k accurately in dd */
-		dd128_u invk = __f128_dd_div((dd128_u){ f128_one(0), f128_zero(0) },
-			(dd128_u){ __f128_from_i64(k), f128_zero(0) });
-		(void)term;
+		dd128_u invk = __f128_dd_div(one, dd128_from_q(__f128_from_i64(k)));
 		s = __f128_dd_add(invk, __f128_dd_mul(s, u2));
 	}
-	s = __f128_dd_mul(s, u);
-	return __f128_dd_mul_q(s, f128_two(0));
+	return __f128_dd_mul_q(__f128_dd_mul(s, u), f128_two(0));
 }
 
 hidden dd128_u __f128_log_dd(f128_u a)
@@ -287,91 +307,112 @@ hidden dd128_u __f128_log_dd(f128_u a)
 	dd128_u denom, u, series, tbl, kln2;
 
 	m = __f128_frexp(a, &e);
-	/* Shift m into [1.0, 2.0) */
 	m = __f128_ldexp(m, 1);
 	e--;
 
 	j = (int)__f128_to_double(__f128_round(__f128_ldexp(__f128_sub(m, f128_one(0)), 5)));
-	if (j < 0) j = 0;
-	if (j > 32) j = 32;
+	if (j < 0)
+		j = 0;
+	if (j > 32)
+		j = 32;
 
 	cj = __f128_ldexp(__f128_from_i64(32 + j), -5);
 	d = __f128_sub(m, cj);
-	denom = __f128_dd_add_q((dd128_u){ m, f128_zero(0) }, cj);
-	u = __f128_dd_div((dd128_u){ d, f128_zero(0) }, denom);
+	denom = __f128_dd_add_q(dd128_from_q(m), cj);
+	u = __f128_dd_div(dd128_from_q(d), denom);
 	series = log_u_series_dd(u);
 	tbl = (dd128_u){ log_tbl_hi[j], log_tbl_lo[j] };
 	kln2 = __f128_dd_mul_q((dd128_u){ F128_LN2_HI, F128_LN2_LO }, __f128_from_i64(e));
 	return __f128_dd_add(series, __f128_dd_add(tbl, kln2));
 }
 
+/* First-order Taylor refinement log(z.hi + z.lo) ~= log(z.hi) + z.lo / z.hi */
+hidden dd128_u __f128_dd_log(dd128_u z)
+{
+	dd128_u r = __f128_log_dd(z.hi);
+	if (!f128_is_zero(z.lo))
+		r = __f128_dd_add_q(r, __f128_div(z.lo, z.hi));
+	return r;
+}
+
 hidden f128_u __f128_log(f128_u a)
 {
+	if (f128_is_nan(a))
+		return f128_canon_nan(a);
+	if (f128_is_zero(a))
+		return __f128_pole(1);
+	if (f128_sign(a))
+		return __f128_domain(a);
+	if (f128_is_inf(a))
+		return a;
+	if (f128_is_pos_one(a))
+		return f128_zero(0);
+	return dd128_sum(__f128_log_dd(a));
+}
+
+static f128_u __f128_log2(f128_u a)
+{
 	dd128_u r;
-	if (f128_is_nan(a)) return f128_canon_nan(a);
-	if (f128_is_zero(a)) return __f128_pole(1);
-	if (f128_sign(a)) return __f128_domain(a);
-	if (f128_is_inf(a)) return a;
-	if (a.hi == 0x3fff000000000000ULL && a.lo == 0) return f128_zero(0);
-	r = __f128_log_dd(a);
-	return __f128_add(r.hi, r.lo);
-}
 
-hidden f128_u __f128_log2(f128_u a)
-{
-	dd128_u l, r;
-	if (f128_is_nan(a)) return f128_canon_nan(a);
-	if (f128_is_zero(a)) return __f128_pole(1);
-	if (f128_sign(a)) return __f128_domain(a);
-	if (f128_is_inf(a)) return a;
-	if ((a.hi & F128_FRAC_HI) == 0 && a.lo == 0) {
+	if (f128_is_nan(a))
+		return f128_canon_nan(a);
+	if (f128_is_zero(a))
+		return __f128_pole(1);
+	if (f128_sign(a))
+		return __f128_domain(a);
+	if (f128_is_inf(a))
+		return a;
+	if ((a.hi & F128_FRAC_HI) == 0 && a.lo == 0 && f128_exp(a) != 0)
 		return __f128_from_i64(f128_exp(a) - F128_EXP_BIAS);
-	}
-	l = __f128_log_dd(a);
-	r = __f128_dd_mul(l, (dd128_u){ F128_INV_LN2_HI, F128_INV_LN2_LO });
-	return __f128_add(r.hi, r.lo);
+	r = __f128_dd_mul(__f128_log_dd(a), (dd128_u){ F128_INV_LN2_HI, F128_INV_LN2_LO });
+	return dd128_sum(r);
 }
 
-hidden f128_u __f128_log10(f128_u a)
+static f128_u __f128_log10(f128_u a)
 {
-	dd128_u l, r;
-	if (f128_is_nan(a)) return f128_canon_nan(a);
-	if (f128_is_zero(a)) return __f128_pole(1);
-	if (f128_sign(a)) return __f128_domain(a);
-	if (f128_is_inf(a)) return a;
-	if (a.hi == 0x3fff000000000000ULL && a.lo == 0) return f128_zero(0);
-	l = __f128_log_dd(a);
-	r = __f128_dd_mul(l, (dd128_u){ F128_INV_LN10_HI, F128_INV_LN10_LO });
-	return __f128_add(r.hi, r.lo);
+	dd128_u r;
+
+	if (f128_is_nan(a))
+		return f128_canon_nan(a);
+	if (f128_is_zero(a))
+		return __f128_pole(1);
+	if (f128_sign(a))
+		return __f128_domain(a);
+	if (f128_is_inf(a))
+		return a;
+	if (f128_is_pos_one(a))
+		return f128_zero(0);
+	r = __f128_dd_mul(__f128_log_dd(a), (dd128_u){ F128_INV_LN10_HI, F128_INV_LN10_LO });
+	return dd128_sum(r);
 }
 
 hidden f128_u __f128_log1p(f128_u a)
 {
 	f128_u minus1 = f128_one(1);
-	dd128_u xp1, r;
-	if (f128_is_nan(a)) return f128_canon_nan(a);
-	if (f128_is_zero(a)) return a;
-	if (__f128_eq(a, minus1)) return __f128_pole(1);
-	if (__f128_lt(a, minus1)) return __f128_domain(a);
-	if (f128_is_inf(a)) return a;
+
+	if (f128_is_nan(a))
+		return f128_canon_nan(a);
+	if (f128_is_zero(a))
+		return a;
+	if (__f128_eq(a, minus1))
+		return __f128_pole(1);
+	if (__f128_lt(a, minus1))
+		return __f128_domain(a);
+	if (f128_is_inf(a))
+		return a;
 	if (__f128_le(f128_abs(a), __f128_ldexp(f128_one(0), -6))) {
-		dd128_u denom = __f128_dd_add_q((dd128_u){ f128_two(0), f128_zero(0) }, a);
-		dd128_u u = __f128_dd_div((dd128_u){ a, f128_zero(0) }, denom);
-		dd128_u s = log_u_series_dd(u);
-		return __f128_add(s.hi, s.lo);
+		dd128_u denom = __f128_dd_add_q(dd128_from_q(f128_two(0)), a);
+		dd128_u u = __f128_dd_div(dd128_from_q(a), denom);
+		return dd128_sum(log_u_series_dd(u));
 	}
-	xp1 = __f128_dd_add_q((dd128_u){ f128_one(0), f128_zero(0) }, a);
-	r = __f128_log_dd(xp1.hi);
-	if (!f128_is_zero(xp1.lo))
-		r = __f128_dd_add_q(r, __f128_div(xp1.lo, xp1.hi));
-	return __f128_add(r.hi, r.lo);
+	return dd128_sum(__f128_dd_log(__f128_dd_add_q(dd128_from_q(f128_one(0)), a)));
 }
 
-hidden f128_u __f128_pow(f128_u x, f128_u y)
+static f128_u __f128_pow(f128_u x, f128_u y)
 {
 	int sx, sy, sres = 0;
 	dd128_u lnx, p;
-	f128_u magx, magy, r;
+	f128_u magx, r;
 
 	if (f128_is_zero(y))
 		return f128_is_snan(x) ? f128_canon_nan(x) : f128_one(0);
@@ -386,18 +427,17 @@ hidden f128_u __f128_pow(f128_u x, f128_u y)
 	sx = f128_sign(x);
 	sy = f128_sign(y);
 	magx = f128_abs(x);
-	magy = f128_abs(y);
 
 	if (f128_is_inf(y)) {
-		if (__f128_eq(magx, f128_one(0))) return f128_one(0);
+		if (__f128_eq(magx, f128_one(0)))
+			return f128_one(0);
 		if (__f128_gt(magx, f128_one(0)))
 			return sy ? f128_zero(0) : f128_inf(0);
 		return sy ? f128_inf(0) : f128_zero(0);
 	}
 	if (f128_is_zero(x)) {
 		int odd = __f128_is_odd_int(y);
-		if (sy) return __f128_pole(odd ? sx : 0);
-		return f128_zero(odd ? sx : 0);
+		return sy ? __f128_pole(odd ? sx : 0) : f128_zero(odd ? sx : 0);
 	}
 	if (f128_is_inf(x)) {
 		int odd = sx && __f128_is_odd_int(y);
@@ -408,19 +448,18 @@ hidden f128_u __f128_pow(f128_u x, f128_u y)
 			return __f128_domain(x);
 		sres = __f128_is_odd_int(y);
 	}
-	if (__f128_eq(y, f128_one(0))) return x;
-	if (__f128_eq(y, f128_two(0))) {
-		r = __f128_mul(x, x);
-		return r;
-	}
+	if (__f128_eq(y, f128_one(0)))
+		return x;
+	if (__f128_eq(y, f128_two(0)))
+		return __f128_mul(x, x);
 	if (__f128_eq(y, f128_half(0)) && !sx)
 		return __f128_sqrt(x);
 
 	lnx = __f128_log_dd(magx);
 	p = __f128_dd_mul_q(lnx, y);
-	if (__f128_gt(p.hi, __f128_from_i64(11357)))
+	if (__f128_gt(p.hi, __f128_from_i64(F128_EXP_MAX_ARG)))
 		return __f128_overflow(sres);
-	if (__f128_lt(p.hi, __f128_from_i64(-11435)))
+	if (__f128_lt(p.hi, __f128_from_i64(F128_EXP_MIN_ARG)))
 		return __f128_underflow(f128_zero(sres));
 	r = __f128_exp_dd(p);
 	return sres ? f128_neg(r) : r;
@@ -430,6 +469,7 @@ hidden f128_u __f128_hypot(f128_u x, f128_u y)
 {
 	int32_t ex, ey, shift;
 	f128_u sx, sy, s;
+
 	if (f128_is_inf(x) || f128_is_inf(y)) {
 		if (f128_is_snan(x) || f128_is_snan(y))
 			feraiseexcept(FE_INVALID);
@@ -440,38 +480,52 @@ hidden f128_u __f128_hypot(f128_u x, f128_u y)
 			feraiseexcept(FE_INVALID);
 		return f128_is_nan(x) ? f128_quiet_nan(x) : f128_quiet_nan(y);
 	}
+
 	x = f128_abs(x);
 	y = f128_abs(y);
-	if (f128_is_zero(x)) return y;
-	if (f128_is_zero(y)) return x;
-	if (__f128_lt(x, y)) { f128_u t = x; x = y; y = t; }
+	if (f128_is_zero(x))
+		return y;
+	if (f128_is_zero(y))
+		return x;
+	if (__f128_lt(x, y)) {
+		f128_u t = x;
+		x = y;
+		y = t;
+	}
 	ex = f128_exp(x) - F128_EXP_BIAS;
 	ey = f128_exp(y) - F128_EXP_BIAS;
-	if (ex - ey > 120) return x;
+	if (ex - ey > 120)
+		return x;
 	shift = -ex;
 	sx = __f128_ldexp(x, shift);
 	sy = __f128_ldexp(y, shift);
 	s = __f128_sqrt(__f128_add(__f128_mul(sx, sx), __f128_mul(sy, sy)));
 	s = __f128_ldexp(s, -shift);
-	if (f128_is_inf(s)) errno = ERANGE;
+	if (f128_is_inf(s))
+		errno = ERANGE;
 	return s;
 }
 
-hidden f128_u __f128_cbrt(f128_u x)
+static f128_u __f128_cbrt(f128_u x)
 {
 	int sx, e, rem, i;
 	f128_u m, y, three;
-	if (f128_is_nan(x)) return f128_canon_nan(x);
-	if (!f128_is_finite(x) || f128_is_zero(x)) return x;
+
+	if (f128_is_nan(x))
+		return f128_canon_nan(x);
+	if (!f128_is_finite(x) || f128_is_zero(x))
+		return x;
+
 	sx = f128_sign(x);
-	x = f128_abs(x);
-	m = __f128_frexp(x, &e);
-	/* Keep m in [0.5, 4.0) with e divisible by 3 */
+	m = __f128_frexp(f128_abs(x), &e);
+	/* Keep m in [0.5, 4.0) with exponent e divisible by 3 */
 	rem = e % 3;
-	if (rem < 0) rem += 3;
+	if (rem < 0)
+		rem += 3;
 	m = __f128_ldexp(m, rem);
 	e = (e - rem) / 3;
-	/* Linear seed in [0.5, 4): ~5-6 bits accurate */
+
+	/* Linear seed (~5 bits) + 6 Newton steps y <- (2*y + m/y^2)/3 (>113 bits) */
 	y = __f128_from_double(0.65 + 0.25 * __f128_to_double(m));
 	three = __f128_from_i64(3);
 	for (i = 0; i < 6; i++) {

@@ -1,4 +1,20 @@
-/* Vector math wrappers for x86_64 128-bit SSE2 ABI */
+/*
+ * SysV x86-64 Vector Function ABI wrappers — 128-bit SSE2/SSE4 (<isa> = 'b').
+ *
+ * Mangled name grammar: _ZGV<isa><mask><vlen><params>_<fn>
+ *   <isa>    : 'b' = 128-bit XMM (SSE2), 'c' = AVX, 'd' = AVX2, 'e' = AVX-512F
+ *   <mask>   : 'N' = unmasked ('M' = masked)
+ *   <vlen>   : 2 lanes for double (2x64b), 4 lanes for float (4x32b)
+ *   <params> : 'v' per vector operand ('v' = unary, 'vv' = binary, 'vvv' = sincos)
+ *
+ * Calling convention notes:
+ *   - All XMM registers are caller-saved in SysV x86-64, so vector inputs are
+ *     spilled to a 16-byte-aligned stack frame across scalar libm @PLT calls.
+ *   - For _ZGVbN2vvv_sincos, %xmm0 holds 2 doubles, %xmm1 holds 2 sin* pointers,
+ *     and %xmm2 holds 2 cos* pointers.
+ *   - For _ZGVbN4vvv_sincosf, %xmm0 holds 4 floats while 4x64-bit sin* pointers
+ *     arrive in (%xmm1, %xmm2) and 4x64-bit cos* pointers in (%xmm3, %xmm4).
+ */
 
 .text
 

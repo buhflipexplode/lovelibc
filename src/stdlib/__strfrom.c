@@ -3,6 +3,14 @@
 #include <stdlib.h>
 #include "atomic.h"
 
+/*
+ * Parse and validate a C23 strfrom{f,d,l,f128} format string "%[.[prec]]<spec>"
+ * where <spec> is one of [aAeEfFgG]. Per ISO C23 7.24.1.3, any other format
+ * string has undefined behavior and traps immediately via a_crash().
+ *
+ * On success, builds a canonical snprintf format "%[.*][L]<spec>" in fmt[8],
+ * writes the parsed precision (or -1 if omitted) to *prec, and returns 0.
+ */
 int __strfrom_parse(const char *format, int *prec, int is_ldbl, char *fmt)
 {
 	const char *p;

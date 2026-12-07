@@ -1,6 +1,13 @@
 #define _GNU_SOURCE
 #include <fenv.h>
 
+/*
+ * On x86_64, floating-point exception masks reside in both the x87 FPU Control
+ * Word (bits 0..5) and SSE MXCSR (bits 7..12), where 0 = trap enabled and
+ * 1 = exception masked.
+ */
+#define MXCSR_EXCEPT_MASK_SHIFT 7
+
 int feenableexcept(int excepts)
 {
 	unsigned short cw;
@@ -14,7 +21,7 @@ int feenableexcept(int excepts)
 		cw &= (unsigned short)~mask;
 		__asm__ __volatile__("fldcw %0" : : "m"(cw));
 		__asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
-		mxcsr &= ~(mask << 7);
+		mxcsr &= ~(mask << MXCSR_EXCEPT_MASK_SHIFT);
 		__asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
 	}
 	return (int)prev;
@@ -33,7 +40,7 @@ int fedisableexcept(int excepts)
 		cw |= (unsigned short)mask;
 		__asm__ __volatile__("fldcw %0" : : "m"(cw));
 		__asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
-		mxcsr |= (mask << 7);
+		mxcsr |= mask << MXCSR_EXCEPT_MASK_SHIFT;
 		__asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
 	}
 	return (int)prev;

@@ -59,6 +59,11 @@ f128_abi_t modff128(f128_abi_t x, f128_abi_t *iptr)
 	return f128_to_abi(frac);
 }
 
+/*
+ * Convert binary128 to signed integer of width (max_bits + 1) using
+ * round-halfway-away-from-zero. Raises FE_INVALID + EDOM if NaN, Inf,
+ * or outside [-2^max_bits, 2^max_bits - 1].
+ */
 static long long f128_to_signed_round(f128_u a, int max_bits, long long min_val)
 {
 	f128_u r;
@@ -74,23 +79,25 @@ static long long f128_to_signed_round(f128_u a, int max_bits, long long min_val)
 	r = __f128_round(a);
 	if (f128_is_zero(r))
 		return 0;
+
 	sign = f128_sign(r);
 	e = f128_exp(r) - F128_EXP_BIAS;
 	ah = (r.hi & F128_FRAC_HI) | F128_IMPLICIT;
 	al = r.lo;
 
+	/* Positive max is 2^max_bits - 1; negative min is exactly -2^max_bits */
 	if (e > max_bits || (e == max_bits && (!sign || (ah & F128_FRAC_HI) || al))) {
 		feraiseexcept(FE_INVALID);
 		errno = EDOM;
 		return min_val;
 	}
-	if (e == max_bits && sign)
+	if (e == max_bits)
 		return min_val;
 
-	if (e <= 48)
-		mag = ah >> (48 - e);
+	if (e <= F128_HI_FRAC_BITS)
+		mag = ah >> (F128_HI_FRAC_BITS - e);
 	else
-		mag = (ah << (e - 48)) | (al >> (112 - e));
+		mag = (ah << (e - F128_HI_FRAC_BITS)) | (al >> (F128_MANT_BITS - e));
 
 	return sign ? -(long long)mag : (long long)mag;
 }
@@ -98,13 +105,13 @@ static long long f128_to_signed_round(f128_u a, int max_bits, long long min_val)
 long lroundf128(f128_abi_t x)
 {
 	return (long)f128_to_signed_round(f128_from_abi(x),
-		(int)(sizeof(long) * 8 - 1), (long long)LONG_MIN);
+		(int)(sizeof(long) * CHAR_BIT - 1), (long long)LONG_MIN);
 }
 
 long long llroundf128(f128_abi_t x)
 {
 	return f128_to_signed_round(f128_from_abi(x),
-		(int)(sizeof(long long) * 8 - 1), LLONG_MIN);
+		(int)(sizeof(long long) * CHAR_BIT - 1), LLONG_MIN);
 }
 
 f128_abi_t sqrtf128(f128_abi_t x)

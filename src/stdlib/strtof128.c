@@ -1,14 +1,25 @@
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <errno.h>
-#include <fenv.h>
-#include <langinfo.h>
 #include <limits.h>
-#include <locale.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 #include "float128_impl.h"
+
+/*
+ * Exact decimal and hexadecimal string-to-_Float128 conversion.
+ *
+ * Decimal multiprecision scaling invariant:
+ *   Significant decimal digits are packed into a circular array x[0..KMAX-1]
+ *   of 9-digit base-10^9 limbs with virtual radix point `rp` digits to the
+ *   right of x[a]'s top digit. After aligning rp to a multiple of 9, we scale
+ *   x[a..z) by powers of two (<< 29 when below 2^112, >> 9 or >> 1 when above
+ *   2^113 - 1) while adjusting binary exponent e2 oppositely until rp == 36
+ *   (4 limbs = B1B_DIG) and the 4 integer limbs lie in [2^112, 2^113 - 1].
+ *
+ *   2^113 - 1 = 10,384,593,717,069,655,257,060,992,658,440,191, which splits
+ *   into the 4 base-10^9 limbs `f128_th` below. Once scaled into that window,
+ *   packing the top 4 limbs yields the normalized 113-bit significand directly,
+ *   and x[a + 4 .. z) gives the exact fractional remainder for IEEE rounding.
+ */
 
 #define B1B_DIG 4
 #define KMAX    2048
@@ -23,58 +34,52 @@ static _Float128 round_pack_f128(int sign, long long exp, uint64_t m_hi,
 {
 	int rmode = fegetround();
 
-	if (exp > 16383) {
+	if (exp > F128_MAX_EXP) {
 		errno = ERANGE;
 		return f128_overflow_val(rmode, sign);
 	}
 
-	if (exp >= -16382) {
-		if (f128_round_up(rmode, sign, (int)(m_lo & 1),
-				half_cmp, rem_nonzero)) {
+	if (exp >= F128_MIN_NORMAL_EXP) {
+		if (f128_round_up(rmode, sign, (int)(m_lo & 1), half_cmp, rem_nonzero)) {
 			if (++m_lo == 0)
 				++m_hi;
-			if (m_hi >= (1ULL << 49)) {
+			if (m_hi >= F128_CARRY_BIT) {
 				m_lo = (m_lo >> 1) | (m_hi << 63);
 				m_hi >>= 1;
 				exp++;
 			}
 		}
-		if (exp > 16383) {
+		if (exp > F128_MAX_EXP) {
 			errno = ERANGE;
 			return f128_overflow_val(rmode, sign);
 		}
 		return f128_pack((sign ? F128_SIGN_BIT : 0) |
-			((uint64_t)(exp + F128_EXP_BIAS) << 48) |
+			((uint64_t)(exp + F128_EXP_BIAS) << F128_HI_FRAC_BITS) |
 			(m_hi & F128_FRAC_HI), m_lo);
 	}
 
-	/* Subnormal or complete underflow */
-	long long shift = -16382 - exp;
+	/* Subnormal or complete underflow: shift right by (-16382 - exp) bits */
+	long long shift = F128_MIN_NORMAL_EXP - exp;
 	int sub_half_cmp = -1;
 	int sub_nonzero = 1;
 
-	if (shift > 114) {
+	if (shift >= F128_MANT_DIG + 1) {
 		m_hi = 0;
 		m_lo = 0;
-	} else if (shift == 114) {
-		m_hi = 0;
-		m_lo = 0;
-	} else if (shift == 113) {
-		int guard = 1; /* bit 112 is guaranteed 1 */
+	} else if (shift == F128_MANT_DIG) {
+		/* Implicit bit (bit 112) becomes the 0.5-ULP guard bit */
 		int sticky = ((m_hi & F128_FRAC_HI) != 0) || (m_lo != 0) || rem_nonzero;
 		sub_half_cmp = sticky ? 1 : 0;
-		sub_nonzero = guard || sticky;
 		m_hi = 0;
 		m_lo = 0;
 	} else {
 		int s = (int)shift;
 		int guard, sticky;
 		if (s <= 64) {
-			guard = (s == 64) ? (int)(m_lo >> 63)
-				: (int)((m_lo >> (s - 1)) & 1);
-			uint64_t mask = (s == 1) ? 0ULL
-				: ((s == 64) ? ((1ULL << 63) - 1)
-				: ((1ULL << (s - 1)) - 1));
+			guard = (s == 64) ? (int)(m_lo >> 63) : (int)((m_lo >> (s - 1)) & 1);
+			uint64_t mask = (s == 1) ? 0
+				: ((s == 64) ? ((UINT64_C(1) << 63) - 1)
+				: ((UINT64_C(1) << (s - 1)) - 1));
 			sticky = ((m_lo & mask) != 0) || rem_nonzero;
 			if (s == 64) {
 				m_lo = m_hi;
@@ -86,7 +91,7 @@ static _Float128 round_pack_f128(int sign, long long exp, uint64_t m_hi,
 		} else {
 			int s2 = s - 64;
 			guard = (int)((m_hi >> (s2 - 1)) & 1);
-			uint64_t mask = (s2 == 1) ? 0ULL : ((1ULL << (s2 - 1)) - 1);
+			uint64_t mask = (s2 == 1) ? 0 : ((UINT64_C(1) << (s2 - 1)) - 1);
 			sticky = ((m_hi & mask) != 0) || (m_lo != 0) || rem_nonzero;
 			m_lo = m_hi >> s2;
 			m_hi = 0;
@@ -106,14 +111,15 @@ static _Float128 round_pack_f128(int sign, long long exp, uint64_t m_hi,
 	return f128_pack((sign ? F128_SIGN_BIT : 0) | m_hi, m_lo);
 }
 
+/* (hi:lo) = (hi:lo) * 10^9 + add using 32-bit halves so 32-bit targets need no __int128 */
 static void u128_mul1e9_add(uint64_t *hi, uint64_t *lo, uint32_t add)
 {
 	uint64_t lo0 = *lo & 0xffffffffULL;
 	uint64_t lo1 = *lo >> 32;
-	uint64_t t0 = lo0 * 1000000000ULL + add;
-	uint64_t t1 = lo1 * 1000000000ULL + (t0 >> 32);
+	uint64_t t0 = lo0 * DEC_RADIX + add;
+	uint64_t t1 = lo1 * DEC_RADIX + (t0 >> 32);
 	*lo = (t0 & 0xffffffffULL) | (t1 << 32);
-	*hi = *hi * 1000000000ULL + (t1 >> 32);
+	*hi = *hi * DEC_RADIX + (t1 >> 32);
 }
 
 static long long scan_exp_str(const char **sp)
@@ -130,7 +136,7 @@ static long long scan_exp_str(const char **sp)
 		return LLONG_MIN;
 
 	for (; (unsigned)(*p - '0') < 10U; p++) {
-		if (y < 1000000000LL)
+		if (y < (long long)DEC_RADIX)
 			y = 10 * y + (*p - '0');
 	}
 	*sp = p;
@@ -139,9 +145,7 @@ static long long scan_exp_str(const char **sp)
 
 static int match_dp(const char *s, const char *dp, size_t dplen)
 {
-	if (dplen == 1)
-		return *s == dp[0];
-	return strncmp(s, dp, dplen) == 0;
+	return dplen == 1 ? (*s == dp[0]) : (strncmp(s, dp, dplen) == 0);
 }
 
 static _Float128 parse_hex_f128(const char **sp, int sign,
@@ -168,13 +172,14 @@ static _Float128 parse_hex_f128(const char **sp, int sign,
 		}
 	}
 
+	/* Keep up to 30 significant hex nibbles (120 bits > 113-bit precision) */
 	for (;;) {
-		unsigned char ch = (unsigned char)*p;
+		unsigned int ch = (unsigned char)*p;
 		int d;
 		if (ch - '0' < 10U) {
-			d = ch - '0';
-		} else if ((ch | 32) - 'a' < 6U) {
-			d = (ch | 32) - 'a' + 10;
+			d = (int)(ch - '0');
+		} else if ((ch | 32U) - 'a' < 6U) {
+			d = (int)((ch | 32U) - 'a' + 10U);
 		} else if (!gotrad && match_dp(p, dp, dplen)) {
 			gotrad = 1;
 			rp = dc;
@@ -196,7 +201,7 @@ static _Float128 parse_hex_f128(const char **sp, int sign,
 	}
 
 	if (!gotdig) {
-		/* Caller backtracks before 'x' so "0" is consumed */
+		/* Caller backtracks before 'x' so leading "0" is consumed */
 		return f128_zero(sign);
 	}
 	*sp = p;
@@ -221,14 +226,13 @@ static _Float128 parse_hex_f128(const char **sp, int sign,
 		return f128_overflow_val(fegetround(), sign);
 	}
 	if (e2 < -20000) {
-		int rmode = fegetround();
-		int up = f128_round_up(rmode, sign, 0, -1, 1);
+		int up = f128_round_up(fegetround(), sign, 0, -1, 1);
 		errno = ERANGE;
-		return f128_pack(sign ? F128_SIGN_BIT : 0, up ? 1ULL : 0ULL);
+		return f128_pack(sign ? F128_SIGN_BIT : 0, up ? 1 : 0);
 	}
 
 	int guard = 0, sticky = extra_nonzero;
-	while (m_hi >= (1ULL << 49)) {
+	while (m_hi >= F128_CARRY_BIT) {
 		if (guard)
 			sticky = 1;
 		guard = (int)(m_lo & 1);
@@ -244,7 +248,7 @@ static _Float128 parse_hex_f128(const char **sp, int sign,
 
 	int rem_nonzero = guard || sticky;
 	int rem_half_cmp = !guard ? -1 : (sticky ? 1 : 0);
-	return round_pack_f128(sign, e2 + 112, m_hi, m_lo,
+	return round_pack_f128(sign, e2 + F128_MANT_BITS, m_hi, m_lo,
 		rem_half_cmp, rem_nonzero);
 }
 
@@ -276,14 +280,12 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 
 	x[0] = 0;
 	for (;;) {
-		unsigned char ch = (unsigned char)*p;
+		unsigned int ch = (unsigned char)*p;
 		if (ch - '0' < 10U) {
 			if (k < KMAX - 4) {
-				if (j)
-					x[k] = x[k] * 10U + (uint32_t)(ch - '0');
-				else
-					x[k] = (uint32_t)(ch - '0');
-				if (++j == 9) {
+				x[k] = j ? (x[k] * 10U + (uint32_t)(ch - '0'))
+					: (uint32_t)(ch - '0');
+				if (++j == DEC_LIMB_DIGITS) {
 					k++;
 					j = 0;
 				}
@@ -328,14 +330,14 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 		return f128_overflow_val(fegetround(), sign);
 	}
 	if (lrp < -5050) {
-		int rmode = fegetround();
-		int up = f128_round_up(rmode, sign, 0, -1, 1);
+		int up = f128_round_up(fegetround(), sign, 0, -1, 1);
 		errno = ERANGE;
-		return f128_pack(sign ? F128_SIGN_BIT : 0, up ? 1ULL : 0ULL);
+		return f128_pack(sign ? F128_SIGN_BIT : 0, up ? 1 : 0);
 	}
 
+	/* Pad final partial 9-digit limb with trailing zeros */
 	if (j) {
-		for (; j < 9; j++)
+		for (; j < DEC_LIMB_DIGITS; j++)
 			x[k] *= 10;
 		k++;
 	}
@@ -347,32 +349,36 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 	while (z > a && !x[z - 1])
 		z--;
 
-	if (rp % 9) {
-		int rpm9 = rp >= 0 ? (int)(rp % 9) : (int)(rp % 9) + 9;
-		uint32_t p10 = p10s[8 - rpm9];
+	/* Align decimal radix point `rp` to limb boundary (multiple of 9 digits) */
+	if (rp % DEC_LIMB_DIGITS) {
+		int rpm9 = rp >= 0 ? (int)(rp % DEC_LIMB_DIGITS)
+			: (int)(rp % DEC_LIMB_DIGITS) + DEC_LIMB_DIGITS;
+		uint32_t p10 = p10s[DEC_LIMB_DIGITS - 1 - rpm9];
 		uint32_t carry = 0;
 		for (k = a; k != z; k++) {
 			uint32_t tmp = x[k] % p10;
 			x[k] = x[k] / p10 + carry;
-			carry = (1000000000U / p10) * tmp;
+			carry = (DEC_RADIX / p10) * tmp;
 			if (k == a && !x[k]) {
 				a = (a + 1) & MASK;
-				rp -= 9;
+				rp -= DEC_LIMB_DIGITS;
 			}
 		}
 		if (carry)
 			x[z++] = carry;
-		rp += 9 - rpm9;
+		rp += DEC_LIMB_DIGITS - rpm9;
 	}
 
-	while (rp < 9 * B1B_DIG || (rp == 9 * B1B_DIG && x[a] < f128_th[0])) {
+	/* Upscale by 2^29 per pass until integer part reaches ~2^112 */
+	while (rp < DEC_LIMB_DIGITS * B1B_DIG ||
+	       (rp == DEC_LIMB_DIGITS * B1B_DIG && x[a] < f128_th[0])) {
 		uint32_t carry = 0;
 		e2 -= 29;
 		for (k = (z - 1) & MASK; ; k = (k - 1) & MASK) {
 			uint64_t tmp = ((uint64_t)x[k] << 29) + carry;
-			if (tmp >= 1000000000ULL) {
-				carry = (uint32_t)(tmp / 1000000000ULL);
-				x[k] = (uint32_t)(tmp % 1000000000ULL);
+			if (tmp >= DEC_RADIX) {
+				carry = (uint32_t)(tmp / DEC_RADIX);
+				x[k] = (uint32_t)(tmp % DEC_RADIX);
 			} else {
 				carry = 0;
 				x[k] = (uint32_t)tmp;
@@ -383,7 +389,7 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 				break;
 		}
 		if (carry) {
-			rp += 9;
+			rp += DEC_LIMB_DIGITS;
 			a = (a - 1) & MASK;
 			if (a == z) {
 				z = (z - 1) & MASK;
@@ -393,6 +399,7 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 		}
 	}
 
+	/* Downscale by 2^9 (coarse) or 2^1 (fine) until integer part <= 2^113 - 1 */
 	for (;;) {
 		uint32_t carry = 0;
 		int sh = 1;
@@ -405,19 +412,19 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 			if (x[k] > f128_th[i])
 				break;
 		}
-		if (i == B1B_DIG && rp == 9 * B1B_DIG)
+		if (i == B1B_DIG && rp == DEC_LIMB_DIGITS * B1B_DIG)
 			break;
-		if (rp > 9 + 9 * B1B_DIG)
+		if (rp > DEC_LIMB_DIGITS * (B1B_DIG + 1))
 			sh = 9;
 		e2 += sh;
 		for (k = a; k != z; k = (k + 1) & MASK) {
 			uint32_t tmp = x[k] & ((1U << sh) - 1U);
 			x[k] = (x[k] >> sh) + carry;
-			carry = (1000000000U >> sh) * tmp;
+			carry = (DEC_RADIX >> sh) * tmp;
 			if (k == a && !x[k]) {
 				a = (a + 1) & MASK;
 				i--;
-				rp -= 9;
+				rp -= DEC_LIMB_DIGITS;
 			}
 		}
 		if (carry) {
@@ -430,6 +437,7 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 		}
 	}
 
+	/* Pack the 4 integer limbs into a 113-bit significand */
 	uint64_t m_hi = 0, m_lo = 0;
 	for (i = 0; i < B1B_DIG; i++) {
 		if (((a + i) & MASK) == z) {
@@ -439,15 +447,16 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 		u128_mul1e9_add(&m_hi, &m_lo, x[(a + i) & MASK]);
 	}
 
+	/* Compare fractional tail x[a + 4 .. z) against 0.5 ULP (5 * 10^8) */
 	int rem_half_cmp = -1;
 	int rem_nonzero = 0;
 	if (((a + B1B_DIG) & MASK) != z) {
 		uint32_t t = x[(a + B1B_DIG) & MASK];
 		int more = (((a + B1B_DIG + 1) & MASK) != z);
-		if (t < 500000000U) {
+		if (t < DEC_HALF_RADIX) {
 			rem_half_cmp = -1;
 			rem_nonzero = (t != 0 || more);
-		} else if (t > 500000000U) {
+		} else if (t > DEC_HALF_RADIX) {
 			rem_half_cmp = 1;
 			rem_nonzero = 1;
 		} else {
@@ -456,19 +465,17 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 		}
 	}
 
-	/* Ensure bit 112 is normalized before round_pack_f128 */
 	if (m_hi || m_lo) {
 		while (!(m_hi & F128_IMPLICIT)) {
 			m_hi = (m_hi << 1) | (m_lo >> 63);
 			m_lo <<= 1;
 			e2--;
-			/* Adjust decimal tail threshold if ever shifted */
 			if (rem_half_cmp > 0)
-				m_lo |= 1ULL;
+				m_lo |= 1;
 		}
 	}
 
-	return round_pack_f128(sign, (long long)e2 + 112, m_hi, m_lo,
+	return round_pack_f128(sign, (long long)e2 + F128_MANT_BITS, m_hi, m_lo,
 		rem_half_cmp, rem_nonzero);
 }
 
@@ -476,24 +483,15 @@ static _Float128 strtof128_impl(const char *restrict nptr,
 	char **restrict endptr, locale_t loc)
 {
 	const char *s = nptr;
-	const char *dp = ".";
-	size_t dplen = 1;
+	const char *dp;
+	size_t dplen;
 	int sign = 0;
 
+	f128_get_radix(loc, &dp, &dplen);
 	if (loc && loc != LC_GLOBAL_LOCALE) {
-		const char *ldp = nl_langinfo_l(RADIXCHAR, loc);
-		if (ldp && *ldp) {
-			dp = ldp;
-			dplen = strlen(ldp);
-		}
 		while (isspace_l((unsigned char)*s, loc))
 			s++;
 	} else {
-		const char *ldp = nl_langinfo(RADIXCHAR);
-		if (ldp && *ldp) {
-			dp = ldp;
-			dplen = strlen(ldp);
-		}
 		while (isspace((unsigned char)*s))
 			s++;
 	}
@@ -520,8 +518,8 @@ static _Float128 strtof128_impl(const char *restrict nptr,
 		s += 3;
 		if (*s == '(') {
 			const char *q = s + 1;
-			while ((unsigned char)*q - '0' < 10U ||
-			       (unsigned char)(*q | 32) - 'a' < 26U ||
+			while ((unsigned)*q - '0' < 10U ||
+			       ((unsigned)*q | 32U) - 'a' < 26U ||
 			       *q == '_')
 				q++;
 			if (*q == ')')
@@ -532,7 +530,7 @@ static _Float128 strtof128_impl(const char *restrict nptr,
 		return f128_nan(sign);
 	}
 
-	/* 0x / 0X hexfloat */
+	/* 0x / 0X hexadecimal floating-point literal */
 	if (s[0] == '0' && (s[1] | 32) == 'x') {
 		const char *hx = s + 2;
 		const char *cur = hx;

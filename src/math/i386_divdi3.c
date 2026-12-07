@@ -2,6 +2,11 @@
 
 #include <stdint.h>
 
+/*
+ * 64-bit integer division/modulo runtime helpers for 32-bit x86 (i386),
+ * allowing libc.so (-nostdlib) to perform uint64_t/int64_t division without
+ * unresolved libgcc symbol dependencies or GOT/TLS relocations.
+ */
 static uint64_t udivmod64(uint64_t n, uint64_t d, uint64_t *rem)
 {
 	uint64_t q = 0, r = 0;

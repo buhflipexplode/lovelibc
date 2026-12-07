@@ -1,5 +1,16 @@
 #include "f128_soft.h"
 
+/*
+ * Circular and inverse circular functions for IEEE-754 binary128.
+ *
+ * sin/cos/tan reduce x modulo pi/2 via __f128_rem_pio2 into |r| <= pi/4 and
+ * evaluate degree-29/28 Taylor kernels in double-quad precision.
+ *
+ * atan/atan2 fold |z| > 1 via atan(z) = pi/2 - atan(1/z), snap z in [0, 1] to
+ * the nearest 1/8 grid point c_k = k/8 (k = 0..8), and evaluate
+ * atan((z - c_k) / (1 + z*c_k)) with |t| <= 1/16 via a degree-33 Taylor series.
+ */
+
 static const f128_u atan_tbl_hi[9] = {
 	F128_C(0x0000000000000000ULL, 0x0000000000000000ULL),
 	F128_C(0x3ffbfd5ba9aac2f6ULL, 0xdc65912f313e7d11ULL),
@@ -27,11 +38,12 @@ static const f128_u atan_tbl_lo[9] = {
 hidden dd128_u __f128_sin_kernel_dd(dd128_u r)
 {
 	dd128_u r2 = __f128_dd_mul(r, r);
-	dd128_u p = { f128_one(0), f128_zero(0) };
-	dd128_u one = { f128_one(0), f128_zero(0) };
+	dd128_u one = dd128_from_q(f128_one(0));
+	dd128_u p = one;
 	int k;
+
 	for (k = 29; k >= 3; k -= 2) {
-		dd128_u d = { __f128_from_i64(k * (k - 1)), f128_zero(0) };
+		dd128_u d = dd128_from_q(__f128_from_i64(k * (k - 1)));
 		p = __f128_dd_sub(one, __f128_dd_div(__f128_dd_mul(p, r2), d));
 	}
 	return __f128_dd_mul(r, p);
@@ -40,46 +52,32 @@ hidden dd128_u __f128_sin_kernel_dd(dd128_u r)
 hidden dd128_u __f128_cos_kernel_dd(dd128_u r)
 {
 	dd128_u r2 = __f128_dd_mul(r, r);
-	dd128_u p = { f128_one(0), f128_zero(0) };
-	dd128_u one = { f128_one(0), f128_zero(0) };
+	dd128_u one = dd128_from_q(f128_one(0));
+	dd128_u p = one;
 	int k;
+
 	for (k = 28; k >= 2; k -= 2) {
-		dd128_u d = { __f128_from_i64(k * (k - 1)), f128_zero(0) };
+		dd128_u d = dd128_from_q(__f128_from_i64(k * (k - 1)));
 		p = __f128_dd_sub(one, __f128_dd_div(__f128_dd_mul(p, r2), d));
 	}
 	return p;
 }
 
-hidden void __f128_sincos_dd(f128_u x, dd128_u *s_out, dd128_u *c_out)
+static void __f128_sincos_dd(f128_u x, dd128_u *s_out, dd128_u *c_out)
 {
 	f128_u rhi, rlo;
 	int n = __f128_rem_pio2(x, &rhi, &rlo);
 	dd128_u r = { rhi, rlo };
 	dd128_u sk = __f128_sin_kernel_dd(r);
 	dd128_u ck = __f128_cos_kernel_dd(r);
-	switch (n & 3) {
-	case 0:
-		*s_out = sk;
-		*c_out = ck;
-		break;
-	case 1:
-		*s_out = ck;
-		*c_out = (dd128_u){ f128_neg(sk.hi), f128_neg(sk.lo) };
-		break;
-	case 2:
-		*s_out = (dd128_u){ f128_neg(sk.hi), f128_neg(sk.lo) };
-		*c_out = (dd128_u){ f128_neg(ck.hi), f128_neg(ck.lo) };
-		break;
-	default:
-		*s_out = (dd128_u){ f128_neg(ck.hi), f128_neg(ck.lo) };
-		*c_out = sk;
-		break;
-	}
+
+	f128_sincos_quadrant(n, sk, ck, s_out, c_out);
 }
 
 hidden void __f128_sincos(f128_u x, f128_u *s, f128_u *c)
 {
 	dd128_u sd, cd;
+
 	if (!f128_is_finite(x)) {
 		*s = __f128_domain(x);
 		*c = *s;
@@ -91,58 +89,68 @@ hidden void __f128_sincos(f128_u x, f128_u *s, f128_u *c)
 		return;
 	}
 	__f128_sincos_dd(x, &sd, &cd);
-	*s = __f128_add(sd.hi, sd.lo);
-	*c = __f128_add(cd.hi, cd.lo);
+	*s = dd128_sum(sd);
+	*c = dd128_sum(cd);
 }
 
 hidden f128_u __f128_sin(f128_u x)
 {
 	dd128_u sd, cd;
-	if (!f128_is_finite(x)) return __f128_domain(x);
-	if (f128_is_zero(x)) return x;
-	if (__f128_lt(f128_abs(x), __f128_ldexp(f128_one(0), -58))) return x;
+
+	if (!f128_is_finite(x))
+		return __f128_domain(x);
+	if (f128_is_zero(x) || __f128_lt(f128_abs(x), __f128_ldexp(f128_one(0), -58)))
+		return x;
 	__f128_sincos_dd(x, &sd, &cd);
-	return __f128_add(sd.hi, sd.lo);
+	return dd128_sum(sd);
 }
 
-hidden f128_u __f128_cos(f128_u x)
+static f128_u __f128_cos(f128_u x)
 {
 	dd128_u sd, cd;
-	if (!f128_is_finite(x)) return __f128_domain(x);
-	if (f128_is_zero(x)) return f128_one(0);
+
+	if (!f128_is_finite(x))
+		return __f128_domain(x);
+	if (f128_is_zero(x))
+		return f128_one(0);
 	__f128_sincos_dd(x, &sd, &cd);
-	return __f128_add(cd.hi, cd.lo);
+	return dd128_sum(cd);
 }
 
 hidden f128_u __f128_tan(f128_u x)
 {
-	dd128_u sd, cd, q;
-	if (!f128_is_finite(x)) return __f128_domain(x);
-	if (f128_is_zero(x)) return x;
-	if (__f128_lt(f128_abs(x), __f128_ldexp(f128_one(0), -58))) return x;
+	dd128_u sd, cd;
+
+	if (!f128_is_finite(x))
+		return __f128_domain(x);
+	if (f128_is_zero(x) || __f128_lt(f128_abs(x), __f128_ldexp(f128_one(0), -58)))
+		return x;
 	__f128_sincos_dd(x, &sd, &cd);
-	q = __f128_dd_div(sd, cd);
-	return __f128_add(q.hi, q.lo);
+	return dd128_sum(__f128_dd_div(sd, cd));
 }
 
+/* Evaluate atan(z) for z in [0, 1] in double-quad precision */
 static dd128_u atan_unit_dd(dd128_u z)
 {
 	int k = (int)__f128_to_double(__f128_round(__f128_ldexp(z.hi, 3)));
 	f128_u ck;
+	dd128_u one = dd128_from_q(f128_one(0));
 	dd128_u num, den, t, t2, s;
+	int i;
 
-	if (k < 0) k = 0;
-	if (k > 8) k = 8;
+	if (k < 0)
+		k = 0;
+	if (k > 8)
+		k = 8;
 	ck = __f128_ldexp(__f128_from_i64(k), -3);
-	num = __f128_dd_sub(z, (dd128_u){ ck, f128_zero(0) });
+	num = __f128_dd_sub(z, dd128_from_q(ck));
 	den = __f128_dd_add_q(__f128_dd_mul_q(z, ck), f128_one(0));
 	t = __f128_dd_div(num, den);
 
 	t2 = __f128_dd_mul(t, t);
 	s = (dd128_u){ f128_zero(0), f128_zero(0) };
-	for (int i = 33; i >= 1; i -= 2) {
-		dd128_u invk = __f128_dd_div((dd128_u){ f128_one(0), f128_zero(0) },
-			(dd128_u){ __f128_from_i64(i), f128_zero(0) });
+	for (i = 33; i >= 1; i -= 2) {
+		dd128_u invk = __f128_dd_div(one, dd128_from_q(__f128_from_i64(i)));
 		s = __f128_dd_sub(invk, __f128_dd_mul(t2, s));
 	}
 	return __f128_dd_add((dd128_u){ atan_tbl_hi[k], atan_tbl_lo[k] },
@@ -157,42 +165,40 @@ static dd128_u atan_dd(f128_u x)
 
 	if (__f128_gt(ax, f128_one(0))) {
 		inv = 1;
-		z = __f128_dd_div((dd128_u){ f128_one(0), f128_zero(0) },
-			(dd128_u){ ax, f128_zero(0) });
+		z = __f128_dd_div(dd128_from_q(f128_one(0)), dd128_from_q(ax));
 	} else {
-		z = (dd128_u){ ax, f128_zero(0) };
+		z = dd128_from_q(ax);
 	}
 
 	res = atan_unit_dd(z);
 	if (inv)
 		res = __f128_dd_sub((dd128_u){ F128_PI_2_HI, F128_PI_2_LO }, res);
-	if (sx) {
-		res.hi = f128_neg(res.hi);
-		res.lo = f128_neg(res.lo);
-	}
-	return res;
+	return sx ? dd128_neg(res) : res;
 }
 
-hidden f128_u __f128_atan(f128_u x)
+static f128_u __f128_atan(f128_u x)
 {
-	dd128_u r;
-	if (f128_is_nan(x)) return f128_canon_nan(x);
-	if (f128_is_zero(x)) return x;
+	if (f128_is_nan(x))
+		return f128_canon_nan(x);
+	if (f128_is_zero(x))
+		return x;
 	if (f128_is_inf(x))
 		return f128_copysign(F128_PI_2_HI, x);
-	r = atan_dd(x);
-	return __f128_add(r.hi, r.lo);
+	return dd128_sum(atan_dd(x));
 }
 
 hidden f128_u __f128_atan2(f128_u y, f128_u x)
 {
 	int sx, sy;
+	f128_u ax, ay;
 	dd128_u q, a, r;
+
 	if (f128_is_nan(y) || f128_is_nan(x)) {
 		if (f128_is_snan(y) || f128_is_snan(x))
 			feraiseexcept(FE_INVALID);
 		return f128_is_nan(y) ? f128_quiet_nan(y) : f128_quiet_nan(x);
 	}
+
 	sx = f128_sign(x);
 	sy = f128_sign(y);
 	if (f128_is_zero(y))
@@ -208,44 +214,50 @@ hidden f128_u __f128_atan2(f128_u y, f128_u x)
 	if (f128_is_inf(y))
 		return f128_copysign(F128_PI_2_HI, y);
 
-	{
-		f128_u ax = f128_abs(x), ay = f128_abs(y);
-		if (__f128_gt(ay, ax)) {
-			q = __f128_dd_div((dd128_u){ ax, f128_zero(0) },
-				(dd128_u){ ay, f128_zero(0) });
-			a = __f128_dd_sub((dd128_u){ F128_PI_2_HI, F128_PI_2_LO },
-				atan_unit_dd(q));
-		} else {
-			q = __f128_dd_div((dd128_u){ ay, f128_zero(0) },
-				(dd128_u){ ax, f128_zero(0) });
-			a = atan_unit_dd(q);
-		}
-		r = sx ? __f128_dd_sub((dd128_u){ F128_PI_HI, F128_PI_LO }, a) : a;
+	ax = f128_abs(x);
+	ay = f128_abs(y);
+	if (__f128_gt(ay, ax)) {
+		q = __f128_dd_div(dd128_from_q(ax), dd128_from_q(ay));
+		a = __f128_dd_sub((dd128_u){ F128_PI_2_HI, F128_PI_2_LO }, atan_unit_dd(q));
+	} else {
+		q = __f128_dd_div(dd128_from_q(ay), dd128_from_q(ax));
+		a = atan_unit_dd(q);
 	}
-	return f128_copysign(__f128_add(r.hi, r.lo), y);
+	r = sx ? __f128_dd_sub((dd128_u){ F128_PI_HI, F128_PI_LO }, a) : a;
+	return f128_copysign(dd128_sum(r), y);
 }
 
-hidden f128_u __f128_asin(f128_u x)
+static f128_u __f128_asin(f128_u x)
 {
 	f128_u ax = f128_abs(x), one = f128_one(0), d, s;
-	if (f128_is_nan(x)) return f128_canon_nan(x);
-	if (f128_is_zero(x)) return x;
-	if (__f128_gt(ax, one)) return __f128_domain(x);
-	if (__f128_eq(ax, one)) return f128_copysign(F128_PI_2_HI, x);
+
+	if (f128_is_nan(x))
+		return f128_canon_nan(x);
+	if (f128_is_zero(x))
+		return x;
+	if (__f128_gt(ax, one))
+		return __f128_domain(x);
+	if (__f128_eq(ax, one))
+		return f128_copysign(F128_PI_2_HI, x);
 	/* (1 - |x|) * (1 + |x|) avoids catastrophic cancellation near +-1 */
 	d = __f128_mul(__f128_sub(one, ax), __f128_add(one, ax));
 	s = __f128_sqrt(d);
 	return __f128_atan2(x, s);
 }
 
-hidden f128_u __f128_acos(f128_u x)
+static f128_u __f128_acos(f128_u x)
 {
 	f128_u ax = f128_abs(x), one = f128_one(0), half = f128_half(0);
 	f128_u s1, s2;
-	if (f128_is_nan(x)) return f128_canon_nan(x);
-	if (__f128_gt(ax, one)) return __f128_domain(x);
-	if (__f128_eq(x, one)) return f128_zero(0);
-	if (__f128_eq(x, f128_one(1))) return F128_PI_HI;
+
+	if (f128_is_nan(x))
+		return f128_canon_nan(x);
+	if (__f128_gt(ax, one))
+		return __f128_domain(x);
+	if (__f128_eq(x, one))
+		return f128_zero(0);
+	if (__f128_eq(x, f128_one(1)))
+		return F128_PI_HI;
 	/* acos(x) = 2 * atan2(sqrt((1 - x)/2), sqrt((1 + x)/2)) */
 	s1 = __f128_sqrt(__f128_mul(half, __f128_sub(one, x)));
 	s2 = __f128_sqrt(__f128_mul(half, __f128_add(one, x)));

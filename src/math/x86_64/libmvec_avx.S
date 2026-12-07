@@ -1,4 +1,18 @@
-/* Vector math wrappers for x86_64 256-bit AVX1 ABI */
+/*
+ * SysV x86-64 Vector Function ABI wrappers — 256-bit AVX (<isa> = 'c').
+ *
+ * Mangled name grammar: _ZGVcN<vlen><params>_<fn>
+ *   vlen = 4 for double (%ymm0 = 4x64b), vlen = 8 for float (%ymm0 = 8x32b).
+ *
+ * Calling convention notes:
+ *   - Dynamic 32-byte stack alignment (`and $-32, %rsp`) + `vzeroupper` before
+ *     calling scalar libm @PLT functions avoid AVX-to-legacy-SSE transition
+ *     penalties while preserving caller %rbp and %rbx.
+ *   - Because AVX1 lacks 256-bit integer vector operations, pointer-vector
+ *     arguments in `_ZGVcN*vvv_sincos*` are passed in 128-bit XMM pairs rather
+ *     than YMM registers: for 8-lane `_ZGVcN8vvv_sincosf`, the 8 sin* and 8 cos*
+ *     64-bit pointers span %xmm1..%xmm7 plus 16 bytes at 16(%rbp).
+ */
 
 .text
 

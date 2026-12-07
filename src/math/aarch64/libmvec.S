@@ -1,4 +1,21 @@
-/* Vector math wrappers for AArch64 AdvSIMD Vector PCS */
+/*
+ * Arm AArch64 Vector Procedure Call Standard (VPCS) math wrappers (<isa> = 'n').
+ *
+ * Mangled name grammar: _ZGVnN<vlen><params>_<fn>
+ *   'n'  : AArch64 AdvSIMD (NEON) unmasked ('N') vector ABI
+ *   vlen : 2 lanes for double (q0 = 2x64b), 4 or 2 lanes for float (q0 = 4x32b
+ *          or d0 = 2x32b)
+ *   params: 'v' = unary, 'vv' = binary
+ *
+ * Calling convention notes (AAELF64 / VPCS):
+ *   - Every VPCS symbol is marked `.variant_pcs` so the dynamic linker enforces
+ *     lazy-binding safety for extended vector register state.
+ *   - Under VPCS, full 128-bit registers v8..v23 (q8..q23) are callee-saved,
+ *     whereas standard scalar AAPCS64 functions (`bl \fn`) only preserve the
+ *     low 64 bits d8..d15 and may clobber upper lanes of v8..v15 as well as
+ *     all of v16..v23. A64_VPCS_SAVE / A64_VPCS_RESTORE therefore spill and
+ *     restore all 16 full-width q8..q23 registers around scalar libm calls.
+ */
 
 .text
 

@@ -1,6 +1,12 @@
 #define _GNU_SOURCE
 #include "complex_impl.h"
 
+/*
+ * Base-10 complex logarithm clog10(z) = log10(|z|) + i * atan2(Im(z), Re(z)) / ln(10).
+ * Near the unit circle (0.5 <= max(|x|,|y|) <= 1.5), evaluates 0.5 * log1p(|z|^2 - 1)
+ * using (big - 1)*(big + 1) + small^2 in extended precision to prevent loss of
+ * significance when |z| ~= 1.
+ */
 #define LN10_L     2.302585092994045684017991454684364208L
 #define LN10_D     2.30258509299404568402
 #define PI_LN10    1.36437635384184134749

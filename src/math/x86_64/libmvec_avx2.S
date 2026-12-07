@@ -1,4 +1,17 @@
-/* Vector math wrappers for x86_64 256-bit AVX2 ABI */
+/*
+ * SysV x86-64 Vector Function ABI wrappers — 256-bit AVX2 (<isa> = 'd').
+ *
+ * Mangled name grammar: _ZGVdN<vlen><params>_<fn>
+ *   vlen = 4 for double (%ymm0 = 4x64b), vlen = 8 for float (%ymm0 = 8x32b).
+ *
+ * Calling convention notes:
+ *   - Unlike AVX1 ('c'), AVX2 ('d') passes 64-bit pointer vectors in full
+ *     256-bit YMM registers: `_ZGVdN4vvv_sincos` receives sinp/cosp pointers
+ *     in %ymm1/%ymm2, and `_ZGVdN8vvv_sincosf` receives 8 sinp pointers in
+ *     (%ymm1, %ymm2) and 8 cosp pointers in (%ymm3, %ymm4).
+ *   - `vzeroupper` is issued before scalar @PLT calls (and before returning
+ *     from void `sincos` / `sincosf`) to avoid AVX/SSE state transition stalls.
+ */
 
 .text
 

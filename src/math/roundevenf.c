@@ -10,21 +10,15 @@ float roundevenf(float x)
 	int f;
 	uint32_t mask, half, frac;
 
-	if (exp >= 0x7f + 23) {
-		if (absx > (0xffU << 23))
-			return x + x;
-		return x;
-	}
+	if (exp >= 0x7f + 23)
+		return absx > (0xffU << 23) ? x + x : x;
 	if (exp < 0x7f - 1) {
 		u.i = sign;
 		return u.f;
 	}
 	if (exp == 0x7f - 1) {
-		if ((absx & ((1U << 23) - 1)) == 0) {
-			u.i = sign;
-			return u.f;
-		}
-		u.i = sign | (0x7fU << 23);
+		u.i = (absx & ((1U << 23) - 1)) == 0
+			? sign : (sign | (0x7fU << 23));
 		return u.f;
 	}
 
@@ -37,7 +31,6 @@ float roundevenf(float x)
 
 	if (frac > half || (frac == half && (ix & (1U << f))))
 		ix += 1U << f;
-	ix &= ~mask;
-	u.i = ix;
+	u.i = ix & ~mask;
 	return u.f;
 }

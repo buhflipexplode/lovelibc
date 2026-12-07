@@ -2,6 +2,14 @@
 #include <fenv.h>
 #include "libc.h"
 
+/*
+ * x87 FCW masks exceptions in bits 0..5 (0 = trap unmasked, 1 = masked).
+ * When SSE is present (AT_HWCAP CPUID EDX bit 25), mirror the mask into MXCSR
+ * bits 7..12 so scalar/vector SSE instructions honor the same trap mask.
+ */
+#define HWCAP_I386_SSE          (1U << 25)
+#define MXCSR_EXCEPT_MASK_SHIFT 7
+
 int feenableexcept(int excepts)
 {
 	unsigned short cw;
@@ -14,9 +22,9 @@ int feenableexcept(int excepts)
 	if (mask) {
 		cw &= (unsigned short)~mask;
 		__asm__ __volatile__("fldcw %0" : : "m"(cw));
-		if (__hwcap & 0x02000000U) {
+		if (__hwcap & HWCAP_I386_SSE) {
 			__asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
-			mxcsr &= ~(mask << 7);
+			mxcsr &= ~(mask << MXCSR_EXCEPT_MASK_SHIFT);
 			__asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
 		}
 	}
@@ -35,9 +43,9 @@ int fedisableexcept(int excepts)
 	if (mask) {
 		cw |= (unsigned short)mask;
 		__asm__ __volatile__("fldcw %0" : : "m"(cw));
-		if (__hwcap & 0x02000000U) {
+		if (__hwcap & HWCAP_I386_SSE) {
 			__asm__ __volatile__("stmxcsr %0" : "=m"(mxcsr));
-			mxcsr |= (mask << 7);
+			mxcsr |= mask << MXCSR_EXCEPT_MASK_SHIFT;
 			__asm__ __volatile__("ldmxcsr %0" : : "m"(mxcsr));
 		}
 	}

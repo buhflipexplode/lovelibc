@@ -9,6 +9,22 @@
 #include "features.h"
 #include "libm.h"
 
+/*
+ * Portable IEEE-754 binary128 (_Float128) software arithmetic and ABI layer.
+ *
+ * On x86_64 and i386, _Float128 is passed in SSE/memory via compiler __float128
+ * while long double is 80-bit x87 extended precision. On AArch64 and RISC-V64,
+ * long double is already IEEE-754 binary128 (LDBL_MANT_DIG == 113).
+ *
+ * Unpacked word representation in f128_u { lo, hi }:
+ *   hi[63]    : 1-bit sign (0 = positive, 1 = negative)
+ *   hi[62:48] : 15-bit biased exponent (bias 16383 = 0x3fff;
+ *               0 = zero/subnormal, 0x7fff = infinity/NaN)
+ *   hi[47:0]  : upper 48 explicit fraction bits (implicit 1 at hi[48])
+ *   lo[63:0]  : lower 64 explicit fraction bits (112 total fraction bits,
+ *               113-bit significand precision)
+ */
+
 #if defined(__clang__) && defined(__is_identifier)
 # if !__is_identifier(_Float128)
 #  define F128_HAS_BUILTIN_KEYWORD 1
@@ -36,6 +52,7 @@ typedef struct {
 	uint64_t hi;
 } f128_u;
 
+/* Double-quad (unevaluated sum hi + lo, ~226 bits of precision) */
 typedef struct {
 	f128_u hi;
 	f128_u lo;
@@ -43,14 +60,29 @@ typedef struct {
 
 #define F128_C(h, l) ((f128_u){ (l), (h) })
 
-#define F128_EXP_BIAS    16383
-#define F128_SIGN_BIT    (1ULL << 63)
-#define F128_EXP_MASK    0x7fffULL
-#define F128_FRAC_HI     ((1ULL << 48) - 1)
-#define F128_IMPLICIT    (1ULL << 48)
-#define F128_INF_HI      0x7fff000000000000ULL
-#define F128_NAN_HI      0x7fff800000000000ULL
+/* IEEE-754 binary128 bit-layout constants */
+#define F128_MANT_BITS       112
+#define F128_PREC_BITS       113
+#define F128_HI_FRAC_BITS    48
+#define F128_EXP_BITS        15
+#define F128_EXP_BIAS        0x3fff
+#define F128_EXP_INF_NAN     0x7fff
+#define F128_MAX_EXP         16383
+#define F128_MIN_NORMAL_EXP  (-16382)
 
+#define F128_SIGN_BIT        (UINT64_C(1) << 63)
+#define F128_EXP_MASK        UINT64_C(0x7fff)
+#define F128_FRAC_HI         ((UINT64_C(1) << F128_HI_FRAC_BITS) - 1)
+#define F128_IMPLICIT        (UINT64_C(1) << F128_HI_FRAC_BITS)
+#define F128_CARRY_BIT       (UINT64_C(1) << (F128_HI_FRAC_BITS + 1))
+#define F128_QNAN_BIT        (UINT64_C(1) << (F128_HI_FRAC_BITS - 1))
+
+#define F128_ONE_HI          ((uint64_t)F128_EXP_BIAS << F128_HI_FRAC_BITS)
+#define F128_INF_HI          (F128_EXP_MASK << F128_HI_FRAC_BITS)
+#define F128_NAN_HI          (F128_INF_HI | F128_QNAN_BIT)
+#define F128_MAX_HI          (((F128_EXP_MASK - 1) << F128_HI_FRAC_BITS) | F128_FRAC_HI)
+
+/* C23 integer-rounding direction codes (matching <math.h> FP_INT_*) */
 #ifndef FP_INT_UPWARD
 #define FP_INT_UPWARD            0
 #define FP_INT_DOWNWARD          1
@@ -62,8 +94,8 @@ typedef struct {
 static inline f128_u f128_from_abi(f128_abi_t f)
 {
 	uint64_t w[2];
-	memcpy(w, &f, 16);
-#if __BYTE_ORDER == 1234
+	memcpy(w, &f, sizeof w);
+#if __BYTE_ORDER == __LITTLE_ENDIAN
 	return (f128_u){ w[0], w[1] };
 #else
 	return (f128_u){ w[1], w[0] };
@@ -74,21 +106,21 @@ static inline f128_abi_t f128_to_abi(f128_u u)
 {
 	uint64_t w[2];
 	f128_abi_t f;
-#if __BYTE_ORDER == 1234
+#if __BYTE_ORDER == __LITTLE_ENDIAN
 	w[0] = u.lo;
 	w[1] = u.hi;
 #else
 	w[0] = u.hi;
 	w[1] = u.lo;
 #endif
-	memcpy(&f, w, 16);
+	memcpy(&f, w, sizeof f);
 	return f;
 }
 
 static inline void cf128_from_abi(cf128_abi_t c, f128_u *re, f128_u *im)
 {
 	f128_abi_t parts[2];
-	memcpy(parts, &c, 32);
+	memcpy(parts, &c, sizeof parts);
 	*re = f128_from_abi(parts[0]);
 	*im = f128_from_abi(parts[1]);
 }
@@ -99,7 +131,7 @@ static inline cf128_abi_t cf128_to_abi(f128_u re, f128_u im)
 	cf128_abi_t c;
 	parts[0] = f128_to_abi(re);
 	parts[1] = f128_to_abi(im);
-	memcpy(&c, parts, 32);
+	memcpy(&c, parts, sizeof c);
 	return c;
 }
 
@@ -110,17 +142,17 @@ static inline int f128_sign(f128_u a)
 
 static inline int f128_exp(f128_u a)
 {
-	return (int)((a.hi >> 48) & F128_EXP_MASK);
+	return (int)((a.hi >> F128_HI_FRAC_BITS) & F128_EXP_MASK);
 }
 
 static inline int f128_is_nan(f128_u a)
 {
-	return f128_exp(a) == 0x7fff && (((a.hi & F128_FRAC_HI) | a.lo) != 0);
+	return f128_exp(a) == F128_EXP_INF_NAN && (((a.hi & F128_FRAC_HI) | a.lo) != 0);
 }
 
 static inline int f128_is_snan(f128_u a)
 {
-	return f128_is_nan(a) && !(a.hi & (1ULL << 47));
+	return f128_is_nan(a) && !(a.hi & F128_QNAN_BIT);
 }
 
 static inline int f128_is_inf(f128_u a)
@@ -135,7 +167,20 @@ static inline int f128_is_zero(f128_u a)
 
 static inline int f128_is_finite(f128_u a)
 {
-	return f128_exp(a) != 0x7fff;
+	return f128_exp(a) != F128_EXP_INF_NAN;
+}
+
+static inline int f128_is_pos_one(f128_u a)
+{
+	return a.hi == F128_ONE_HI && a.lo == 0;
+}
+
+static inline f128_u f128_pack_raw(int sign, int exp, uint64_t frac_hi, uint64_t lo)
+{
+	return (f128_u){
+		lo,
+		(sign ? F128_SIGN_BIT : 0) | ((uint64_t)exp << F128_HI_FRAC_BITS) | (frac_hi & F128_FRAC_HI)
+	};
 }
 
 static inline f128_u f128_zero(int sign)
@@ -155,7 +200,7 @@ static inline f128_u f128_nan(int sign)
 
 static inline f128_u f128_quiet_nan(f128_u a)
 {
-	return (f128_u){ a.lo, a.hi | (1ULL << 47) };
+	return (f128_u){ a.lo, a.hi | F128_QNAN_BIT };
 }
 
 static inline f128_u f128_canon_nan(f128_u a)
@@ -182,17 +227,27 @@ static inline f128_u f128_copysign(f128_u x, f128_u y)
 
 static inline f128_u f128_one(int sign)
 {
-	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | (16383ULL << 48) };
+	return f128_pack_raw(sign, F128_EXP_BIAS, 0, 0);
 }
 
 static inline f128_u f128_half(int sign)
 {
-	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | (16382ULL << 48) };
+	return f128_pack_raw(sign, F128_EXP_BIAS - 1, 0, 0);
 }
 
 static inline f128_u f128_two(int sign)
 {
-	return (f128_u){ 0, (sign ? F128_SIGN_BIT : 0) | (16384ULL << 48) };
+	return f128_pack_raw(sign, F128_EXP_BIAS + 1, 0, 0);
+}
+
+static inline dd128_u dd128_from_q(f128_u hi)
+{
+	return (dd128_u){ hi, f128_zero(0) };
+}
+
+static inline dd128_u dd128_neg(dd128_u a)
+{
+	return (dd128_u){ f128_neg(a.hi), f128_neg(a.lo) };
 }
 
 hidden f128_u __f128_domain(f128_u a);
@@ -200,20 +255,22 @@ hidden f128_u __f128_pole(int sign);
 hidden f128_u __f128_overflow(int sign);
 hidden f128_u __f128_underflow(f128_u x);
 
-hidden f128_u __f128_round_pack(int sign, int32_t exp, uint64_t sh, uint64_t sl,
-	uint64_t tail, int sticky);
 hidden f128_u __f128_add(f128_u a, f128_u b);
 hidden f128_u __f128_sub(f128_u a, f128_u b);
 hidden f128_u __f128_mul(f128_u a, f128_u b);
 hidden f128_u __f128_div(f128_u a, f128_u b);
 hidden f128_u __f128_fma(f128_u a, f128_u b, f128_u c);
 hidden f128_u __f128_sqrt(f128_u a);
-hidden int __f128_cmp(f128_u a, f128_u b, int *unordered);
 hidden int __f128_eq(f128_u a, f128_u b);
 hidden int __f128_lt(f128_u a, f128_u b);
 hidden int __f128_le(f128_u a, f128_u b);
 hidden int __f128_gt(f128_u a, f128_u b);
 hidden int __f128_ge(f128_u a, f128_u b);
+
+static inline f128_u dd128_sum(dd128_u a)
+{
+	return __f128_add(a.hi, a.lo);
+}
 
 hidden f128_u __f128_from_i64(int64_t v);
 hidden f128_u __f128_from_u64(uint64_t v);
@@ -246,40 +303,46 @@ hidden int __f128_rem_pio2(f128_u a, f128_u *rhi, f128_u *rlo);
 
 hidden f128_u __f128_exp(f128_u a);
 hidden f128_u __f128_exp_dd(dd128_u x);
-hidden f128_u __f128_exp2(f128_u a);
 hidden f128_u __f128_expm1(f128_u a);
 hidden dd128_u __f128_log_dd(f128_u a);
+hidden dd128_u __f128_dd_log(dd128_u z);
 hidden f128_u __f128_log(f128_u a);
-hidden f128_u __f128_log2(f128_u a);
-hidden f128_u __f128_log10(f128_u a);
 hidden f128_u __f128_log1p(f128_u a);
-hidden f128_u __f128_pow(f128_u x, f128_u y);
 hidden f128_u __f128_hypot(f128_u x, f128_u y);
-hidden f128_u __f128_cbrt(f128_u x);
 
 hidden f128_u __f128_sin(f128_u x);
-hidden f128_u __f128_cos(f128_u x);
 hidden void __f128_sincos(f128_u x, f128_u *s, f128_u *c);
-hidden void __f128_sincos_dd(f128_u x, dd128_u *s_out, dd128_u *c_out);
 hidden dd128_u __f128_sin_kernel_dd(dd128_u r);
 hidden dd128_u __f128_cos_kernel_dd(dd128_u r);
 hidden f128_u __f128_tan(f128_u x);
-hidden f128_u __f128_atan(f128_u x);
 hidden f128_u __f128_atan2(f128_u y, f128_u x);
-hidden f128_u __f128_asin(f128_u x);
-hidden f128_u __f128_acos(f128_u x);
+
+/* Rotate kernel (sin(r), cos(r)) by n * (pi/2) according to quadrant n mod 4 */
+static inline void f128_sincos_quadrant(int n, dd128_u sk, dd128_u ck,
+	dd128_u *s_out, dd128_u *c_out)
+{
+	switch (n & 3) {
+	case 0:
+		*s_out = sk;
+		*c_out = ck;
+		break;
+	case 1:
+		*s_out = ck;
+		*c_out = dd128_neg(sk);
+		break;
+	case 2:
+		*s_out = dd128_neg(sk);
+		*c_out = dd128_neg(ck);
+		break;
+	default:
+		*s_out = dd128_neg(ck);
+		*c_out = sk;
+		break;
+	}
+}
 
 hidden f128_u __f128_sinh(f128_u x);
 hidden f128_u __f128_cosh(f128_u x);
-hidden f128_u __f128_tanh(f128_u x);
-hidden f128_u __f128_asinh(f128_u x);
-hidden f128_u __f128_acosh(f128_u x);
-hidden f128_u __f128_atanh(f128_u x);
-
-hidden f128_u __f128_erf(f128_u x);
-hidden f128_u __f128_erfc(f128_u x);
-hidden f128_u __f128_lgamma(f128_u x);
-hidden f128_u __f128_tgamma(f128_u x);
 
 hidden f128_u __f128_j0(f128_u x);
 hidden f128_u __f128_j1(f128_u x);
@@ -288,6 +351,7 @@ hidden f128_u __f128_y0(f128_u x);
 hidden f128_u __f128_y1(f128_u x);
 hidden f128_u __f128_yn(int n, f128_u x);
 
+/* Double-quad mathematical constants (~226-bit precision) */
 #define F128_PI_HI          F128_C(0x4000921fb54442d1ULL, 0x8469898cc51701b8ULL)
 #define F128_PI_LO          F128_C(0x3f8dcd129024e088ULL, 0xa67cc74020bbea64ULL)
 #define F128_PI_2_HI        F128_C(0x3fff921fb54442d1ULL, 0x8469898cc51701b8ULL)

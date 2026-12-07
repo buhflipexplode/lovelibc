@@ -1,4 +1,15 @@
-/* Vector math wrappers for x86_64 512-bit AVX-512F ABI */
+/*
+ * SysV x86-64 Vector Function ABI wrappers — 512-bit AVX-512F (<isa> = 'e').
+ *
+ * Mangled name grammar: _ZGVeN<vlen><params>_<fn>
+ *   vlen = 8 for double (%zmm0 = 8x64b), vlen = 16 for float (%zmm0 = 16x32b).
+ *
+ * Calling convention notes:
+ *   - Stack frames are aligned to 64 bytes (`and $-64, %rsp`) for ZMM spills.
+ *   - For `_ZGVeN8vvv_sincos`, 8 sin* and 8 cos* pointers arrive in %zmm1/%zmm2;
+ *     for `_ZGVeN16vvv_sincosf`, 16 sin* pointers arrive in (%zmm1, %zmm2) and
+ *     16 cos* pointers in (%zmm3, %zmm4).
+ */
 
 .text
 

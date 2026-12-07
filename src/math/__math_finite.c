@@ -1,6 +1,10 @@
 #define _GNU_SOURCE
 #include <math.h>
 
+/*
+ * Compatibility entry points for binaries compiled with -ffinite-math-only
+ * against older math headers that redirected calls to __<fn>_finite symbols.
+ */
 #define FINITE_1(name) \
 	double __##name##_finite(double x) { return name(x); }
 #define FINITE_1F(name) \
