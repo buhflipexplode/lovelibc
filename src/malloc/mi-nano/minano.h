@@ -64,8 +64,9 @@
 #define MI_GLOBAL_WARM_BUDGET   16U
 #define MI_GLOBAL_MAX_FREE_SEGS 16U
 
-#define MI_REMOTE_BATCH_SLOTS 32
-#define MI_REMOTE_BATCH_MAX   32
+#define MI_XFREE_NORMAL       0U
+#define MI_XFREE_FULL         1U
+#define MI_XFREE_QUEUED       2U
 
 #if UINTPTR_MAX > UINT32_MAX
 #define MI_PTR_64             1
@@ -74,7 +75,16 @@
 #define MI_BMAP_MASK          63U
 #define MI_SUM_GROUP_SHIFT    0U
 #define MI_SUM_GROUP_WORDS    1U
-#define MI_SEG_BMAP_BYTES     (8UL * 1024UL * 1024UL)
+#define MI_SEG_VA_BITS        56U
+#define MI_SEG_L2_BITS        17U
+#define MI_SEG_L1_SHIFT       (MI_SEG_SHIFT + MI_SEG_L2_BITS)
+#define MI_SEG_L1_LEN         (1UL << (MI_SEG_VA_BITS - MI_SEG_L1_SHIFT))
+#define MI_SEG_L1_BYTES       (MI_SEG_L1_LEN * sizeof(uintptr_t *))
+#define MI_SEG_L2_SEGS        (1UL << MI_SEG_L2_BITS)
+#define MI_SEG_L2_MASK        (MI_SEG_L2_SEGS - 1UL)
+#define MI_SEG_L2_WORDS       (MI_SEG_L2_SEGS / MI_BMAP_BITS)
+#define MI_SEG_L2_BYTES       (MI_SEG_L2_WORDS * sizeof(uintptr_t))
+#define MI_SEG_BMAP_BYTES     MI_SEG_L1_BYTES
 #define mi_ctz_bmap(x)        ((unsigned)__builtin_ctzll(x))
 #define mi_popcnt_bmap(x)     ((uint32_t)__builtin_popcountll(x))
 #else
@@ -90,6 +100,11 @@
 #endif
 
 typedef uintptr_t mi_bmap_t;
+#if MI_PTR_64
+typedef mi_bmap_t *mi_seg_bmap_root_t;
+#else
+typedef mi_bmap_t mi_seg_bmap_root_t;
+#endif
 #define MI_BMAP_ONE           ((mi_bmap_t)1)
 #define MI_SLICE_BMAP_WORDS   (4096U / MI_BMAP_BITS)
 
@@ -144,9 +159,11 @@ typedef struct mi_page {
 	uint8_t slice_cnt;
 	uint8_t lead_offset;
 
-	/* Cache Line 2: Wait-free remote-free word summary mask & inflight guard (64 bytes) */
+	/* Cache Line 2: Wait-free remote-free word summary mask, inflight guard & full-page state */
 	mi_bmap_t xfree_summary __attribute__((__aligned__(64)));
 	uintptr_t xfree_inflight;
+	struct mi_page *xfree_next;
+	uint32_t xfree_state;
 } __attribute__((__aligned__(64))) mi_page_t;
 
 typedef char mi_chk_page_sz[sizeof(mi_page_t) == 192 ? 1 : -1];
@@ -160,6 +177,8 @@ typedef struct mi_segment {
 	struct mi_segment *prev;
 	struct mi_segment *all_next;
 	struct mi_segment *all_prev;
+	struct mi_segment *avail_next;
+	struct mi_segment *avail_prev;
 	uint32_t free_slices;
 	uint32_t dirty_slices;
 	uint32_t used_slices;
@@ -167,18 +186,12 @@ typedef struct mi_segment {
 	size_t map_base;
 	size_t map_size;
 	uint8_t is_warm_empty;
+	uint8_t avail_bin;
 	mi_page_t pages[MI_SLICES_PER_SEG] __attribute__((__aligned__(256)));
 } __attribute__((__aligned__(256))) mi_segment_t;
 
 typedef char mi_chk_seg_pages[offsetof(mi_segment_t, pages) == 256 ? 1 : -1];
 typedef char mi_chk_seg_end[sizeof(mi_segment_t) <= MI_SEG_BMAP_OFF ? 1 : -1];
-
-typedef struct {
-	mi_page_t *page;
-	mi_bmap_t mask;
-	uint32_t word_idx;
-	uint32_t count;
-} mi_remote_batch_t;
 
 typedef struct {
 	uint16_t top;
@@ -193,14 +206,18 @@ typedef struct mi_heap {
 	uintptr_t fast_seg;
 	mi_mag_hdr_t mag_hdr[MI_MAG_BINS] __attribute__((__aligned__(32)));
 	uint32_t seg_count;
+	uint32_t avail_mask;
 	volatile int slice_lock[1];
 	uint8_t need_trim;
 	mi_segment_t *seg_head;
+	mi_segment_t *cur_seg;
+	mi_segment_t *avail_bins[MI_SLICES_PER_SEG];
 	struct mi_heap *next_heap;
 	struct mi_heap *prev_heap;
 	mi_page_t *pages[MI_BIN_COUNT];
 	mi_page_t *pages_tail[MI_BIN_COUNT];
-	mi_remote_batch_t remote_batch[MI_REMOTE_BATCH_SLOTS];
+	mi_page_t *delayed_xfree __attribute__((__aligned__(64)));
+	mi_page_t *delayed_xfree_spans;
 	uintptr_t mag_slots[MI_MAG_BINS][MI_MAG_SLOTS] __attribute__((__aligned__(64)));
 } __attribute__((__aligned__(64))) mi_heap_t;
 
@@ -229,7 +246,7 @@ struct mi_tunings {
 	int init;
 };
 
-extern hidden mi_bmap_t *__minano_seg_bmap;
+extern hidden mi_seg_bmap_root_t *__minano_seg_bmap;
 extern hidden volatile int __minano_heaps_lock[1];
 extern hidden volatile int __minano_seg_lock[1];
 extern hidden volatile int __minano_huge_lock[1];
@@ -261,7 +278,7 @@ static inline void mi_huge_unlock(void)  { UNLOCK(__minano_huge_lock); }
 struct mallinfo2;
 hidden void __minano_global_init(void);
 hidden void __minano_ensure_tune(void);
-hidden void __minano_flush_thread_batches(mi_heap_t *h);
+hidden int __minano_seg_bmap_set(uintptr_t seg_addr);
 hidden void __minano_reclaim_abandoned(mi_heap_t *adopt_heap, int purge_dirty, size_t *trimmed_bytes);
 hidden void __minano_trim_heap_pages(mi_heap_t *h, size_t *trimmed_bytes);
 hidden void __minano_trim_other_heaps(mi_heap_t *caller, size_t *trimmed_bytes);
@@ -289,10 +306,49 @@ static inline uint64_t mi_rotr64(uint64_t x, unsigned r)
 static inline int mi_va_can_be_seg(uintptr_t v)
 {
 #if MI_PTR_64
-	return (v >> 47) == 0;
+	return (v >> MI_SEG_VA_BITS) == 0;
 #else
 	(void)v;
 	return 1;
+#endif
+}
+
+static inline int mi_seg_bmap_test(uintptr_t v)
+{
+	if (MI_UNLIKELY(!mi_va_can_be_seg(v)))
+		return 0;
+#if MI_PTR_64
+	mi_bmap_t *const *l1 = __atomic_load_n(&__minano_seg_bmap, __ATOMIC_ACQUIRE);
+	if (MI_UNLIKELY(!l1))
+		return 0;
+	const mi_bmap_t *leaf = __atomic_load_n(&l1[v >> MI_SEG_L1_SHIFT], __ATOMIC_ACQUIRE);
+	if (MI_UNLIKELY(!leaf))
+		return 0;
+	size_t l2_idx = (v >> MI_SEG_SHIFT) & MI_SEG_L2_MASK;
+	return (int)((__atomic_load_n(&leaf[l2_idx >> MI_BMAP_SHIFT], __ATOMIC_RELAXED) >>
+		(l2_idx & MI_BMAP_MASK)) & 1U);
+#else
+	const mi_bmap_t *bmap = __atomic_load_n(&__minano_seg_bmap, __ATOMIC_ACQUIRE);
+	size_t seg_idx = v >> MI_SEG_SHIFT;
+	return bmap && ((__atomic_load_n(&bmap[seg_idx >> MI_BMAP_SHIFT], __ATOMIC_RELAXED) >>
+		(seg_idx & MI_BMAP_MASK)) & 1U);
+#endif
+}
+
+static inline void mi_seg_bmap_clear(uintptr_t seg_addr)
+{
+#if MI_PTR_64
+	mi_bmap_t **l1 = __minano_seg_bmap;
+	mi_bmap_t *leaf = l1 ? __atomic_load_n(&l1[seg_addr >> MI_SEG_L1_SHIFT], __ATOMIC_RELAXED) : 0;
+	if (leaf) {
+		size_t l2_idx = (seg_addr >> MI_SEG_SHIFT) & MI_SEG_L2_MASK;
+		__atomic_fetch_and(&leaf[l2_idx >> MI_BMAP_SHIFT],
+			~(MI_BMAP_ONE << (l2_idx & MI_BMAP_MASK)), __ATOMIC_RELEASE);
+	}
+#else
+	size_t idx = seg_addr >> MI_SEG_SHIFT;
+	__atomic_fetch_and(&__minano_seg_bmap[idx >> MI_BMAP_SHIFT],
+		~(MI_BMAP_ONE << (idx & MI_BMAP_MASK)), __ATOMIC_RELEASE);
 #endif
 }
 
@@ -318,13 +374,23 @@ static inline uintptr_t mi_free_tag(uintptr_t ptr, uint64_t secret)
 
 static inline uint64_t mi_enc_slot(uintptr_t next, uint32_t idx, const void *slot, uint64_t key)
 {
-	uint64_t raw = ((uint64_t)next << 16) | (uint64_t)(uint16_t)idx;
+	uintptr_t seg_base = (uintptr_t)slot & MI_SEG_MASK;
+	uint32_t next_q = next ? (uint32_t)((next - seg_base) >> 4) : 0U;
+	uint64_t raw = ((uint64_t)next_q << 16) | (uint64_t)(uint16_t)idx;
 	return mi_rotl64(raw, 17) ^ key ^ ((uintptr_t)slot >> 4);
 }
 
 static inline uint64_t mi_dec_slot_raw(uint64_t enc, const void *slot, uint64_t key)
 {
 	return mi_rotr64(enc ^ key ^ ((uintptr_t)slot >> 4), 17);
+}
+
+static inline uintptr_t mi_dec_slot_next(uint64_t raw, const void *slot)
+{
+	uint64_t next_q = raw >> 16;
+	if (MI_UNLIKELY((next_q >> 17) != 0))
+		return UINTPTR_MAX;
+	return next_q ? (((uintptr_t)slot & MI_SEG_MASK) + ((uintptr_t)next_q << 4)) : 0;
 }
 
 static inline mi_bmap_t *mi_seg_owner_bmap(mi_segment_t *seg, size_t slice_idx)
