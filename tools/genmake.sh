@@ -82,6 +82,10 @@ collect_inputs() {
 			[ -f "$f" ] || continue
 			printf 'B %s\n' "${f#$srcdir/}"
 		done
+		for f in "$srcdir/$d"/*.h; do
+			[ -f "$f" ] || continue
+			printf 'LH %s %s\n' "$d" "${f#$srcdir/}"
+		done
 		if [ -d "$srcdir/$d/$ARCH" ]; then
 			for ext in s S c; do
 				for f in "$srcdir/$d/$ARCH"/*."$ext"; do
@@ -210,6 +214,10 @@ $1 == "B" {
 		base_src[obj] = src
 		base_objs[++n_base] = obj
 	}
+	next
+}
+$1 == "LH" {
+	dir_hdrs[$2] = dir_hdrs[$2] " $(srcdir)/" $3
 	next
 }
 $1 == "HA" {
@@ -355,8 +363,7 @@ END {
 	extra_dep["obj/crt/rcrt1.o"] = " $(srcdir)/src/internal/dynlink.h $(srcdir)/arch/$(ARCH)/reloc.h $(srcdir)/arch/$(ARCH)/crt_arch.h $(srcdir)/ldso/dlstart.c"
 	extra_dep["obj/crt/crt1.o"] = " $(srcdir)/arch/$(ARCH)/crt_arch.h"
 	extra_dep["obj/crt/Scrt1.o"] = " $(srcdir)/arch/$(ARCH)/crt_arch.h"
-	extra_dep["obj/ldso/dlstart.lo"] = " $(srcdir)/src/internal/dynlink.h $(srcdir)/arch/$(ARCH)/reloc.h $(srcdir)/arch/$(ARCH)/crt_arch.h"
-	extra_dep["obj/ldso/dynlink.lo"] = " $(srcdir)/src/internal/dynlink.h $(srcdir)/arch/$(ARCH)/reloc.h"
+	extra_dep["obj/ldso/dlstart.lo"] = " $(srcdir)/arch/$(ARCH)/crt_arch.h"
 
 	# Emit rules for LIBC_OBJS (.o and .lo)
 	for (i = 1; i <= n_libc; i++) {
@@ -365,6 +372,7 @@ END {
 		src = obj_src[o]
 		ext = ext_of(src)
 		bn = basename(o)
+		sub_dir = dirname(o); sub("^obj/", "", sub_dir)
 
 		flags = ""
 		if (src in is_opt) flags = flags " -O3"
@@ -372,7 +380,7 @@ END {
 		if (bn in nossp || index(src, "src/malloc/") == 1) flags = flags " $(CFLAGS_NOSSP)"
 
 		deps = "$(srcdir)/" src
-		if (ext == "c") deps = deps " $(GENH) $(IMPH)"
+		if (ext == "c") deps = deps " $(GENH) $(IMPH)" dir_hdrs[sub_dir]
 		deps = deps " obj/.dirs"
 
 		# .o rule
@@ -399,7 +407,7 @@ END {
 		ext = ext_of(src)
 		flags = " $(CFLAGS_NOSSP) -fPIC"
 		deps = "$(srcdir)/" src
-		if (ext == "c") deps = deps " $(GENH) $(IMPH)"
+		if (ext == "c") deps = deps " $(GENH) $(IMPH) $(srcdir)/src/internal/dynlink.h $(srcdir)/arch/$(ARCH)/reloc.h" dir_hdrs["ldso"]
 		deps = deps " obj/.dirs"
 		printf "%s: %s%s\n", lo, deps, extra_dep[lo]
 		if (ext == "s" && add_cfi == "yes") {

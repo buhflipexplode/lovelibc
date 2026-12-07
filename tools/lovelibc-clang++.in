@@ -8,7 +8,7 @@ if [ -L "$self" ] && command -v readlink >/dev/null 2>&1; then
     self_resolved="$(readlink -f "$self" 2>/dev/null || true)"
     [ -n "$self_resolved" ] && self="$self_resolved"
 fi
-thisdir="`cd "$(dirname "$self")"; pwd`"
+thisdir="$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)"
 
 cxx=
 cc_rest=
@@ -21,7 +21,10 @@ for tok in $raw_cc; do
             *) cxx="clang++" ;;
         esac
     else
-        cc_rest="$cc_rest $tok"
+        case "$tok" in
+            -fuse-ld=*|--ld-path=*) ;;
+            *) cc_rest="$cc_rest $tok" ;;
+        esac
     fi
 done
 set +f
