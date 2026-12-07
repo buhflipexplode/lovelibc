@@ -172,6 +172,25 @@ host dynamic linker and C library and may render the system unusable.
 
 
 
+Allocator Selection
+-------------------
+
+By default, lovelibc builds with the mi-nano allocator
+(--with-malloc=mi-nano), a page-sharded per-thread allocator with
+out-of-band metadata, interior-pointer and cross-thread double-free
+trapping, and a 32 MiB process-wide cap on cached empty segments.
+
+To build with musl's mallocng or legacy oldmalloc instead, pass
+--with-malloc=mallocng or --with-malloc=oldmalloc to configure:
+
+    /path/to/lovelibc/configure --with-malloc=mallocng ...
+
+Static binaries that only call malloc or calloc without free or other
+heap routines continue to link the minimal bump allocator
+(lite_malloc) automatically regardless of the selected allocator.
+
+
+
 Notes on Dynamic Linking
 ------------------------
 
@@ -205,8 +224,8 @@ Coexistence, Compatibility Links, and Sysroot Packaging
 To populate a drop-in compatibility sysroot with relative loader and
 shared library SONAME symlinks (ld-linux-*.so.* / ld-linux.so.2,
 libc.so.6, libm.so.6, libpthread.so.0, libdl.so.2, librt.so.1,
-libresolv.so.2, libmvec.so.1, libanl.so.1, libutil.so.1 -> libc.so),
-optionally run:
+libresolv.so.2, libmvec.so.1, libanl.so.1, libutil.so.1,
+libcrypt.so.1 -> libc.so), optionally run:
 
     make install-compat-links DESTDIR=/path/to/sysroot
 
