@@ -348,6 +348,10 @@ END {
 	# Extra dependencies from original Makefile
 	extra_dep["obj/src/internal/version.o"] = " obj/src/internal/version.h"
 	extra_dep["obj/src/internal/version.lo"] = " obj/src/internal/version.h"
+	extra_dep["obj/src/unistd/closefrom.o"] = " $(srcdir)/src/internal/closefrom_impl.h"
+	extra_dep["obj/src/unistd/closefrom.lo"] = " $(srcdir)/src/internal/closefrom_impl.h"
+	extra_dep["obj/src/process/posix_spawn.o"] = " $(srcdir)/src/internal/closefrom_impl.h"
+	extra_dep["obj/src/process/posix_spawn.lo"] = " $(srcdir)/src/internal/closefrom_impl.h"
 	extra_dep["obj/crt/rcrt1.o"] = " $(srcdir)/src/internal/dynlink.h $(srcdir)/arch/$(ARCH)/reloc.h $(srcdir)/arch/$(ARCH)/crt_arch.h $(srcdir)/ldso/dlstart.c"
 	extra_dep["obj/crt/crt1.o"] = " $(srcdir)/arch/$(ARCH)/crt_arch.h"
 	extra_dep["obj/crt/Scrt1.o"] = " $(srcdir)/arch/$(ARCH)/crt_arch.h"
