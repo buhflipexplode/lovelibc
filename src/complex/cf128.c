@@ -18,20 +18,25 @@ cf128_abi_t csqrtf128(cf128_abi_t z)
 		return cf128_to_abi(f128_inf(0), y);
 	}
 	if (f128_is_nan(x)) {
-		return cf128_to_abi(f128_nan(0), f128_nan(0));
+		f128_u q = f128_canon_nan(x);
+		if (f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
+		return cf128_to_abi(q, q);
 	}
 	if (f128_is_inf(x)) {
 		if (f128_is_nan(y)) {
+			f128_u q = f128_canon_nan(y);
 			if (f128_sign(x))
-				return cf128_to_abi(f128_nan(0), f128_inf(0));
-			return cf128_to_abi(f128_inf(0), f128_nan(0));
+				return cf128_to_abi(q, f128_inf(0));
+			return cf128_to_abi(f128_inf(0), q);
 		}
 		if (f128_sign(x))
 			return cf128_to_abi(f128_zero(0), f128_copysign(f128_inf(0), y));
 		return cf128_to_abi(f128_inf(0), f128_copysign(f128_zero(0), y));
 	}
 	if (f128_is_nan(y)) {
-		return cf128_to_abi(f128_nan(0), f128_nan(0));
+		f128_u q = f128_canon_nan(y);
+		return cf128_to_abi(q, q);
 	}
 	if (f128_is_zero(x) && f128_is_zero(y)) {
 		return cf128_to_abi(f128_zero(0), y);
@@ -80,13 +85,18 @@ static void clog_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 		return;
 	}
 	if (f128_is_inf(x) || f128_is_inf(y)) {
+		if (f128_is_snan(x) || f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
 		*re_out = f128_inf(0);
 		*im_out = __f128_atan2(y, x);
 		return;
 	}
 	if (f128_is_nan(x) || f128_is_nan(y)) {
-		*re_out = f128_nan(0);
-		*im_out = f128_nan(0);
+		f128_u q = f128_is_nan(x) ? f128_canon_nan(x) : f128_canon_nan(y);
+		if (f128_is_snan(x) || f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
+		*re_out = q;
+		*im_out = q;
 		return;
 	}
 
@@ -153,6 +163,8 @@ static void cexp_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 	if (f128_is_inf(x)) {
 		if (f128_sign(x)) {
 			if (!f128_is_finite(y)) {
+				if (f128_is_snan(y))
+					feraiseexcept(FE_INVALID);
 				*re_out = f128_zero(0);
 				*im_out = f128_zero(0);
 				return;
@@ -168,7 +180,8 @@ static void cexp_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 			return;
 		}
 		if (!f128_is_finite(y)) {
-			if (f128_is_inf(y)) feraiseexcept(FE_INVALID);
+			if (f128_is_inf(y) || f128_is_snan(y))
+				feraiseexcept(FE_INVALID);
 			*re_out = f128_inf(0);
 			*im_out = f128_nan(0);
 			return;
@@ -179,17 +192,21 @@ static void cexp_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 		return;
 	}
 	if (f128_is_nan(x)) {
+		f128_u q = f128_canon_nan(x);
 		if (f128_is_zero(y)) {
-			*re_out = x;
+			*re_out = q;
 			*im_out = y;
 		} else {
-			*re_out = f128_nan(0);
-			*im_out = f128_nan(0);
+			if (f128_is_snan(y))
+				feraiseexcept(FE_INVALID);
+			*re_out = q;
+			*im_out = q;
 		}
 		return;
 	}
 	if (!f128_is_finite(y)) {
-		if (f128_is_inf(y)) feraiseexcept(FE_INVALID);
+		if (f128_is_inf(y) || f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
 		*re_out = f128_nan(0);
 		*im_out = f128_nan(0);
 		return;
@@ -231,7 +248,8 @@ static void ccosh_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 			return;
 		}
 		if (f128_is_inf(x) && !f128_is_finite(y)) {
-			if (f128_is_inf(y)) feraiseexcept(FE_INVALID);
+			if (f128_is_inf(y) || f128_is_snan(y))
+				feraiseexcept(FE_INVALID);
 			*re_out = f128_inf(0);
 			*im_out = f128_nan(0);
 			return;
@@ -243,16 +261,19 @@ static void ccosh_parts(f128_u x, f128_u y, f128_u *re_out, f128_u *im_out)
 			return;
 		}
 		if (f128_is_zero(x)) {
-			if (f128_is_inf(y)) feraiseexcept(FE_INVALID);
+			if (f128_is_inf(y) || f128_is_snan(y))
+				feraiseexcept(FE_INVALID);
 			*re_out = f128_nan(0);
 			*im_out = f128_zero(0);
 			return;
 		}
 		if (f128_is_nan(x) && f128_is_zero(y)) {
-			*re_out = x;
+			*re_out = f128_canon_nan(x);
 			*im_out = f128_zero(0);
 			return;
 		}
+		if (f128_is_snan(x) || f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
 		*re_out = f128_nan(0);
 		*im_out = f128_nan(0);
 		return;
@@ -297,19 +318,24 @@ cf128_abi_t csinf128(cf128_abi_t z)
 		if (f128_is_zero(x))
 			return cf128_to_abi(x, y);
 		if (!f128_is_finite(x)) {
-			if (f128_is_inf(x)) feraiseexcept(FE_INVALID);
+			if (f128_is_inf(x) || f128_is_snan(x))
+				feraiseexcept(FE_INVALID);
 			return cf128_to_abi(f128_nan(0), f128_inf(0));
 		}
 		__f128_sincos(x, &sx, &cx);
 		return cf128_to_abi(__f128_mul(f128_inf(0), sx), __f128_mul(y, cx));
 	}
 	if (f128_is_nan(y)) {
+		f128_u q = f128_canon_nan(y);
 		if (f128_is_zero(x))
-			return cf128_to_abi(x, f128_nan(0));
-		return cf128_to_abi(f128_nan(0), f128_nan(0));
+			return cf128_to_abi(x, q);
+		if (f128_is_snan(x))
+			feraiseexcept(FE_INVALID);
+		return cf128_to_abi(q, q);
 	}
 	if (!f128_is_finite(x)) {
-		if (f128_is_inf(x)) feraiseexcept(FE_INVALID);
+		if (f128_is_inf(x) || f128_is_snan(x))
+			feraiseexcept(FE_INVALID);
 		return cf128_to_abi(f128_nan(0), f128_nan(0));
 	}
 	__f128_sincos(x, &sx, &cx);
@@ -326,20 +352,24 @@ cf128_abi_t ctanf128(cf128_abi_t z)
 	cf128_from_abi(z, &x, &y);
 
 	if (f128_is_inf(y)) {
-		f128_u twox = f128_is_finite(x) ? __f128_ldexp(x, 1) : x;
 		if (f128_is_finite(x))
-			__f128_sincos(twox, &sx, &cx);
-		else
+			__f128_sincos(__f128_ldexp(x, 1), &sx, &cx);
+		else {
+			if (f128_is_snan(x))
+				feraiseexcept(FE_INVALID);
 			sx = f128_zero(0);
+		}
 		return cf128_to_abi(f128_copysign(f128_zero(0), sx), f128_one(f128_sign(y)));
 	}
 	if (!f128_is_finite(x)) {
-		if (f128_is_inf(x) && f128_is_finite(y))
+		if ((f128_is_inf(x) && f128_is_finite(y)) || f128_is_snan(x) || f128_is_snan(y))
 			feraiseexcept(FE_INVALID);
 		return cf128_to_abi(f128_nan(0), f128_nan(0));
 	}
-	if (f128_is_nan(y))
-		return cf128_to_abi(f128_nan(0), f128_nan(0));
+	if (f128_is_nan(y)) {
+		f128_u q = f128_canon_nan(y);
+		return cf128_to_abi(q, q);
+	}
 	if (f128_is_zero(y))
 		return cf128_to_abi(__f128_tan(x), y);
 
@@ -367,7 +397,8 @@ cf128_abi_t cpowf128(cf128_abi_t x_in, cf128_abi_t y_in)
 	cf128_from_abi(x_in, &xr, &xi);
 	cf128_from_abi(y_in, &yr, &yi);
 
-	if (f128_is_zero(yr) && f128_is_zero(yi))
+	if (f128_is_zero(yr) && f128_is_zero(yi) &&
+	    !f128_is_snan(xr) && !f128_is_snan(xi))
 		return cf128_to_abi(f128_one(0), f128_zero(0));
 	if (f128_is_zero(xr) && f128_is_zero(xi) && f128_is_finite(yr) && f128_is_finite(yi)) {
 		if (__f128_gt(yr, f128_zero(0)))
@@ -378,8 +409,11 @@ cf128_abi_t cpowf128(cf128_abi_t x_in, cf128_abi_t y_in)
 		}
 	}
 	clog_parts(xr, xi, &lr, &li);
-	if (f128_is_nan(lr) || f128_is_nan(li) || f128_is_nan(yr) || f128_is_nan(yi))
+	if (f128_is_nan(lr) || f128_is_nan(li) || f128_is_nan(yr) || f128_is_nan(yi)) {
+		if (f128_is_snan(yr) || f128_is_snan(yi))
+			feraiseexcept(FE_INVALID);
 		return cf128_to_abi(f128_nan(0), f128_nan(0));
+	}
 	/* (yr + i*yi) * (lr + i*li) */
 	pr = __f128_fma(yr, lr, f128_neg(__f128_mul(yi, li)));
 	pi = __f128_fma(yr, li, __f128_mul(yi, lr));

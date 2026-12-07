@@ -91,7 +91,7 @@ static void unpack_norm(f128_u a, int *sign, int32_t *exp, uint64_t *hi, uint64_
 hidden f128_u __f128_domain(f128_u a)
 {
 	if (f128_is_nan(a))
-		return f128_quiet_nan(a);
+		return f128_canon_nan(a);
 	feraiseexcept(FE_INVALID);
 	errno = EDOM;
 	return f128_nan(0);
@@ -626,7 +626,7 @@ hidden f128_u __f128_sqrt(f128_u a)
 	uint64_t ah, al, rh = 0, rl = 0, qh = 0, ql = 0, tail;
 
 	if (f128_is_nan(a))
-		return f128_quiet_nan(a);
+		return f128_canon_nan(a);
 	if (f128_is_zero(a))
 		return a;
 	if (f128_sign(a))
@@ -1054,7 +1054,7 @@ hidden f128_u __f128_frexp(f128_u a, int *eptr)
 	uint64_t ah, al;
 	if (f128_exp(a) == 0x7fff || f128_is_zero(a)) {
 		*eptr = 0;
-		return a;
+		return f128_is_nan(a) ? f128_canon_nan(a) : a;
 	}
 	unpack_norm(a, &sa, &ea, &ah, &al);
 	*eptr = (int)(ea - F128_EXP_BIAS + 1);
@@ -1071,7 +1071,9 @@ hidden f128_u __f128_ldexp(f128_u a, int n)
 	int64_t eres;
 	uint64_t ah, al;
 	f128_u r;
-	if (f128_exp(a) == 0x7fff || f128_is_zero(a) || n == 0)
+	if (f128_exp(a) == 0x7fff)
+		return f128_is_nan(a) ? f128_canon_nan(a) : a;
+	if (f128_is_zero(a) || n == 0)
 		return a;
 	unpack_norm(a, &sa, &ea, &ah, &al);
 	eres = (int64_t)ea + n;
@@ -1096,8 +1098,9 @@ hidden f128_u __f128_modf(f128_u a, f128_u *iptr)
 	int exp = f128_exp(a), sa = f128_sign(a);
 	f128_u t;
 	if (f128_is_nan(a)) {
-		*iptr = a;
-		return a;
+		f128_u q = f128_canon_nan(a);
+		*iptr = q;
+		return q;
 	}
 	if (f128_is_inf(a)) {
 		*iptr = a;
@@ -1121,7 +1124,7 @@ hidden f128_u __f128_fmod(f128_u a, f128_u b)
 	if (f128_is_nan(a) || f128_is_nan(b))
 		return propagate_nan2(a, b);
 	if (f128_is_inf(a) || f128_is_zero(b))
-		return __f128_domain(f128_nan(0));
+		return __f128_domain(f128_zero(0));
 	if (f128_is_zero(a) || f128_is_inf(b))
 		return a;
 

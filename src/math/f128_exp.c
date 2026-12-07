@@ -184,7 +184,7 @@ hidden f128_u __f128_exp_dd(dd128_u x)
 
 hidden f128_u __f128_exp(f128_u a)
 {
-	if (f128_is_nan(a)) return f128_quiet_nan(a);
+	if (f128_is_nan(a)) return f128_canon_nan(a);
 	if (f128_is_zero(a)) return f128_one(0);
 	if (f128_is_inf(a)) return f128_sign(a) ? f128_zero(0) : a;
 	if (__f128_gt(a, __f128_from_i64(11357)))
@@ -201,7 +201,7 @@ hidden f128_u __f128_exp2(f128_u a)
 	int j;
 	dd128_u r, pr, tbl, v;
 
-	if (f128_is_nan(a)) return f128_quiet_nan(a);
+	if (f128_is_nan(a)) return f128_canon_nan(a);
 	if (f128_is_zero(a)) return f128_one(0);
 	if (f128_is_inf(a)) return f128_sign(a) ? f128_zero(0) : a;
 	if (__f128_ge(a, __f128_from_i64(16384)))
@@ -226,7 +226,7 @@ hidden f128_u __f128_exp2(f128_u a)
 
 hidden f128_u __f128_expm1(f128_u a)
 {
-	if (f128_is_nan(a)) return f128_quiet_nan(a);
+	if (f128_is_nan(a)) return f128_canon_nan(a);
 	if (f128_is_zero(a)) return a;
 	if (f128_is_inf(a)) return f128_sign(a) ? f128_one(1) : a;
 	if (__f128_lt(f128_abs(a), __f128_ldexp(f128_one(0), -7))) {
@@ -308,7 +308,7 @@ hidden dd128_u __f128_log_dd(f128_u a)
 hidden f128_u __f128_log(f128_u a)
 {
 	dd128_u r;
-	if (f128_is_nan(a)) return f128_quiet_nan(a);
+	if (f128_is_nan(a)) return f128_canon_nan(a);
 	if (f128_is_zero(a)) return __f128_pole(1);
 	if (f128_sign(a)) return __f128_domain(a);
 	if (f128_is_inf(a)) return a;
@@ -320,7 +320,7 @@ hidden f128_u __f128_log(f128_u a)
 hidden f128_u __f128_log2(f128_u a)
 {
 	dd128_u l, r;
-	if (f128_is_nan(a)) return f128_quiet_nan(a);
+	if (f128_is_nan(a)) return f128_canon_nan(a);
 	if (f128_is_zero(a)) return __f128_pole(1);
 	if (f128_sign(a)) return __f128_domain(a);
 	if (f128_is_inf(a)) return a;
@@ -335,7 +335,7 @@ hidden f128_u __f128_log2(f128_u a)
 hidden f128_u __f128_log10(f128_u a)
 {
 	dd128_u l, r;
-	if (f128_is_nan(a)) return f128_quiet_nan(a);
+	if (f128_is_nan(a)) return f128_canon_nan(a);
 	if (f128_is_zero(a)) return __f128_pole(1);
 	if (f128_sign(a)) return __f128_domain(a);
 	if (f128_is_inf(a)) return a;
@@ -349,7 +349,7 @@ hidden f128_u __f128_log1p(f128_u a)
 {
 	f128_u minus1 = f128_one(1);
 	dd128_u xp1, r;
-	if (f128_is_nan(a)) return f128_quiet_nan(a);
+	if (f128_is_nan(a)) return f128_canon_nan(a);
 	if (f128_is_zero(a)) return a;
 	if (__f128_eq(a, minus1)) return __f128_pole(1);
 	if (__f128_lt(a, minus1)) return __f128_domain(a);
@@ -373,10 +373,15 @@ hidden f128_u __f128_pow(f128_u x, f128_u y)
 	dd128_u lnx, p;
 	f128_u magx, magy, r;
 
-	if (f128_is_zero(y)) return f128_one(0);
-	if (__f128_eq(x, f128_one(0))) return f128_one(0);
-	if (f128_is_nan(x) || f128_is_nan(y))
+	if (f128_is_zero(y))
+		return f128_is_snan(x) ? f128_canon_nan(x) : f128_one(0);
+	if (__f128_eq(x, f128_one(0)) && !f128_is_snan(y))
+		return f128_one(0);
+	if (f128_is_nan(x) || f128_is_nan(y)) {
+		if (f128_is_snan(x) || f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
 		return f128_is_nan(x) ? f128_quiet_nan(x) : f128_quiet_nan(y);
+	}
 
 	sx = f128_sign(x);
 	sy = f128_sign(y);
@@ -425,10 +430,16 @@ hidden f128_u __f128_hypot(f128_u x, f128_u y)
 {
 	int32_t ex, ey, shift;
 	f128_u sx, sy, s;
-	if (f128_is_inf(x) || f128_is_inf(y))
+	if (f128_is_inf(x) || f128_is_inf(y)) {
+		if (f128_is_snan(x) || f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
 		return f128_inf(0);
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
-	if (f128_is_nan(y)) return f128_quiet_nan(y);
+	}
+	if (f128_is_nan(x) || f128_is_nan(y)) {
+		if (f128_is_snan(x) || f128_is_snan(y))
+			feraiseexcept(FE_INVALID);
+		return f128_is_nan(x) ? f128_quiet_nan(x) : f128_quiet_nan(y);
+	}
 	x = f128_abs(x);
 	y = f128_abs(y);
 	if (f128_is_zero(x)) return y;
@@ -450,6 +461,7 @@ hidden f128_u __f128_cbrt(f128_u x)
 {
 	int sx, e, rem, i;
 	f128_u m, y, three;
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (!f128_is_finite(x) || f128_is_zero(x)) return x;
 	sx = f128_sign(x);
 	x = f128_abs(x);

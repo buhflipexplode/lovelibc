@@ -5,7 +5,7 @@ hidden f128_u __f128_sinh(f128_u x)
 	int sx;
 	f128_u ax, em, half = f128_half(0), r;
 
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (f128_is_zero(x) || f128_is_inf(x)) return x;
 	sx = f128_sign(x);
 	ax = f128_abs(x);
@@ -29,7 +29,7 @@ hidden f128_u __f128_cosh(f128_u x)
 {
 	f128_u ax = f128_abs(x), e, r;
 
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (f128_is_zero(x)) return f128_one(0);
 	if (f128_is_inf(ax)) return ax;
 
@@ -51,7 +51,7 @@ hidden f128_u __f128_tanh(f128_u x)
 	int sx;
 	f128_u ax, em, r;
 
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (f128_is_zero(x)) return x;
 	sx = f128_sign(x);
 	if (f128_is_inf(x)) return f128_one(sx);
@@ -70,7 +70,9 @@ hidden f128_u __f128_asinh(f128_u x)
 	int sx;
 	f128_u ax, r;
 
-	if (f128_is_nan(x) || f128_is_inf(x) || f128_is_zero(x))
+	if (f128_is_nan(x))
+		return f128_canon_nan(x);
+	if (f128_is_inf(x) || f128_is_zero(x))
 		return x;
 	sx = f128_sign(x);
 	ax = f128_abs(x);
@@ -91,7 +93,7 @@ hidden f128_u __f128_asinh(f128_u x)
 hidden f128_u __f128_acosh(f128_u x)
 {
 	f128_u one = f128_one(0), dm1;
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (__f128_lt(x, one)) return __f128_domain(x);
 	if (f128_is_inf(x)) return x;
 	if (__f128_eq(x, one)) return f128_zero(0);
@@ -110,7 +112,7 @@ hidden f128_u __f128_atanh(f128_u x)
 	int sx;
 	f128_u ax, one = f128_one(0), r;
 
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (f128_is_zero(x)) return x;
 	sx = f128_sign(x);
 	ax = f128_abs(x);

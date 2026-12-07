@@ -72,7 +72,7 @@ hidden f128_u __f128_erf(f128_u x)
 {
 	int sx;
 	f128_u ax, r, thresh;
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (f128_is_zero(x)) return x;
 	sx = f128_sign(x);
 	if (f128_is_inf(x)) return f128_one(sx);
@@ -101,7 +101,7 @@ hidden f128_u __f128_erfc(f128_u x)
 	f128_u ax, thresh;
 	dd128_u e, c;
 
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	sx = f128_sign(x);
 	if (f128_is_zero(x)) return f128_one(0);
 	if (f128_is_inf(x)) return sx ? f128_two(0) : f128_zero(0);
@@ -206,7 +206,7 @@ hidden f128_u __f128_lgamma(f128_u x)
 {
 	dd128_u lg;
 	int sg = 1;
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (f128_is_inf(x)) return f128_inf(0);
 	if (f128_is_zero(x)) {
 		__signgam = f128_sign(x) ? -1 : 1;
@@ -242,7 +242,7 @@ hidden f128_u __f128_tgamma(f128_u x)
 	dd128_u lg;
 	int sg = 1;
 	f128_u r;
-	if (f128_is_nan(x)) return f128_quiet_nan(x);
+	if (f128_is_nan(x)) return f128_canon_nan(x);
 	if (f128_is_zero(x)) return __f128_pole(f128_sign(x));
 	if (f128_is_inf(x)) return f128_sign(x) ? __f128_domain(x) : x;
 	if (f128_sign(x)) {
