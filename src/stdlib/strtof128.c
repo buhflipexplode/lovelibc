@@ -25,7 +25,7 @@ static _Float128 round_pack_f128(int sign, long long exp, uint64_t m_hi,
 
 	if (exp > 16383) {
 		errno = ERANGE;
-		return f128_inf(sign);
+		return f128_overflow_val(rmode, sign);
 	}
 
 	if (exp >= -16382) {
@@ -41,7 +41,7 @@ static _Float128 round_pack_f128(int sign, long long exp, uint64_t m_hi,
 		}
 		if (exp > 16383) {
 			errno = ERANGE;
-			return f128_inf(sign);
+			return f128_overflow_val(rmode, sign);
 		}
 		return f128_pack((sign ? F128_SIGN_BIT : 0) |
 			((uint64_t)(exp + F128_EXP_BIAS) << 48) |
@@ -218,7 +218,7 @@ static _Float128 parse_hex_f128(const char **sp, int sign,
 	long long e2 = 4 * (rp - dc_kept) + e2_exp;
 	if (e2 > 20000) {
 		errno = ERANGE;
-		return f128_inf(sign);
+		return f128_overflow_val(fegetround(), sign);
 	}
 	if (e2 < -20000) {
 		int rmode = fegetround();
@@ -325,7 +325,7 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 
 	if (lrp > 5000) {
 		errno = ERANGE;
-		return f128_inf(sign);
+		return f128_overflow_val(fegetround(), sign);
 	}
 	if (lrp < -5050) {
 		int rmode = fegetround();
@@ -370,7 +370,7 @@ static _Float128 parse_dec_f128(const char **sp, int sign,
 		e2 -= 29;
 		for (k = (z - 1) & MASK; ; k = (k - 1) & MASK) {
 			uint64_t tmp = ((uint64_t)x[k] << 29) + carry;
-			if (tmp > 1000000000ULL) {
+			if (tmp >= 1000000000ULL) {
 				carry = (uint32_t)(tmp / 1000000000ULL);
 				x[k] = (uint32_t)(tmp % 1000000000ULL);
 			} else {

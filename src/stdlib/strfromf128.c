@@ -77,44 +77,6 @@ static uint32_t u128_div_1e9(uint64_t *hi, uint64_t *lo)
 	return rem;
 }
 
-static int parse_strfrom_fmt(const char *format, int *prec, char *spec)
-{
-	const char *p;
-	int has_prec = 0;
-	int val = 0;
-
-	if (!format || *format != '%')
-		abort();
-	p = format + 1;
-	if (*p == '.') {
-		has_prec = 1;
-		p++;
-		while (*p >= '0' && *p <= '9') {
-			int d = *p - '0';
-			if (val > (INT_MAX - d) / 10) {
-				errno = EOVERFLOW;
-				return -1;
-			}
-			val = val * 10 + d;
-			p++;
-		}
-	}
-	switch (*p) {
-	case 'a': case 'A':
-	case 'e': case 'E':
-	case 'f': case 'F':
-	case 'g': case 'G':
-		*spec = *p;
-		break;
-	default:
-		abort();
-	}
-	if (p[1] != '\0')
-		abort();
-	*prec = has_prec ? val : -1;
-	return 0;
-}
-
 static int format_hex_f128(struct out_buf *ob, int sign, int exp_biased,
 	uint64_t m_hi, uint64_t m_lo, int prec, int upper,
 	const char *dp, size_t dplen)
@@ -455,11 +417,13 @@ static int format_dec_f128(struct out_buf *ob, int sign, int exp_biased,
 int strfromf128(char *restrict dest, size_t size,
 	const char *restrict format, _Float128 f)
 {
+	char fmt[8];
 	int prec = -1;
-	char spec = 0;
+	char spec;
 
-	if (parse_strfrom_fmt(format, &prec, &spec) < 0)
+	if (__strfrom_parse(format, &prec, 0, fmt) < 0)
 		return -1;
+	spec = fmt[prec >= 0 ? 3 : 1];
 
 	int saved_errno = errno;
 	uint64_t hi = 0, lo = 0;

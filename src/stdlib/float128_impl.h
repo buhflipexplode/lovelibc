@@ -13,6 +13,7 @@
 #define F128_FRAC_HI     ((1ULL << 48) - 1)
 #define F128_NAN_HI      0x7fff800000000000ULL
 #define F128_INF_HI      0x7fff000000000000ULL
+#define F128_MAX_HI      0x7ffeffffffffffffULL
 
 union f128_bits {
 	_Float128 f;
@@ -55,9 +56,22 @@ static inline _Float128 f128_inf(int sign)
 	return f128_pack((sign ? F128_SIGN_BIT : 0) | F128_INF_HI, 0);
 }
 
+static inline _Float128 f128_max_finite(int sign)
+{
+	return f128_pack((sign ? F128_SIGN_BIT : 0) | F128_MAX_HI, ~UINT64_C(0));
+}
+
 static inline _Float128 f128_nan(int sign)
 {
 	return f128_pack((sign ? F128_SIGN_BIT : 0) | F128_NAN_HI, 0);
+}
+
+static inline _Float128 f128_overflow_val(int rmode, int sign)
+{
+	if (rmode == FE_TOWARDZERO || (rmode == FE_DOWNWARD && !sign) ||
+	    (rmode == FE_UPWARD && sign))
+		return f128_max_finite(sign);
+	return f128_inf(sign);
 }
 
 static inline int f128_round_up(int rmode, int sign, int lsb,
