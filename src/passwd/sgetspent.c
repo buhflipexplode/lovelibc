@@ -34,7 +34,10 @@ struct spwd *sgetspent(const char *s)
 	size_t need = strlen(s) + 2;
 	if (need > cap) {
 		char *p = realloc(line, need);
-		if (!p) return 0;
+		if (!p) {
+			errno = ENOMEM;
+			return 0;
+		}
 		line = p;
 		cap = need;
 	}

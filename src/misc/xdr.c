@@ -342,7 +342,7 @@ bool_t xdr_int64_t(XDR *xdrs, int64_t *p)
 
 bool_t xdr_hyper(XDR *xdrs, quad_t *p)
 {
-	int64_t v = (int64_t)*p;
+	int64_t v = (xdrs->x_op == XDR_ENCODE) ? (int64_t)*p : 0;
 	bool_t ok = xdr_int64_t(xdrs, &v);
 	if (ok && xdrs->x_op == XDR_DECODE)
 		*p = (quad_t)v;
@@ -351,7 +351,7 @@ bool_t xdr_hyper(XDR *xdrs, quad_t *p)
 
 bool_t xdr_u_hyper(XDR *xdrs, u_quad_t *p)
 {
-	uint64_t v = (uint64_t)*p;
+	uint64_t v = (xdrs->x_op == XDR_ENCODE) ? (uint64_t)*p : 0;
 	bool_t ok = xdr_uint64_t(xdrs, &v);
 	if (ok && xdrs->x_op == XDR_DECODE)
 		*p = (u_quad_t)v;
@@ -360,7 +360,7 @@ bool_t xdr_u_hyper(XDR *xdrs, u_quad_t *p)
 
 bool_t xdr_longlong_t(XDR *xdrs, long long *p)
 {
-	int64_t v = (int64_t)*p;
+	int64_t v = (xdrs->x_op == XDR_ENCODE) ? (int64_t)*p : 0;
 	bool_t ok = xdr_int64_t(xdrs, &v);
 	if (ok && xdrs->x_op == XDR_DECODE)
 		*p = (long long)v;
@@ -369,7 +369,7 @@ bool_t xdr_longlong_t(XDR *xdrs, long long *p)
 
 bool_t xdr_u_longlong_t(XDR *xdrs, unsigned long long *p)
 {
-	uint64_t v = (uint64_t)*p;
+	uint64_t v = (xdrs->x_op == XDR_ENCODE) ? (uint64_t)*p : 0;
 	bool_t ok = xdr_uint64_t(xdrs, &v);
 	if (ok && xdrs->x_op == XDR_DECODE)
 		*p = (unsigned long long)v;

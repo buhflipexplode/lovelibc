@@ -28,7 +28,10 @@ int fgetpwent_r(FILE *restrict f, struct passwd *restrict pw, char *restrict buf
 		char *s;
 		int maxread = size > (size_t)INT_MAX ? INT_MAX : (int)size;
 
+		int saved_errno = errno;
 		pos = ftell(f);
+		if (pos < 0)
+			errno = saved_errno;
 		if (!fgets(buf, maxread, f)) {
 			rv = ferror(f) ? (errno ? errno : EIO) : ENOENT;
 			break;
@@ -42,6 +45,7 @@ int fgetpwent_r(FILE *restrict f, struct passwd *restrict pw, char *restrict buf
 			int nextc = getc(f);
 			if (nextc != EOF) {
 				if (pos >= 0) fseek(f, pos, SEEK_SET);
+				else ungetc(nextc, f);
 				rv = ERANGE;
 				break;
 			}

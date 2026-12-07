@@ -1,5 +1,7 @@
+#include <limits.h>
 #include <obstack.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,8 +71,8 @@ static int obstack_begin_worker(struct obstack *h, int size, int alignment,
 	chunk->limit = h->chunk_limit = (char *)chunk + h->chunk_size;
 	h->object_base = h->next_free =
 		__PTR_ALIGN((char *)chunk, chunk->contents, h->alignment_mask);
-	if ((size_t)h->object_base - (size_t)chunk >
-	    (size_t)h->chunk_limit - (size_t)chunk)
+	if ((size_t)(h->object_base - (char *)chunk) >
+	    (size_t)(h->chunk_limit - (char *)chunk))
 		h->object_base = h->next_free = h->chunk_limit;
 	h->maybe_empty_object = 0;
 	h->alloc_failed = 0;
@@ -99,8 +101,7 @@ void _obstack_newchunk(struct obstack *h, int length)
 {
 	struct _obstack_chunk *old_chunk = h->chunk;
 	struct _obstack_chunk *new_chunk;
-	long obj_size = h->next_free - h->object_base;
-	long req;
+	ptrdiff_t obj_size = h->next_free - h->object_base;
 	long new_size;
 	char *object_base;
 
@@ -109,19 +110,17 @@ void _obstack_newchunk(struct obstack *h, int length)
 		(*obstack_alloc_failed_handler)();
 		return;
 	}
-	req = obj_size + length;
-	if (req < obj_size) {
+
+	size_t hdr_pad = (size_t)h->alignment_mask + offsetof(struct _obstack_chunk, contents);
+	size_t slack = ((size_t)obj_size >> 3) + 100;
+	if ((size_t)length > (size_t)LONG_MAX - (size_t)obj_size ||
+	    hdr_pad > (size_t)LONG_MAX - (size_t)obj_size - (size_t)length ||
+	    slack > (size_t)LONG_MAX - (size_t)obj_size - (size_t)length - hdr_pad) {
 		h->alloc_failed = 1;
 		(*obstack_alloc_failed_handler)();
 		return;
 	}
-	req += h->alignment_mask + (long)offsetof(struct _obstack_chunk, contents);
-	new_size = req + (obj_size >> 3) + 100;
-	if (new_size < req) {
-		h->alloc_failed = 1;
-		(*obstack_alloc_failed_handler)();
-		return;
-	}
+	new_size = (long)((size_t)obj_size + (size_t)length + hdr_pad + slack);
 	if (new_size < h->chunk_size)
 		new_size = h->chunk_size;
 
@@ -156,7 +155,7 @@ void _obstack_newchunk(struct obstack *h, int length)
 int _obstack_allocated_p(struct obstack *h, void *obj)
 {
 	struct _obstack_chunk *lp = h->chunk;
-	while (lp && ((size_t)lp >= (size_t)obj || (size_t)lp->limit < (size_t)obj))
+	while (lp && ((uintptr_t)lp >= (uintptr_t)obj || (uintptr_t)lp->limit < (uintptr_t)obj))
 		lp = lp->prev;
 	return lp != 0;
 }
@@ -164,7 +163,7 @@ int _obstack_allocated_p(struct obstack *h, void *obj)
 void (obstack_free)(struct obstack *h, void *obj)
 {
 	struct _obstack_chunk *lp = h->chunk;
-	while (lp && ((size_t)lp >= (size_t)obj || (size_t)lp->limit < (size_t)obj)) {
+	while (lp && ((uintptr_t)lp >= (uintptr_t)obj || (uintptr_t)lp->limit < (uintptr_t)obj)) {
 		struct _obstack_chunk *plp = lp->prev;
 		call_freefun(h, lp);
 		lp = plp;

@@ -20,7 +20,10 @@ int fgetspent_r(FILE *restrict f, struct spwd *restrict sp, char *restrict buf, 
 		size_t k;
 		int maxread = size > (size_t)INT_MAX ? INT_MAX : (int)size;
 
+		int saved_errno = errno;
 		pos = ftell(f);
+		if (pos < 0)
+			errno = saved_errno;
 		if (!fgets(buf, maxread, f)) {
 			rv = ferror(f) ? (errno ? errno : EIO) : ENOENT;
 			break;
@@ -34,6 +37,7 @@ int fgetspent_r(FILE *restrict f, struct spwd *restrict sp, char *restrict buf, 
 			int nextc = getc(f);
 			if (nextc != EOF || k + 1 >= size) {
 				if (pos >= 0) fseek(f, pos, SEEK_SET);
+				else if (nextc != EOF) ungetc(nextc, f);
 				rv = ERANGE;
 				break;
 			}

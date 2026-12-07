@@ -13,43 +13,47 @@ static char *skip_ws(char *p)
 	return p;
 }
 
-static char *next_tok(char **pp, char **dstp)
+static char *next_tok(char **pp, char **dstp, const char *dst_end)
 {
 	char *p = skip_ws(*pp);
 	char *start = *dstp;
 	char *out = start;
 	int quoted = 0;
 
-	if (!*p || *p == '#') {
+	if (!*p || *p == '#' || out >= dst_end) {
 		*pp = p;
 		return 0;
 	}
 
 	while (*p) {
+		char ch;
 		if (quoted) {
 			if (*p == '\\' && p[1]) {
 				p++;
-				*out++ = *p++;
+				ch = *p++;
 			} else if (*p == '"') {
 				quoted = 0;
 				p++;
+				continue;
 			} else {
-				*out++ = *p++;
+				ch = *p++;
 			}
 		} else {
 			if (*p == ' ' || *p == '\t') {
 				p++;
 				break;
 			}
-			if (*p == '#' )
+			if (*p == '#')
 				break;
 			if (*p == '"') {
 				quoted = 1;
 				p++;
-			} else {
-				*out++ = *p++;
+				continue;
 			}
+			ch = *p++;
 		}
+		if (out + 1 < dst_end)
+			*out++ = ch;
 	}
 
 	*out++ = 0;
@@ -85,6 +89,8 @@ struct ttyent *getttyent(void)
 	if (!tf && !setttyent())
 		return 0;
 
+	const char *dst_end = parsed + sizeof parsed;
+
 	while (fgets(line, sizeof line, tf)) {
 		size_t len = strlen(line);
 		if (len > 0 && line[len - 1] == '\n') {
@@ -104,16 +110,16 @@ struct ttyent *getttyent(void)
 			continue;
 
 		dst = parsed;
-		tty.ty_name = next_tok(&p, &dst);
+		tty.ty_name = next_tok(&p, &dst, dst_end);
 		if (!tty.ty_name)
 			continue;
-		tty.ty_getty = next_tok(&p, &dst);
-		tty.ty_type = next_tok(&p, &dst);
+		tty.ty_getty = next_tok(&p, &dst, dst_end);
+		tty.ty_type = next_tok(&p, &dst, dst_end);
 		tty.ty_status = 0;
 		tty.ty_window = 0;
 		tty.ty_comment = 0;
 
-		while ((tok = next_tok(&p, &dst))) {
+		while ((tok = next_tok(&p, &dst, dst_end))) {
 			if (!strcmp(tok, _TTYS_ON))
 				tty.ty_status |= TTY_ON;
 			else if (!strcmp(tok, _TTYS_OFF))

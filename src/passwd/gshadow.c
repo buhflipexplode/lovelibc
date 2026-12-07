@@ -80,15 +80,15 @@ static int parse_sgrp_line(const char *src, struct sgrp *sg, char *buf,
 
 	nadm = count_csv(c2 + 1, c3);
 	nmem = count_csv(c3 + 1, end);
+	size_t nptrs = (nadm + 1) + (nmem + 1);
 
 	align = (-(uintptr_t)buf) & (sizeof(char *) - 1);
-	ptr_bytes = (nadm + 1 + nmem + 1) * sizeof(char *);
-	need = align + ptr_bytes + len + 1;
-	if (buflen < need)
+	if (buflen < align || nptrs > (buflen - align) / sizeof(char *) ||
+	    buflen - align - nptrs * sizeof(char *) < len + 1)
 		return errno = ERANGE;
 
 	ptrs = (char **)(buf + align);
-	dst = (char *)(ptrs + nadm + 1 + nmem + 1);
+	dst = (char *)(ptrs + nptrs);
 	memcpy(dst, src, len);
 	dst[len] = '\0';
 

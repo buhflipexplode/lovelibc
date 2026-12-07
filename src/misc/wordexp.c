@@ -99,7 +99,11 @@ static int do_wordexp(const char *s, wordexp_t *we, int flags)
 	if (pipe2(p, O_CLOEXEC) < 0) goto nospace;
 	if (!(flags & WRDE_SHOWERR)) {
 		null = open("/dev/null", O_WRONLY|O_CLOEXEC);
-		if (null < 0) goto nospace;
+		if (null < 0) {
+			close(p[0]);
+			close(p[1]);
+			goto nospace;
+		}
 	}
 	__block_all_sigs(&set);
 	pid = fork();
@@ -107,21 +111,23 @@ static int do_wordexp(const char *s, wordexp_t *we, int flags)
 	if (pid < 0) {
 		close(p[0]);
 		close(p[1]);
-		close(null);
+		if (null >= 0) close(null);
 		goto nospace;
 	}
 	if (!pid) {
 		if (p[1] == 1) fcntl(1, F_SETFD, 0);
 		else dup2(p[1], 1);
-		if (null == 2) fcntl(2, F_SETFD, 0);
-		else dup2(null, 2);
+		if (null >= 0) {
+			if (null == 2) fcntl(2, F_SETFD, 0);
+			else dup2(null, 2);
+		}
 		execl("/bin/sh", "sh", "-c",
 			"eval \"set --;printf %s\\\\\\\\0 x $1\"",
 			"sh", s, (char *)0);
 		_exit(1);
 	}
 	close(p[1]);
-	close(null);
+	if (null >= 0) close(null);
 	
 	f = fdopen(p[0], "r");
 	if (!f) {

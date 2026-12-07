@@ -39,7 +39,7 @@ static void error_emit(int status, int errnum, const char *filename,
 
 	if (at_line) {
 		if (filename)
-			fprintf(f, "%s:%d: ", filename, (int)linenum);
+			fprintf(f, "%s:%u: ", filename, linenum);
 		else
 			putc(' ', f);
 	}
