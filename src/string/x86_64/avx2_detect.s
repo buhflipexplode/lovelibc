@@ -1,4 +1,9 @@
 .text
+# Relocation-free runtime AVX2 probe safe to call from early IFUNC resolvers:
+# 1. CPUID.0H:EAX >= 7 (leaf 7 supported)
+# 2. CPUID.1H:ECX.(OSXSAVE[27] | AVX[28]) == 0x18000000
+# 3. XGETBV(XCR0).(SSE[1] | YMM[2]) == 0x6 (OS saves/restores YMM registers)
+# 4. CPUID.(EAX=7,ECX=0):EBX.AVX2[5] == 0x20
 .global __x86_64_has_avx2
 .hidden __x86_64_has_avx2
 .type __x86_64_has_avx2,@function

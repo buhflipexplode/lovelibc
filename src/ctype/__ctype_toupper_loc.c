@@ -1,6 +1,13 @@
 #include <stdint.h>
 #include "libc.h"
 
+/*
+ * 384-entry C-locale toupper table indexed over [-128, 255] via table + 128:
+ * - [-128..-2] map to unsigned byte identity 128..254 for signed-char callers;
+ * - [-1] (EOF) maps to -1 (EOF);
+ * - [0..127] fold 'a'..'z' to 'A'..'Z';
+ * - [128..255] map to identity 128..255 so non-ASCII bytes pass through intact.
+ */
 hidden const int32_t __ctype_toupper_table[] = {
 128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,
 144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,

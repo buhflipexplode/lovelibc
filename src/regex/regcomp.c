@@ -38,9 +38,12 @@
 #include <ctype.h>
 
 #include "tre.h"
+#include "re_abi.h"
 
-#define RE_GNU_USED_TAG 0x52454758UL
-
+/*
+ * Weak no-op fallback so static binaries linking only POSIX regcomp/regfree
+ * do not pull re_gnu.o from libc.a; overridden when re_gnu.o is linked.
+ */
 weak hidden void
 __re_gnu_free(void *prog)
 {
@@ -1704,8 +1707,13 @@ typedef enum {
 #define COPY_REMOVE_TAGS	 1
 #define COPY_MAXIMIZE_FIRST_TAG	 2
 
-/* Bounds on expanded AST size, firstpos/lastpos entries, and TNFA transitions
-   to prevent quadratic memory blowup from large or nested repetitions. */
+/*
+ * TRE compiles bounded repetitions R{m,n} by cloning the sub-AST up to n times
+ * before computing nullable/firstpos/lastpos sets and TNFA transitions. With
+ * RE_DUP_MAX == 0x7fff (32767), large or nested bounds such as (a{1,255}){1,255}
+ * or a{1,32767} would otherwise trigger quadratic/exponential memory growth;
+ * cap each expansion stage and return REG_ESIZE when exceeded.
+ */
 #define TRE_MAX_EXPAND_NODES	(1 << 20)
 #define TRE_MAX_EXPAND_POS	(1 << 20)
 #define TRE_MAX_NFL_ENTRIES	(1 << 20)
@@ -3076,15 +3084,10 @@ __lovelibc_regfree(regex_t *preg)
   preg->__used = 0;
 }
 
-#define MUSL_REGEX_MAGIC ((void *)(uintptr_t)0x4d55534cUL)
-
-struct __musl_regex_t {
-  size_t re_nsub;
-  void *__opaque, *__padding[4];
-  size_t __nsub2;
-  char __padding2;
-};
-
+/*
+ * Unversioned ABI entry points for prebuilt musl callers whose regex_t is
+ * smaller than struct re_pattern_buffer; see re_abi.h for layout details.
+ */
 int
 regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 {

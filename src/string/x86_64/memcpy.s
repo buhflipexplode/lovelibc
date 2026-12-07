@@ -1,4 +1,9 @@
 .text
+# Fast forward/non-overlapping copy (SSE2 baseline + AVX2 IFUNC):
+# - Small/medium sizes (<= 64B SSE2, <= 128B AVX2) use branchless overlapping
+#   head + tail unaligned loads/stores.
+# - Larger copies pre-load the final tail vector before aligning `%rdi` so the
+#   unrolled main loop issues aligned stores (`movdqa` / `vmovdqa`).
 .global __memcpy_sse2
 .hidden __memcpy_sse2
 .global __memcpy_fwd

@@ -1,22 +1,9 @@
-#include <printf.h>
-#include <limits.h>
-#include <stdint.h>
-#include <stddef.h>
-#include <stdlib.h>
-#include <string.h>
-#include "libc.h"
+#define PRINTF_EXT_WEAK_STUBS
+#define PRINTF_EXT_WEAK_MB_STUB
+#define PRINTF_EXT_WEAK_QUERY_STUB
+#include "printf_ext.h"
 
-weak hidden int __printf_custom_enabled(void)
-{
-	return 0;
-}
-
-__attribute__((__weak__))
-size_t __printf_match_mod_mb(const char *, unsigned short *);
-
-__attribute__((__weak__))
-int __printf_spec_query(int, const struct printf_info *, size_t, int *, int *,
-                        printf_function **);
+#define PARSE_STACK_SLOTS 32
 
 #define SIZE_FLAG(T) \
 	(sizeof(T) > sizeof(unsigned long) ? PA_FLAG_LONG_LONG : \
@@ -50,7 +37,22 @@ static size_t parse_pos(const char **pp)
 	return 0;
 }
 
-static void record_arg(size_t idx_1based, int type, size_t n, int *argtypes, size_t *max_arg)
+static int parse_nonneg_int(const char **pp)
+{
+	const char *p = *pp;
+	int val = 0;
+
+	while ((unsigned)(*p - '0') < 10U) {
+		int d = *p - '0';
+		val = (val <= (INT_MAX - d) / 10) ? (val * 10 + d) : INT_MAX;
+		p++;
+	}
+	*pp = p;
+	return val;
+}
+
+static void record_arg(size_t idx_1based, int type, size_t n,
+                       int *argtypes, size_t *max_arg)
 {
 	if (idx_1based == 0)
 		return;
@@ -60,6 +62,7 @@ static void record_arg(size_t idx_1based, int type, size_t n, int *argtypes, siz
 		*max_arg = idx_1based;
 }
 
+/* Parses C23 wN / wfN width-specified integer length modifiers. */
 static int parse_c23_w_mod(const char **pp, enum fmt_mod *mod_out,
                            struct printf_info *info)
 {
@@ -120,18 +123,14 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 		size_t pos_arg;
 		enum fmt_mod mod = MOD_NONE;
 		int type = -1;
-		struct printf_info info = {0};
+		struct printf_info info = { .prec = -1, .pad = ' ' };
 		int zero = 0;
-
-		info.prec = -1;
-		info.pad = ' ';
 
 		if (*p != '%') {
 			p++;
 			continue;
 		}
-		p++;
-		if (!*p)
+		if (!*++p)
 			break;
 		if (*p == '%') {
 			p++;
@@ -141,7 +140,7 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 		pos_arg = parse_pos(&p);
 
 		for (;; p++) {
-			if (*p == '#') info.alt = 1;
+			if (*p == '#')      info.alt = 1;
 			else if (*p == '0') zero = 1;
 			else if (*p == '-') info.left = 1;
 			else if (*p == ' ') info.space = 1;
@@ -156,23 +155,10 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 			size_t wpos;
 			p++;
 			wpos = parse_pos(&p);
-			if (wpos > 0) {
-				record_arg(wpos, PA_INT, n, argtypes, &max_arg);
-			} else {
-				record_arg(++seq_idx, PA_INT, n, argtypes, &max_arg);
-			}
+			record_arg(wpos ? wpos : ++seq_idx, PA_INT, n, argtypes, &max_arg);
 			info.width = 0;
 		} else {
-			int w = 0;
-			while ((unsigned)(*p - '0') < 10U) {
-				int d = *p - '0';
-				if (w <= (INT_MAX - d) / 10)
-					w = w * 10 + d;
-				else
-					w = INT_MAX;
-				p++;
-			}
-			info.width = w;
+			info.width = parse_nonneg_int(&p);
 		}
 
 		if (*p == '.') {
@@ -181,28 +167,15 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 				size_t ppos;
 				p++;
 				ppos = parse_pos(&p);
-				if (ppos > 0) {
-					record_arg(ppos, PA_INT, n, argtypes, &max_arg);
-				} else {
-					record_arg(++seq_idx, PA_INT, n, argtypes, &max_arg);
-				}
+				record_arg(ppos ? ppos : ++seq_idx, PA_INT, n, argtypes, &max_arg);
 				info.prec = -1;
 			} else {
-				int pr = 0;
-				while ((unsigned)(*p - '0') < 10U) {
-					int d = *p - '0';
-					if (pr <= (INT_MAX - d) / 10)
-						pr = pr * 10 + d;
-					else
-						pr = INT_MAX;
-					p++;
-				}
-				info.prec = pr;
+				info.prec = parse_nonneg_int(&p);
 			}
 		}
 
 		for (;;) {
-			if (custom_on && __printf_match_mod_mb) {
+			if (custom_on) {
 				unsigned short umask = 0;
 				size_t mlen = __printf_match_mod_mb(p, &umask);
 				if (mlen > 0) {
@@ -222,12 +195,18 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 			} else if (*p == 'L') {
 				p++; mod = MOD_LD; info.is_long_double = 1;
 			} else if (*p == 'q' && p[1] && strchr("diouxXbBn", p[1])) {
+				/* Legacy 'q' quad modifier when followed by integer/%n conversion. */
 				p++; mod = MOD_Q; info.is_long_double = 1;
 			} else if (*p == 'j') {
 				p++; mod = MOD_J;
 				if (sizeof(intmax_t) > sizeof(long)) info.is_long_double = 1;
 				else info.is_long = 1;
 			} else if (*p == 'z' || (*p == 'Z' && p[1] && strchr("diouxXbBn", p[1]))) {
+				/*
+				 * 'Z' before an integer/%n specifier is the legacy size_t
+				 * modifier (%Zd, %Zu, %Zn); bare '%Z' falls through to
+				 * custom specifier lookup below.
+				 */
 				p++; mod = MOD_Z;
 				if (sizeof(size_t) > sizeof(long)) info.is_long_double = 1;
 				else info.is_long = 1;
@@ -245,16 +224,17 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 		if (!*p)
 			break;
 
-		if (custom_on && __printf_spec_query) {
-			int tmp_types[32];
-			int tmp_sizes[32];
+		if (custom_on) {
+			int tmp_types[PARSE_STACK_SLOTS];
+			int tmp_sizes[PARSE_STACK_SLOTS];
 			int *qtypes = tmp_types;
 			int *qsizes = tmp_sizes;
 			int ndata;
+
 			info.spec = (unsigned char)*p;
-			ndata = __printf_spec_query((unsigned char)*p, &info, 32,
-			                            qtypes, qsizes, NULL);
-			if (ndata > 32) {
+			ndata = __printf_spec_query((unsigned char)*p, &info,
+			                            PARSE_STACK_SLOTS, qtypes, qsizes, NULL);
+			if (ndata > PARSE_STACK_SLOTS) {
 				int *dyn_t = malloc((size_t)ndata * sizeof(int));
 				int *dyn_s = malloc((size_t)ndata * sizeof(int));
 				if (dyn_t && dyn_s) {
@@ -265,18 +245,16 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 				} else {
 					free(dyn_t);
 					free(dyn_s);
-					ndata = 32;
+					ndata = PARSE_STACK_SLOTS;
 				}
 			}
 			if (ndata >= 0) {
-				int i;
-				int limit = (qtypes == tmp_types && ndata > 32) ? 32 : ndata;
+				int limit = (qtypes == tmp_types && ndata > PARSE_STACK_SLOTS)
+					? PARSE_STACK_SLOTS : ndata;
 				p++;
-				for (i = 0; i < limit; i++) {
-					if (pos_arg > 0)
-						record_arg(pos_arg + (size_t)i, qtypes[i], n, argtypes, &max_arg);
-					else
-						record_arg(++seq_idx, qtypes[i], n, argtypes, &max_arg);
+				for (int i = 0; i < limit; i++) {
+					size_t idx = pos_arg ? (pos_arg + (size_t)i) : ++seq_idx;
+					record_arg(idx, qtypes[i], n, argtypes, &max_arg);
 				}
 				if (qtypes != tmp_types) {
 					free(qtypes);
@@ -331,12 +309,8 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 			break;
 		}
 
-		if (type >= 0) {
-			if (pos_arg > 0)
-				record_arg(pos_arg, type, n, argtypes, &max_arg);
-			else
-				record_arg(++seq_idx, type, n, argtypes, &max_arg);
-		}
+		if (type >= 0)
+			record_arg(pos_arg ? pos_arg : ++seq_idx, type, n, argtypes, &max_arg);
 	}
 
 	return max_arg;

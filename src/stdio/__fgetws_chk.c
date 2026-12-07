@@ -6,6 +6,10 @@
 
 wint_t __fgetwc_unlocked(FILE *);
 
+/*
+ * Read at most min(n - 1, size) wide chars so n > size only traps when the
+ * input line (plus NUL) actually exceeds `size` elements.
+ */
 static wchar_t *fgetws_chk_core(wchar_t *restrict buf, size_t size, int n, FILE *restrict fp, int locked)
 {
 	if (n <= 0) return 0;

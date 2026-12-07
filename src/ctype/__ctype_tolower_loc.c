@@ -1,6 +1,15 @@
 #include <stdint.h>
 #include "libc.h"
 
+/*
+ * 384-entry C-locale tolower table indexed over [-128, 255] via table + 128:
+ * - [-128..-2] map to unsigned byte identity 128..254 for legacy callers
+ *   indexing with uncast signed char;
+ * - [-1] (EOF) maps to -1 (EOF);
+ * - [0..127] fold 'A'..'Z' to 'a'..'z';
+ * - [128..255] map to identity 128..255 (never 0, which would corrupt UTF-8
+ *   or Latin-1 continuation/high bytes into NUL terminators).
+ */
 hidden const int32_t __ctype_tolower_table[] = {
 128,129,130,131,132,133,134,135,136,137,138,139,140,141,142,143,
 144,145,146,147,148,149,150,151,152,153,154,155,156,157,158,159,

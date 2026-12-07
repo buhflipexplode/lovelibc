@@ -1,6 +1,13 @@
 .text
 .hidden __x86_64_has_avx2
 
+# Page-safety invariants for __strlen_sse2 / __strlen_avx2:
+# - Aligning the head pointer down to 16B/32B stays within the starting 4 KiB
+#   page; `shr %cl` discards bytes before `%rdi`.
+# - `.Lavx2_align128` checks one 32B vector at a time until `%rax` is 128B-aligned.
+#   Because 4096 is a multiple of 128, all four 32B loads in `.Lavx2_loop128`
+#   fall inside the same 4 KiB page and cannot fault past a NUL byte at page end.
+
 .global __strlen_sse2
 .hidden __strlen_sse2
 .type __strlen_sse2,@function

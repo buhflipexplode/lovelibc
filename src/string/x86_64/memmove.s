@@ -1,4 +1,9 @@
 .text
+# Overlapping memory move:
+# - Unsigned `(dst - src) >= len` covers both `dst < src` (forward copy safe)
+#   and non-overlapping `dst >= src + len`, tail-jumping directly to memcpy.
+# - Only `0 < dst - src < len` copies backward; `__memmove_avx2` pre-loads both
+#   ends (`%ymm4`, `%ymm5`) before aligning the write cursor `%r8` down to 32B.
 .hidden __memcpy_sse2
 .hidden __memcpy_avx2
 .hidden __x86_64_has_avx2

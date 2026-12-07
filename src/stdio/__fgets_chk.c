@@ -3,6 +3,10 @@
 #include "stdio_impl.h"
 #include "libc.h"
 
+/*
+ * Read at most min(n - 1, size) bytes so a runtime n > size is permitted when
+ * the input line (plus NUL) fits in `size`, trapping before writing past `buf`.
+ */
 static char *fgets_chk_core(char *restrict buf, size_t size, int n, FILE *restrict fp, int locked)
 {
 	if (n <= 0) return 0;

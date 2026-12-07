@@ -1,6 +1,12 @@
 #include <endian.h>
 #include "libc.h"
 
+/*
+ * 384-entry C-locale character classification table indexed over [-128, 255]
+ * via ptable = __ctype_b_table + 128. On little-endian targets, 16-bit _IS*
+ * bitmasks are byte-swapped to match the public <ctype.h> _ISbit layout.
+ * Non-ASCII slots [-128..-1] and [128..255] have zero C-locale class bits.
+ */
 #if __BYTE_ORDER == __BIG_ENDIAN
 #define X(x) x
 #else

@@ -1,4 +1,6 @@
 .text
+# Small sizes use power-of-two overlapping head/tail scalar stores; larger sizes
+# align `%rdi` (16B + `rep stosq` on SSE2, 32B + 4x32B `vmovdqa` on AVX2).
 .hidden __x86_64_has_avx2
 
 .global __memset_sse2

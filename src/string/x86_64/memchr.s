@@ -1,6 +1,14 @@
 .text
 .hidden __x86_64_has_avx2
 
+# Page-safety & bounds invariants for __memchr_sse2 / __memchr_avx2:
+# - Initial vector load aligns `rdi` down to 16B/32B (`and $-16` / `and $-32`),
+#   which never crosses a 4 KiB page boundary, then shifts out pre-`rdi` lanes
+#   with `shr %cl` and clamps any `bsf` match index strictly `< rdx`.
+# - `__memchr_avx2` steps 32B vectors until `%rax` is 128B-aligned before
+#   entering `.Lavx2_loop128`, and requires `%rdx >= 128` per 4x32B iteration
+#   so loads never cross past `rdi + n` into an unmapped guard page.
+
 .global __memchr_sse2
 .hidden __memchr_sse2
 .type __memchr_sse2,@function

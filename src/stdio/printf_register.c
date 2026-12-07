@@ -5,8 +5,10 @@
 #include <limits.h>
 #include <errno.h>
 #include "lock.h"
+#include "printf_ext.h"
 
-#define MAX_MODIFIERS 16
+#define MAX_MODIFIERS    16
+#define MAX_SPEC_CODE    0xff
 #define MAX_CUSTOM_TYPES (256 - PA_LAST)
 
 struct spec_entry {
@@ -24,7 +26,7 @@ struct mod_entry {
 };
 
 static volatile int reg_lock[1];
-static struct spec_entry specs[256];
+static struct spec_entry specs[MAX_SPEC_CODE + 1];
 static struct mod_entry mods[MAX_MODIFIERS];
 static size_t nmods;
 static size_t active_specs;
@@ -37,10 +39,12 @@ hidden int __printf_custom_enabled(void)
 	return __atomic_load_n(&custom_active, __ATOMIC_ACQUIRE);
 }
 
-int register_printf_specifier(int spec, printf_function *func,
-                              printf_arginfo_size_function *arginfo)
+static int set_spec_entry(int spec, printf_function *func,
+                          printf_arginfo_size_function *arginfo_sz,
+                          printf_arginfo_function *arginfo_leg, int is_size)
 {
-	if (spec <= 0 || spec > 0xff || (func == NULL) != (arginfo == NULL)) {
+	if (spec <= 0 || spec > MAX_SPEC_CODE ||
+	    (func == NULL) != ((is_size ? (void *)arginfo_sz : (void *)arginfo_leg) == NULL)) {
 		errno = EINVAL;
 		return -1;
 	}
@@ -50,38 +54,29 @@ int register_printf_specifier(int spec, printf_function *func,
 	else if (specs[spec].func && !func)
 		active_specs--;
 	specs[spec].func = func;
-	specs[spec].arginfo_size = arginfo;
-	specs[spec].arginfo_legacy = NULL;
-	specs[spec].is_size = (func != NULL);
+	specs[spec].arginfo_size = arginfo_sz;
+	specs[spec].arginfo_legacy = arginfo_leg;
+	specs[spec].is_size = is_size && (func != NULL);
 	__atomic_store_n(&custom_active, (active_specs > 0 || nmods > 0), __ATOMIC_RELEASE);
 	UNLOCK(reg_lock);
 	return 0;
+}
+
+int register_printf_specifier(int spec, printf_function *func,
+                              printf_arginfo_size_function *arginfo)
+{
+	return set_spec_entry(spec, func, arginfo, NULL, 1);
 }
 
 int register_printf_function(int spec, printf_function *func,
                              printf_arginfo_function *arginfo)
 {
-	if (spec <= 0 || spec > 0xff || (func == NULL) != (arginfo == NULL)) {
-		errno = EINVAL;
-		return -1;
-	}
-	LOCK(reg_lock);
-	if (!specs[spec].func && func)
-		active_specs++;
-	else if (specs[spec].func && !func)
-		active_specs--;
-	specs[spec].func = func;
-	specs[spec].arginfo_size = NULL;
-	specs[spec].arginfo_legacy = arginfo;
-	specs[spec].is_size = 0;
-	__atomic_store_n(&custom_active, (active_specs > 0 || nmods > 0), __ATOMIC_RELEASE);
-	UNLOCK(reg_lock);
-	return 0;
+	return set_spec_entry(spec, func, NULL, arginfo, 0);
 }
 
 int register_printf_modifier(const wchar_t *str)
 {
-	size_t len, i;
+	size_t len;
 	wchar_t *copy;
 	int is_ascii = 1;
 	unsigned short bit;
@@ -91,7 +86,7 @@ int register_printf_modifier(const wchar_t *str)
 		return -1;
 	}
 	len = wcslen(str);
-	for (i = 0; i < len; i++) {
+	for (size_t i = 0; i < len; i++) {
 		if ((wint_t)str[i] >= 0x80) {
 			is_ascii = 0;
 			break;
@@ -112,10 +107,9 @@ int register_printf_modifier(const wchar_t *str)
 		return -1;
 	}
 	bit = (unsigned short)(1U << nmods);
-	mods[nmods].wstr = copy;
-	mods[nmods].wlen = len;
-	mods[nmods].bit = bit;
-	mods[nmods].is_ascii = is_ascii;
+	mods[nmods] = (struct mod_entry){
+		.wstr = copy, .wlen = len, .bit = bit, .is_ascii = is_ascii
+	};
 	nmods++;
 	__atomic_store_n(&custom_active, 1, __ATOMIC_RELEASE);
 	UNLOCK(reg_lock);
@@ -144,7 +138,7 @@ int register_printf_type(printf_va_arg_function *fct)
 
 hidden size_t __printf_match_mod_mb(const char *s, unsigned short *mask)
 {
-	size_t i, best_wlen = 0, best_bytelen = 0;
+	size_t best_wlen = 0, best_bytelen = 0;
 	unsigned short best_bit = 0;
 
 	if (!__printf_custom_enabled()) {
@@ -153,7 +147,7 @@ hidden size_t __printf_match_mod_mb(const char *s, unsigned short *mask)
 	}
 
 	LOCK(reg_lock);
-	for (i = 0; i < nmods; i++) {
+	for (size_t i = 0; i < nmods; i++) {
 		size_t wlen = mods[i].wlen;
 		size_t k;
 		if (wlen < best_wlen)
@@ -169,7 +163,7 @@ hidden size_t __printf_match_mod_mb(const char *s, unsigned short *mask)
 				best_bit = mods[i].bit;
 			}
 		} else {
-			mbstate_t st = {0};
+			mbstate_t st = { 0 };
 			const char *p = s;
 			for (k = 0; k < wlen; k++) {
 				wchar_t wc;
@@ -194,7 +188,7 @@ hidden size_t __printf_match_mod_mb(const char *s, unsigned short *mask)
 
 hidden size_t __printf_match_mod_wc(const wchar_t *s, unsigned short *mask)
 {
-	size_t i, best_wlen = 0;
+	size_t best_wlen = 0;
 	unsigned short best_bit = 0;
 
 	if (!__printf_custom_enabled()) {
@@ -203,7 +197,7 @@ hidden size_t __printf_match_mod_wc(const wchar_t *s, unsigned short *mask)
 	}
 
 	LOCK(reg_lock);
-	for (i = 0; i < nmods; i++) {
+	for (size_t i = 0; i < nmods; i++) {
 		size_t wlen = mods[i].wlen;
 		if (wlen < best_wlen)
 			continue;
@@ -222,29 +216,23 @@ hidden int __printf_spec_query(int spec, const struct printf_info *info,
                                size_t n, int *argtypes, int *sizes,
                                printf_function **func_out)
 {
-	printf_function *func;
-	printf_arginfo_size_function *ai_sz;
-	printf_arginfo_function *ai_leg;
-	int is_sz;
+	struct spec_entry ent;
 	int r;
 
-	if (spec <= 0 || spec > 0xff || !__printf_custom_enabled())
+	if (spec <= 0 || spec > MAX_SPEC_CODE || !__printf_custom_enabled())
 		return -1;
 
 	LOCK(reg_lock);
-	func = specs[spec].func;
-	ai_sz = specs[spec].arginfo_size;
-	ai_leg = specs[spec].arginfo_legacy;
-	is_sz = specs[spec].is_size;
+	ent = specs[spec];
 	UNLOCK(reg_lock);
 
-	if (!func)
+	if (!ent.func)
 		return -1;
 
-	if (is_sz) {
-		r = ai_sz(info, n, argtypes, sizes);
+	if (ent.is_size) {
+		r = ent.arginfo_size(info, n, argtypes, sizes);
 	} else {
-		r = ai_leg(info, n, argtypes);
+		r = ent.arginfo_legacy(info, n, argtypes);
 		if (r > 0 && sizes) {
 			size_t lim = (size_t)r < n ? (size_t)r : n;
 			for (size_t i = 0; i < lim; i++)
@@ -254,7 +242,7 @@ hidden int __printf_spec_query(int spec, const struct printf_info *info,
 	if (r < 0)
 		return -1;
 	if (func_out)
-		*func_out = func;
+		*func_out = ent.func;
 	return r;
 }
 
@@ -266,7 +254,7 @@ hidden int __printf_extract_arg(int argtype, va_list *ap, void *dst)
 		*(void **)dst = va_arg(*ap, void *);
 		return 0;
 	}
-	if (base >= PA_LAST && base <= 255) {
+	if (base >= PA_LAST && base <= MAX_SPEC_CODE) {
 		printf_va_arg_function *fct;
 		LOCK(reg_lock);
 		fct = type_funcs[base - PA_LAST];

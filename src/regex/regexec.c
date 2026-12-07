@@ -40,11 +40,14 @@
 #include <regex.h>
 
 #include "tre.h"
+#include "re_abi.h"
 
 #include <assert.h>
 
-#define RE_GNU_USED_TAG 0x52454758UL
-
+/*
+ * Weak fallback so static binaries linking only POSIX regexec do not pull
+ * re_gnu.o from libc.a; overridden when re_gnu.o is linked.
+ */
 weak hidden int
 __re_gnu_regexec(const regex_t *restrict preg, const char *restrict string,
 		 size_t nmatch, regmatch_t pmatch[restrict], int eflags)
@@ -1007,6 +1010,9 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
   Wrapper functions for POSIX compatible regexp matching.
 */
 
+#define REGEXEC_STACK_SUBJ_CAP 1024
+#define REGEXEC_STACK_PMATCH   32
+
 int
 __lovelibc_regexec(const regex_t *restrict preg, const char *restrict string,
 	  size_t nmatch, regmatch_t pmatch[restrict], int eflags)
@@ -1014,11 +1020,10 @@ __lovelibc_regexec(const regex_t *restrict preg, const char *restrict string,
   tre_tnfa_t *tnfa;
   reg_errcode_t status;
   regoff_t *tags = NULL, eo;
-  regoff_t start_off = 0, end_off = 0;
-  char sbuf[1024];
+  regoff_t start_off = 0;
+  char sbuf[REGEXEC_STACK_SUBJ_CAP];
   char *alloc_buf = NULL;
   const char *subj = string;
-  size_t i;
 
   if (!preg || !preg->TRE_REGEX_T_FIELD)
     return REG_BADPAT;
@@ -1029,60 +1034,52 @@ __lovelibc_regexec(const regex_t *restrict preg, const char *restrict string,
   if (eflags & REG_STARTEND)
     {
       size_t slen;
+      char *dst;
       if (!pmatch || pmatch[0].rm_so < 0 || pmatch[0].rm_eo < pmatch[0].rm_so)
 	return REG_NOMATCH;
       start_off = pmatch[0].rm_so;
-      end_off = pmatch[0].rm_eo;
-      slen = (size_t)(end_off - start_off);
+      slen = (size_t)(pmatch[0].rm_eo - start_off);
+      /* TRE matchers scan NUL-terminated strings; copy the bounded slice. */
       if (slen < sizeof(sbuf))
 	{
-	  if (slen)
-	    memcpy(sbuf, string + start_off, slen);
-	  sbuf[slen] = '\0';
-	  subj = sbuf;
+	  dst = sbuf;
 	}
       else
 	{
 	  alloc_buf = xmalloc(slen + 1);
 	  if (!alloc_buf)
 	    return REG_ESPACE;
-	  memcpy(alloc_buf, string + start_off, slen);
-	  alloc_buf[slen] = '\0';
-	  subj = alloc_buf;
+	  dst = alloc_buf;
 	}
+      if (slen)
+	memcpy(dst, string + start_off, slen);
+      dst[slen] = '\0';
+      subj = dst;
     }
 
-  if (tnfa->cflags & REG_NOSUB) nmatch = 0;
+  if (tnfa->cflags & REG_NOSUB)
+    nmatch = 0;
   if (tnfa->num_tags > 0 && nmatch > 0)
     {
-      tags = xmalloc(sizeof(*tags) * tnfa->num_tags);
+      tags = xmalloc(sizeof(*tags) * (size_t)tnfa->num_tags);
       if (tags == NULL)
 	{
-	  if (alloc_buf)
-	    xfree(alloc_buf);
+	  xfree(alloc_buf);
 	  return REG_ESPACE;
 	}
     }
 
-  /* Dispatch to the appropriate matcher. */
   if (tnfa->have_backrefs)
-    {
-      /* The regex has back references, use the backtracking matcher. */
-      status = tre_tnfa_run_backtrack(tnfa, subj, tags, eflags, &eo);
-    }
+    status = tre_tnfa_run_backtrack(tnfa, subj, tags, eflags, &eo);
   else
-    {
-      /* Exact matching, no back references, use the parallel matcher. */
-      status = tre_tnfa_run_parallel(tnfa, subj, tags, eflags, &eo);
-    }
+    status = tre_tnfa_run_parallel(tnfa, subj, tags, eflags, &eo);
 
   if (status == REG_OK)
     {
-      /* A match was found, so fill the submatch registers. */
       tre_fill_pmatch(nmatch, pmatch, tnfa->cflags, tnfa, tags, eo);
-      if ((eflags & REG_STARTEND) && !(tnfa->cflags & REG_NOSUB) && pmatch)
+      if ((eflags & REG_STARTEND) && nmatch > 0 && pmatch)
 	{
-	  for (i = 0; i < nmatch; i++)
+	  for (size_t i = 0; i < nmatch; i++)
 	    {
 	      if (pmatch[i].rm_so >= 0)
 		{
@@ -1092,34 +1089,23 @@ __lovelibc_regexec(const regex_t *restrict preg, const char *restrict string,
 	    }
 	}
     }
-  if (tags)
-    xfree(tags);
-  if (alloc_buf)
-    xfree(alloc_buf);
+  xfree(tags);
+  xfree(alloc_buf);
   return status;
 }
 
-#define MUSL_REGEX_MAGIC ((void *)(uintptr_t)0x4d55534cUL)
-
-struct __musl_regex_t {
-  size_t re_nsub;
-  void *__opaque, *__padding[4];
-  size_t __nsub2;
-  char __padding2;
-};
-
-struct __musl_regmatch_t {
-  intptr_t rm_so;
-  intptr_t rm_eo;
-};
-
+/*
+ * Unversioned regexec() for prebuilt musl callers: unwraps struct __musl_regex_t
+ * and translates between pointer-sized regmatch_t offsets and 32-bit regoff_t.
+ * Falls through directly when called on a re_pattern_buffer (see re_abi.h).
+ */
 int
 regexec(const regex_t *restrict preg, const char *restrict string,
 	size_t nmatch, regmatch_t pmatch[restrict], int eflags)
 {
   const struct __musl_regex_t *m = (const struct __musl_regex_t *)preg;
   struct __musl_regmatch_t *mp = (struct __musl_regmatch_t *)pmatch;
-  regmatch_t sbuf[32];
+  regmatch_t sbuf[REGEXEC_STACK_PMATCH];
   regmatch_t *gp = NULL;
   size_t need = nmatch;
   int r;
@@ -1130,11 +1116,12 @@ regexec(const regex_t *restrict preg, const char *restrict string,
     return __lovelibc_regexec(preg, string, nmatch, pmatch, eflags);
   if (!m->__opaque)
     return REG_BADPAT;
+
   if ((eflags & REG_STARTEND) && need == 0)
     need = 1;
   if (need > 0 && mp)
     {
-      if (need <= 32)
+      if (need <= REGEXEC_STACK_PMATCH)
         {
           gp = sbuf;
         }

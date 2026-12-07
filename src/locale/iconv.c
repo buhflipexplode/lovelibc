@@ -104,9 +104,13 @@ static int ascii_eq_ci(const char *a, const char *b, size_t n)
 	return 1;
 }
 
-#define ICONV_OPT_IGNORE   1
-#define ICONV_OPT_TRANSLIT 2
+#define ICONV_OPT_IGNORE   1U
+#define ICONV_OPT_TRANSLIT 2U
 
+/*
+ * Parse '//TRANSLIT' and '//IGNORE' suffixes appended to a target encoding
+ * name (allowing comma- or slash-chained combinations like '//TRANSLIT,IGNORE').
+ */
 static int parse_iconv_opts(const char *s, unsigned *opts)
 {
 	unsigned f = 0;
@@ -130,6 +134,12 @@ static int parse_iconv_opts(const char *s, unsigned *opts)
 	return 1;
 }
 
+/*
+ * Best-effort ASCII transliteration table for //TRANSLIT:
+ * - U+00C0..U+00FF (Latin-1 accented letters & ligatures)
+ * - U+0100..U+017F (Latin Extended-A)
+ * - Common typographic punctuation, fractions, and currency/trademark symbols.
+ */
 static const char *translit_ascii(unsigned c)
 {
 	static const char latin1[64][3] = {
@@ -229,6 +239,15 @@ static size_t find_charmap(const void *name, unsigned *opts)
 	return -1;
 }
 
+/*
+ * Descriptor representation:
+ * - Stateless conversions without options pack ((from << 16) | (to << 1) | 1)
+ *   directly into the iconv_t value (odd bit 0 == 1 -> iconv_close is a no-op).
+ * - Stateful input encodings (UTF-16/UTF-32/UCS-2 BOM state, ISO-2022-JP shift
+ *   state) or descriptors carrying //TRANSLIT / //IGNORE flags allocate a
+ *   heap struct stateful_cd (even aligned pointer, bit 0 == 0 -> freed by
+ *   iconv_close).
+ */
 struct stateful_cd {
 	iconv_t base_cd;
 	unsigned state;
@@ -686,27 +705,28 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 			*outb -= k;
 			break;
 		case US_ASCII:
-			if (c > 0x7f) {
-			subst:
-				if (opts & ICONV_OPT_TRANSLIT) {
-					const char *tr = translit_ascii(orig);
-					if (tr) {
-						size_t trlen = strlen(tr);
-						if (*outb < trlen) goto toobig;
-						memcpy(*out, tr, trlen);
-						*out += trlen;
-						*outb -= trlen;
-						x++;
-						break;
-					}
-				}
-				if (opts & ICONV_OPT_IGNORE) {
+			if (c <= 0x7f) goto revout;
+			/* fall through */
+		subst:
+			if (opts & ICONV_OPT_TRANSLIT) {
+				const char *tr = translit_ascii(orig);
+				if (tr) {
+					size_t trlen = strlen(tr);
+					if (*outb < trlen) goto toobig;
+					memcpy(*out, tr, trlen);
+					*out += trlen;
+					*outb -= trlen;
 					x++;
 					break;
 				}
-				x++;
-				c = '*';
 			}
+			if (opts & ICONV_OPT_IGNORE) {
+				x++;
+				break;
+			}
+			x++;
+			c = '*';
+			goto revout;
 		default:
 			if (*outb < 1) goto toobig;
 			if (c<256 && c==legacy_map(tomap, c)) {
