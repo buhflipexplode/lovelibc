@@ -31,6 +31,12 @@ static int allzerop(void *p)
 }
 weak_alias(allzerop, __malloc_allzerop);
 
+/*
+ * Fallback __libc_calloc_impl used when the active allocator does not supply
+ * its own implementation (e.g. mallocng or static lite_malloc without free).
+ * Fresh anonymous mappings reported by __malloc_allzerop skip memset entirely,
+ * while mal0_clear avoids faulting untouched trailing zero pages.
+ */
 static void *default_calloc_impl(size_t n)
 {
 	void *p = __libc_malloc_impl(n);
@@ -42,6 +48,12 @@ static void *default_calloc_impl(size_t n)
 weak_alias(default_calloc_impl, __libc_calloc_impl);
 
 #ifndef calloc
+/*
+ * In static binaries, custom user `malloc` overrides weak `malloc` without
+ * setting `__malloc_replaced` (which only dynamic linking populates). Passing
+ * both addresses through an empty asm barrier prevents C pointer-provenance
+ * folding from assuming `malloc != __default_malloc` at compile time.
+ */
 static inline int is_default_malloc(void)
 {
 	const void *a = (const void *)malloc;

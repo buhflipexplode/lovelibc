@@ -1,19 +1,19 @@
 #include <malloc.h>
 #include <stdio.h>
 #include <errno.h>
-#include "minano.h"
+#include "minano_internal.h"
 
-#define seg_lock   mi_seg_lock
-#define seg_unlock mi_seg_unlock
-#define huge_lock   mi_huge_lock
-#define huge_unlock mi_huge_unlock
-
+/*
+ * Both malloc_stats() and malloc_info() snapshot all allocator state and
+ * release every allocator lock (Ranks 1..4) BEFORE acquiring the target FILE
+ * lock (Rank 0), preventing lock-order inversion if stdio allocates a buffer.
+ */
 void malloc_stats(void)
 {
 	struct mallinfo2 mi = mallinfo2();
 	size_t mmap_cnt = 0, mmap_bytes = 0, sys_max = 0;
 
-	huge_lock();
+	mi_huge_lock();
 	__minano_ensure_tune();
 	mmap_cnt = __minano_huge_max_cnt;
 	mmap_bytes = __minano_huge_max_bytes;
@@ -21,7 +21,7 @@ void malloc_stats(void)
 	if (total_sys > __minano_sys_max_bytes)
 		__minano_sys_max_bytes = total_sys;
 	sys_max = __minano_sys_max_bytes;
-	huge_unlock();
+	mi_huge_unlock();
 
 	size_t total_use = mi.uordblks + mi.hblkhd;
 	flockfile(stderr);
@@ -83,7 +83,8 @@ int malloc_info(int options, FILE *fp)
 	fprintf(fp, "<heap nr=\"0\">\n");
 	fprintf(fp, "<sizes>\n");
 	for (int b = 0; b < MI_BIN_COUNT; b++) {
-		if (!buckets[b].count) continue;
+		if (!buckets[b].count)
+			continue;
 		fprintf(fp, "<size from=\"%zu\" to=\"%zu\" total=\"%zu\" count=\"%zu\"/>\n",
 			buckets[b].from, buckets[b].to, buckets[b].total, buckets[b].count);
 	}

@@ -3,6 +3,11 @@
 
 extern hidden void __default_free(void *);
 
+/*
+ * Detect static-archive interposition of `free` (where `__malloc_replaced` is
+ * still 0) across an opaque asm barrier so C pointer-provenance folding cannot
+ * elide the `free == __default_free` check.
+ */
 static inline int is_default_free(void)
 {
 	const void *a = (const void *)free;
