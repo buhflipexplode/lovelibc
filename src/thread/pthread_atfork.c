@@ -110,6 +110,11 @@ void __unregister_atfork(void *dso)
 	__restore_sigs(&set);
 }
 
+static inline int addr_in_range(const void *p, size_t start, size_t len)
+{
+	return (size_t)(uintptr_t)p - start < len;
+}
+
 void __unregister_atfork_range(size_t start, size_t len)
 {
 	sigset_t set;
@@ -121,10 +126,10 @@ void __unregister_atfork_range(size_t start, size_t len)
 	LOCK(lock);
 	for (p = head; p; p = next) {
 		next = p->next;
-		if (((size_t)(uintptr_t)p->dso - start < len
-		     || (size_t)(uintptr_t)p->prepare - start < len
-		     || (size_t)(uintptr_t)p->parent - start < len
-		     || (size_t)(uintptr_t)p->child - start < len)
+		if ((addr_in_range(p->dso, start, len)
+		     || addr_in_range((const void *)(uintptr_t)p->prepare, start, len)
+		     || addr_in_range((const void *)(uintptr_t)p->parent, start, len)
+		     || addr_in_range((const void *)(uintptr_t)p->child, start, len))
 		    && !__atomic_load_n(&p->removed, __ATOMIC_RELAXED)) {
 			__atomic_store_n(&p->removed, 1, __ATOMIC_RELEASE);
 			if (!--p->refcnt) unlink_and_free(p);

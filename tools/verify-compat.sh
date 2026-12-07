@@ -1,5 +1,16 @@
 #!/bin/sh
+# End-to-end ABI, symbol, header-hygiene, wrapper, and runtime verification suite
+# for an installed lovelibc sysroot.
 set -eu
+
+# ----------------------------------------------------------------------------
+# Section 1: Prefix Validation, Helpers, & Toolchain Discovery
+# ----------------------------------------------------------------------------
+
+die() {
+	printf "verify-compat: %s\n" "$*" >&2
+	exit 1
+}
 
 PREFIX="${1:-${LOVELIBC_PREFIX:-/usr/local/musl}}"
 LIB="$PREFIX/lib"
@@ -8,8 +19,7 @@ LIBC="$LIB/libc.so"
 LIBA="$LIB/libc.a"
 
 if [ ! -f "$LIBC" ] || [ ! -f "$LIBA" ] || [ ! -f "$INC/dlfcn.h" ]; then
-	printf "verify-compat: invalid install prefix: %s\n" "$PREFIX" >&2
-	exit 1
+	die "invalid install prefix: $PREFIX"
 fi
 
 NM_TOOL=""
@@ -18,38 +28,71 @@ if command -v llvm-nm >/dev/null 2>&1; then
 elif command -v nm >/dev/null 2>&1; then
 	NM_TOOL="nm"
 else
-	printf "verify-compat: nm or llvm-nm required\n" >&2
-	exit 1
+	die "nm or llvm-nm required"
+fi
+
+READELF_TOOL=""
+if command -v llvm-readelf >/dev/null 2>&1; then
+	READELF_TOOL="llvm-readelf"
+elif command -v readelf >/dev/null 2>&1; then
+	READELF_TOOL="readelf"
 fi
 
 ARCH="unknown"
-if command -v llvm-readelf >/dev/null 2>&1; then
-	MACH="$(llvm-readelf -h "$LIBC" 2>/dev/null | awk -F: '/Machine:/ {print $2}')"
-elif command -v readelf >/dev/null 2>&1; then
-	MACH="$(readelf -h "$LIBC" 2>/dev/null | awk -F: '/Machine:/ {print $2}')"
+if [ -n "$READELF_TOOL" ]; then
+	MACH="$("$READELF_TOOL" -h "$LIBC" 2>/dev/null | awk -F: '/Machine:/ {print $2}')"
 else
 	MACH="$(uname -m)"
 fi
 
 case "$MACH" in
 	*AArch64*|*aarch64*) ARCH="aarch64" ;;
-	*X86-64*|*x86_64*) ARCH="x86_64" ;;
-	*80386*|*i386*) ARCH="i386" ;;
+	*X86-64*|*x86_64*)   ARCH="x86_64" ;;
+	*80386*|*i386*)      ARCH="i386" ;;
 esac
+
+WORK_TMP="$(mktemp -d)"
+trap 'rm -rf "$WORK_TMP"' EXIT INT TERM HUP
+
+musl_cc() {
+	"$PREFIX/bin/musl-clang" "$@"
+}
+
+lovelibc_cc() {
+	"$PREFIX/bin/lovelibc-clang" "$@"
+}
+
+run_dyn() {
+	"$LIBC" "$@"
+}
+
+expect_line() {
+	_exp="$1"
+	shift
+	"$@" | grep -qx "$_exp" || die "expected '$_exp' from: $*"
+}
+
+assert_compat_sonames() {
+	_dir="$1"
+	_kind="$2"
+	for _sl in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libmvec.so.1 libanl.so.1; do
+		if [ ! -L "$_dir/$_sl" ] || [ ! -e "$_dir/$_sl" ]; then
+			die "broken $_kind link $_sl ($ARCH)"
+		fi
+	done
+}
+
+# ----------------------------------------------------------------------------
+# Section 2: Exported ABI Symbol, SONAME, & IFUNC Verification
+# ----------------------------------------------------------------------------
 
 DYNSYMS="$($NM_TOOL -D --defined-only "$LIBC" | awk '{print $NF}')"
 ARCHSYMS="$($NM_TOOL --defined-only "$LIBA" 2>/dev/null | awk '{print $NF}')"
 
 check_sym() {
 	sym="$1"
-	printf "%s\n" "$DYNSYMS" | grep -qx "$sym" || {
-		printf "verify-compat: missing %s in %s\n" "$sym" "$LIBC" >&2
-		exit 1
-	}
-	printf "%s\n" "$ARCHSYMS" | grep -qx "$sym" || {
-		printf "verify-compat: missing %s in %s\n" "$sym" "$LIBA" >&2
-		exit 1
-	}
+	printf "%s\n" "$DYNSYMS" | grep -qx "$sym" || die "missing $sym in $LIBC"
+	printf "%s\n" "$ARCHSYMS" | grep -qx "$sym" || die "missing $sym in $LIBA"
 }
 
 for sym in \
@@ -118,23 +161,11 @@ do
 	check_sym "$sym"
 done
 
-printf "%s\n" "$DYNSYMS" | grep -qx "_r_debug" || {
-	printf "verify-compat: missing _r_debug in %s\n" "$LIBC" >&2
-	exit 1
-}
+printf "%s\n" "$DYNSYMS" | grep -qx "_r_debug" || die "missing _r_debug in $LIBC"
 
-if command -v llvm-readelf >/dev/null 2>&1; then
-	READELF_TOOL="llvm-readelf"
-elif command -v readelf >/dev/null 2>&1; then
-	READELF_TOOL="readelf"
-else
-	READELF_TOOL=""
-fi
 if [ -n "$READELF_TOOL" ]; then
-	"$READELF_TOOL" -d "$LIBC" | grep -qE "\(SONAME\).*\[libc\.so\]" || {
-		printf "verify-compat: missing DT_SONAME libc.so in %s\n" "$LIBC" >&2
-		exit 1
-	}
+	"$READELF_TOOL" -d "$LIBC" | grep -qE "\(SONAME\).*\[libc\.so\]" || \
+		die "missing DT_SONAME libc.so in $LIBC"
 fi
 
 if [ "$ARCH" = "i386" ]; then
@@ -163,19 +194,11 @@ fi
 if [ "$ARCH" = "x86_64" ]; then
 	check_sym "_ZGVbN2v_sin"
 	check_sym "_ZGVdN4v_sin"
-	READELF_TOOL=""
-	if command -v llvm-readelf >/dev/null 2>&1; then
-		READELF_TOOL="llvm-readelf"
-	elif command -v readelf >/dev/null 2>&1; then
-		READELF_TOOL="readelf"
-	fi
 	if [ -n "$READELF_TOOL" ]; then
-		DYNSYM_INFO="$($READELF_TOOL -Ws "$LIBC" 2>/dev/null)"
+		DYNSYM_INFO="$("$READELF_TOOL" -Ws "$LIBC" 2>/dev/null)"
 		for isym in memcpy memmove memset strlen; do
-			printf "%s\n" "$DYNSYM_INFO" | grep -qE "IFUNC.* ${isym}(@|$)" || {
-				printf "verify-compat: expected IFUNC symbol %s in %s\n" "$isym" "$LIBC" >&2
-				exit 1
-			}
+			printf "%s\n" "$DYNSYM_INFO" | grep -qE "IFUNC.* ${isym}(@|$)" || \
+				die "expected IFUNC symbol $isym in $LIBC"
 		done
 	fi
 elif [ "$ARCH" = "aarch64" ]; then
@@ -183,85 +206,71 @@ elif [ "$ARCH" = "aarch64" ]; then
 	check_sym "_ZGVnN4v_cosf"
 fi
 
+# ----------------------------------------------------------------------------
+# Section 3: Compatibility & Coexistence Symlink Layout Checks
+# ----------------------------------------------------------------------------
+
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ABS_LIBC="$(CDPATH= cd -- "$(dirname -- "$LIBC")" && pwd)/$(basename -- "$LIBC")"
 if [ "$ARCH" != "unknown" ] && [ -x "$SCRIPT_DIR/install-compat-links.sh" ]; then
-	LINKS_TMP="$(mktemp -d)"
+	LINKS_TMP="$WORK_TMP/links"
 	mkdir -p "$LINKS_TMP/lib"
 	ln -s "$ABS_LIBC" "$LINKS_TMP/lib/libc.so"
 	DESTDIR="$LINKS_TMP" ARCH="$ARCH" LIBDIR="/lib" LOADER_DIR="" sh "$SCRIPT_DIR/install-compat-links.sh"
-	for sl in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libmvec.so.1 libanl.so.1; do
-		if [ ! -L "$LINKS_TMP/lib/$sl" ] || [ ! -e "$LINKS_TMP/lib/$sl" ]; then
-			rm -rf "$LINKS_TMP"
-			printf "verify-compat: broken compat link %s (%s)\n" "$sl" "$ARCH" >&2
-			exit 1
-		fi
-	done
+	assert_compat_sonames "$LINKS_TMP/lib" "compat"
 	case "$ARCH" in
-		x86_64)
-			test -L "$LINKS_TMP/lib64/ld-linux-x86-64.so.2" && test -e "$LINKS_TMP/lib64/ld-linux-x86-64.so.2"
-			;;
-		aarch64)
-			test -L "$LINKS_TMP/lib/ld-linux-aarch64.so.1" && test -e "$LINKS_TMP/lib/ld-linux-aarch64.so.1"
-			;;
-		i386)
-			test -L "$LINKS_TMP/lib/ld-linux.so.2" && test -e "$LINKS_TMP/lib/ld-linux.so.2"
-			;;
+		x86_64)  test -L "$LINKS_TMP/lib64/ld-linux-x86-64.so.2" && test -e "$LINKS_TMP/lib64/ld-linux-x86-64.so.2" ;;
+		aarch64) test -L "$LINKS_TMP/lib/ld-linux-aarch64.so.1" && test -e "$LINKS_TMP/lib/ld-linux-aarch64.so.1" ;;
+		i386)    test -L "$LINKS_TMP/lib/ld-linux.so.2" && test -e "$LINKS_TMP/lib/ld-linux.so.2" ;;
 	esac
-	rm -rf "$LINKS_TMP"
 
-	COEX_TMP="$(mktemp -d)"
+	COEX_TMP="$WORK_TMP/coex"
 	mkdir -p "$COEX_TMP/usr/lib/lovelibc/lib"
 	ln -s "$ABS_LIBC" "$COEX_TMP/usr/lib/lovelibc/lib/libc.so"
 	DESTDIR="$COEX_TMP" ARCH="$ARCH" LIBDIR="/usr/lib/lovelibc/lib" SYSLIBDIR="/lib" sh "$SCRIPT_DIR/install-compat-links.sh" --coexist
-	for sl in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libmvec.so.1 libanl.so.1; do
-		if [ ! -L "$COEX_TMP/usr/lib/lovelibc/lib/$sl" ] || [ ! -e "$COEX_TMP/usr/lib/lovelibc/lib/$sl" ]; then
-			rm -rf "$COEX_TMP"
-			printf "verify-compat: broken coexist link %s (%s)\n" "$sl" "$ARCH" >&2
-			exit 1
-		fi
-	done
+	assert_compat_sonames "$COEX_TMP/usr/lib/lovelibc/lib" "coexist"
 	test -L "$COEX_TMP/lib/ld-lovelibc-${ARCH}.so.1" && test -e "$COEX_TMP/lib/ld-lovelibc-${ARCH}.so.1"
 	test -f "$COEX_TMP/etc/ld-lovelibc-${ARCH}.path"
 	test ! -e "$COEX_TMP/lib/ld-musl-${ARCH}.so.1"
 	test ! -e "$COEX_TMP/lib64/ld-linux-x86-64.so.2"
 	test ! -e "$COEX_TMP/lib/ld-linux-aarch64.so.1"
 	test ! -e "$COEX_TMP/lib/ld-linux.so.2"
-	rm -rf "$COEX_TMP"
 
-	MERGED_TMP="$(mktemp -d)"
+	MERGED_TMP="$WORK_TMP/merged"
 	mkdir -p "$MERGED_TMP/usr/lib/lovelibc/lib"
 	ln -s usr/lib "$MERGED_TMP/lib"
 	ln -s "$ABS_LIBC" "$MERGED_TMP/usr/lib/lovelibc/lib/libc.so"
 	DESTDIR="$MERGED_TMP" ARCH="$ARCH" LIBDIR="/usr/lib/lovelibc/lib" SYSLIBDIR="/lib" sh "$SCRIPT_DIR/install-compat-links.sh" --coexist
 	test -L "$MERGED_TMP/lib/ld-lovelibc-${ARCH}.so.1" && test -e "$MERGED_TMP/lib/ld-lovelibc-${ARCH}.so.1"
 	test "$(readlink "$MERGED_TMP/lib/ld-lovelibc-${ARCH}.so.1")" = "lovelibc/lib/libc.so"
-	rm -rf "$MERGED_TMP"
 fi
 
+# ----------------------------------------------------------------------------
+# Section 4: Strict C11 / C++20 Header Namespace Hygiene
+# ----------------------------------------------------------------------------
+
 if [ -x "$PREFIX/bin/musl-clang" ]; then
-	HDR_TMPD="$(mktemp -d)"
+	HDR_TMPD="$WORK_TMP/hdr"
+	mkdir -p "$HDR_TMPD"
 	cat > "$HDR_TMPD/key_t_test.c" <<'EOF'
 #include <stdlib.h>
 key_t verify_key_t = (key_t)1;
 EOF
-	"$PREFIX/bin/musl-clang" -D_GNU_SOURCE -std=c11 -Wall -Wextra -Werror -Qunused-arguments -c "$HDR_TMPD/key_t_test.c" -o "$HDR_TMPD/key_t_gnu.o"
-	if "$PREFIX/bin/musl-clang" -std=c11 -c "$HDR_TMPD/key_t_test.c" -o "$HDR_TMPD/key_t_c11.o" >/dev/null 2>&1; then
-		rm -rf "$HDR_TMPD"
-		printf "verify-compat: stdlib.h exposed key_t under -std=c11 (%s)\n" "$ARCH" >&2
-		exit 1
+	musl_cc -D_GNU_SOURCE -std=c11 -Wall -Wextra -Werror -Qunused-arguments -c "$HDR_TMPD/key_t_test.c" -o "$HDR_TMPD/key_t_gnu.o"
+	if musl_cc -std=c11 -c "$HDR_TMPD/key_t_test.c" -o "$HDR_TMPD/key_t_c11.o" >/dev/null 2>&1; then
+		die "stdlib.h exposed key_t under -std=c11 ($ARCH)"
 	fi
-	rm -rf "$HDR_TMPD"
 fi
 
 if command -v clang++ >/dev/null 2>&1; then
 	CXX_TARGET=""
 	case "$ARCH" in
-		x86_64) CXX_TARGET="--target=x86_64-linux-musl" ;;
-		i386) CXX_TARGET="--target=i386-linux-musl" ;;
+		x86_64)  CXX_TARGET="--target=x86_64-linux-musl" ;;
+		i386)    CXX_TARGET="--target=i386-linux-musl" ;;
 		aarch64) CXX_TARGET="--target=aarch64-linux-musl" ;;
 	esac
-	CXX_HDR_TMPD="$(mktemp -d)"
+	CXX_HDR_TMPD="$WORK_TMP/cxx_hdr"
+	mkdir -p "$CXX_HDR_TMPD"
 	cat > "$CXX_HDR_TMPD/isoc23_stdlib.cpp" <<'EOF'
 #include <stdlib.h>
 long test_isoc23_cxx(const char *s) {
@@ -272,8 +281,11 @@ long test_isoc23_cxx(const char *s) {
 }
 EOF
 	clang++ $CXX_TARGET -D_ISOC23_SOURCE -std=c++20 -nostdinc -nostdinc++ -isystem "$INC" -Wall -Wextra -Werror -fsyntax-only "$CXX_HDR_TMPD/isoc23_stdlib.cpp"
-	rm -rf "$CXX_HDR_TMPD"
 fi
+
+# ----------------------------------------------------------------------------
+# Section 5: Native x86_64 Dynamic & Static Runtime Smoke Suite
+# ----------------------------------------------------------------------------
 
 HOST_ARCH="$(uname -m)"
 RUN_NATIVE=0
@@ -282,8 +294,10 @@ if [ "$ARCH" = "x86_64" ] && [ "$HOST_ARCH" = "x86_64" ] && [ -x "$PREFIX/bin/mu
 fi
 
 if [ "$RUN_NATIVE" -eq 1 ]; then
-	TMPD="$(mktemp -d)"
-	trap 'rm -rf "$TMPD"' EXIT
+	TMPD="$WORK_TMP/native"
+	mkdir -p "$TMPD"
+
+	# 5.1 Core ABI, Fortify, Threading, Math, Regex, & Syscall Smoke (dyn + static)
 	cat > "$TMPD/smoke.c" <<'EOF'
 #define _GNU_SOURCE
 #define _ISOC23_SOURCE
@@ -697,13 +711,14 @@ int main(void) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -D_FORTIFY_SOURCE=2 "$TMPD/smoke.c" -o "$TMPD/smoke_dyn" -lpthread -ldl -lm
-	"$LIBC" "$TMPD/smoke_dyn"
-	"$PREFIX/bin/musl-clang" -O2 -D_FORTIFY_SOURCE=2 -DSTATIC_BUILD -static "$TMPD/smoke.c" -o "$TMPD/smoke_sta" -lpthread -lm
+	musl_cc -O2 -D_FORTIFY_SOURCE=2 "$TMPD/smoke.c" -o "$TMPD/smoke_dyn" -lpthread -ldl -lm
+	run_dyn "$TMPD/smoke_dyn"
+	musl_cc -O2 -D_FORTIFY_SOURCE=2 -DSTATIC_BUILD -static "$TMPD/smoke.c" -o "$TMPD/smoke_sta" -lpthread -lm
 	"$TMPD/smoke_sta"
 
+	# 5.2 ISO C23 Const-Preserving _Generic & Runtime Smoke
 	C23_FLAG="-std=c2x"
-	if "$PREFIX/bin/musl-clang" -std=c23 -x c /dev/null -fsyntax-only >/dev/null 2>&1; then
+	if musl_cc -std=c23 -x c /dev/null -fsyntax-only >/dev/null 2>&1; then
 		C23_FLAG="-std=c23"
 	fi
 	cat > "$TMPD/smoke_c23.c" <<'EOF'
@@ -764,9 +779,10 @@ int main(void) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" "$C23_FLAG" -O2 -D_FORTIFY_SOURCE=2 "$TMPD/smoke_c23.c" -o "$TMPD/smoke_c23"
-	"$LIBC" "$TMPD/smoke_c23"
+	musl_cc "$C23_FLAG" -O2 -D_FORTIFY_SOURCE=2 "$TMPD/smoke_c23.c" -o "$TMPD/smoke_c23"
+	run_dyn "$TMPD/smoke_c23"
 
+	# 5.3 Dynamic Linker RTLD_NEXT Ordering & Constructor (argc, argv, envp) Args
 	cat > "$TMPD/ctor_arg.c" <<'EOF'
 #include <stddef.h>
 static int ctor_ok = 0;
@@ -777,7 +793,7 @@ static void on_load(int argc, char **argv, char **envp) {
 }
 int ctor_get_ok(void) { return ctor_ok; }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/ctor_arg.c" -o "$TMPD/libctorarg.so"
+	musl_cc -O2 -shared -fPIC "$TMPD/ctor_arg.c" -o "$TMPD/libctorarg.so"
 
 	cat > "$TMPD/interpose_close.c" <<'EOF'
 #define _GNU_SOURCE
@@ -798,7 +814,7 @@ int self_close_distinct(void) {
 	return p != NULL && p != (void *)&close;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/interpose_close.c" -o "$TMPD/libinterpose.so" -ldl
+	musl_cc -O2 -shared -fPIC "$TMPD/interpose_close.c" -o "$TMPD/libinterpose.so" -ldl
 
 	cat > "$TMPD/dl_next_order.c" <<'EOF'
 #include <assert.h>
@@ -814,9 +830,10 @@ int main(void) {
 	return close(-1) == -1 ? 0 : 1;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 "$TMPD/dl_next_order.c" -o "$TMPD/dl_next_order" -Wl,--no-as-needed -lm "$TMPD/libinterpose.so" -Wl,-rpath,"$TMPD"
-	"$LIBC" "$TMPD/dl_next_order"
+	musl_cc -O2 "$TMPD/dl_next_order.c" -o "$TMPD/dl_next_order" -Wl,--no-as-needed -lm "$TMPD/libinterpose.so" -Wl,-rpath,"$TMPD"
+	run_dyn "$TMPD/dl_next_order"
 
+	# 5.4 Seccomp SIGSYS Delivery Under Internal Signal Blocking
 	cat > "$TMPD/seccomp_sigsys.c" <<'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
@@ -896,9 +913,10 @@ int main(void) {
 int main(void) { return 0; }
 #endif
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/seccomp_sigsys.c" -o "$TMPD/seccomp_sigsys"
-	"$LIBC" "$TMPD/seccomp_sigsys"
+	musl_cc -O2 -Wall -Werror "$TMPD/seccomp_sigsys.c" -o "$TMPD/seccomp_sigsys"
+	run_dyn "$TMPD/seccomp_sigsys"
 
+	# RTLD_LOCAL dlopen + RTLD_NEXT resolution + multithreaded dynamic TLS
 	cat > "$TMPD/dl_local_next.c" <<'EOF'
 #include <assert.h>
 #include <dlfcn.h>
@@ -923,14 +941,14 @@ int main(int argc, char **argv) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 "$TMPD/dl_local_next.c" -o "$TMPD/dl_local_next" -ldl
-	"$LIBC" "$TMPD/dl_local_next" "$TMPD/libctorarg.so" "$TMPD/libinterpose.so"
+	musl_cc -O2 "$TMPD/dl_local_next.c" -o "$TMPD/dl_local_next" -ldl
+	run_dyn "$TMPD/dl_local_next" "$TMPD/libctorarg.so" "$TMPD/libinterpose.so"
 
 	cat > "$TMPD/tls_mod.c" <<'EOF'
 __thread int tls_mod_val = 4242;
 int get_tls_mod_val(void) { return tls_mod_val; }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/tls_mod.c" -o "$TMPD/libtlsmod.so"
+	musl_cc -O2 -shared -fPIC "$TMPD/tls_mod.c" -o "$TMPD/libtlsmod.so"
 
 	cat > "$TMPD/mt_dl_tls.c" <<'EOF'
 #define _GNU_SOURCE
@@ -997,9 +1015,10 @@ int main(int argc, char **argv) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 "$TMPD/mt_dl_tls.c" -o "$TMPD/mt_dl_tls" -lpthread -ldl
-	"$LIBC" "$TMPD/mt_dl_tls" "$TMPD/libtlsmod.so"
+	musl_cc -O2 "$TMPD/mt_dl_tls.c" -o "$TMPD/mt_dl_tls" -lpthread -ldl
+	run_dyn "$TMPD/mt_dl_tls" "$TMPD/libtlsmod.so"
 
+	# 5.5 Extended Linux/Systemd API & R_X86_64_COPY Preload Smoke
 	cat > "$TMPD/posix_err.c" <<'EOF'
 #define _POSIX_C_SOURCE 200809L
 #include <libgen.h>
@@ -1011,7 +1030,7 @@ char *check_posix_basename(char *s) {
 	return basename(s);
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -c "$TMPD/posix_err.c" -o "$TMPD/posix_err.o"
+	musl_cc -O2 -c "$TMPD/posix_err.c" -o "$TMPD/posix_err.o"
 
 	cat > "$TMPD/systemd_compat.c" <<'EOF'
 #define _GNU_SOURCE
@@ -1265,14 +1284,14 @@ int main(int argc, char **argv) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 "$TMPD/systemd_compat.c" "$TMPD/posix_err.o" -o "$TMPD/systemd_compat"
+	musl_cc -O2 "$TMPD/systemd_compat.c" "$TMPD/posix_err.o" -o "$TMPD/systemd_compat"
 	mkdir -p "$TMPD/sc_work"
-	"$LIBC" "$TMPD/systemd_compat" "$TMPD/sc_work"
+	run_dyn "$TMPD/systemd_compat" "$TMPD/sc_work"
 
 	cat > "$TMPD/preload_noop.c" <<'EOF'
 int preload_noop_marker(void) { return 77; }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/preload_noop.c" -o "$TMPD/libpreload_noop.so"
+	musl_cc -O2 -shared -fPIC "$TMPD/preload_noop.c" -o "$TMPD/libpreload_noop.so"
 
 	cat > "$TMPD/relcopy_stdout.c" <<'EOF'
 #include <assert.h>
@@ -1284,9 +1303,10 @@ int main(void) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -no-pie -O2 "$TMPD/relcopy_stdout.c" -o "$TMPD/relcopy_stdout"
-	LD_PRELOAD="$TMPD/libpreload_noop.so" "$LIBC" "$TMPD/relcopy_stdout" | grep -qx "REL_COPY_PRELOAD_OK"
+	musl_cc -no-pie -O2 "$TMPD/relcopy_stdout.c" -o "$TMPD/relcopy_stdout"
+	expect_line "REL_COPY_PRELOAD_OK" env LD_PRELOAD="$TMPD/libpreload_noop.so" "$LIBC" "$TMPD/relcopy_stdout"
 
+	# 5.6 Kernel UAPI Bidirectional Inclusion-Order Hygiene
 	if [ -d /usr/include/linux ] && [ -d /usr/include/asm ]; then
 		mkdir -p "$TMPD/uapi_inc"
 		ln -s /usr/include/linux "$TMPD/uapi_inc/linux"
@@ -1330,10 +1350,11 @@ int main(void) {
 	return a.s6_addr[0] + (int)stx.stx_mask;
 }
 EOF
-		"$PREFIX/bin/musl-clang" -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order1.c" -o "$TMPD/uapi_order1.o"
-		"$PREFIX/bin/musl-clang" -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order2.c" -o "$TMPD/uapi_order2.o"
+		musl_cc -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order1.c" -o "$TMPD/uapi_order1.o"
+		musl_cc -std=c11 -Wall -Werror -Qunused-arguments -isystem "$TMPD/uapi_inc" -c "$TMPD/uapi_order2.c" -o "$TMPD/uapi_order2.o"
 	fi
 
+	# 5.7 Coexistence Wrapper (lovelibc-clang / lovelibc-run) & Static-PIE Checks
 	if [ -x "$PREFIX/bin/lovelibc-clang" ] && [ -x "$PREFIX/bin/lovelibc-run" ]; then
 		cat > "$TMPD/coexist_app.c" <<'EOF'
 #include <assert.h>
@@ -1353,14 +1374,12 @@ int main(void) {
 	return 0;
 }
 EOF
-		"$PREFIX/bin/lovelibc-clang" -O2 -Wall -Werror "$TMPD/coexist_app.c" -o "$TMPD/coexist_app" -ldl
+		lovelibc_cc -O2 -Wall -Werror "$TMPD/coexist_app.c" -o "$TMPD/coexist_app" -ldl
 		if [ -n "$READELF_TOOL" ]; then
-			"$READELF_TOOL" -l "$TMPD/coexist_app" | grep -q "ld-lovelibc-x86_64\.so\.1" || {
-				printf "verify-compat: lovelibc-clang binary missing ld-lovelibc PT_INTERP\n" >&2
-				exit 1
-			}
+			"$READELF_TOOL" -l "$TMPD/coexist_app" | grep -q "ld-lovelibc-x86_64\.so\.1" || \
+				die "lovelibc-clang binary missing ld-lovelibc PT_INTERP"
 		fi
-		"$PREFIX/bin/lovelibc-run" "$TMPD/coexist_app" | grep -qx "COEXIST_WRAPPER_OK"
+		expect_line "COEXIST_WRAPPER_OK" "$PREFIX/bin/lovelibc-run" "$TMPD/coexist_app"
 
 		cat > "$TMPD/nolibc_static_pie.c" <<'EOF'
 #include <sys/syscall.h>
@@ -1377,7 +1396,7 @@ void _start(void) {
 	for (;;) {}
 }
 EOF
-		"$PREFIX/bin/lovelibc-clang" -nostartfiles -nodefaultlibs -static-pie "$TMPD/nolibc_static_pie.c" -o "$TMPD/nolibc_static_pie"
+		lovelibc_cc -nostartfiles -nodefaultlibs -static-pie "$TMPD/nolibc_static_pie.c" -o "$TMPD/nolibc_static_pie"
 		if [ -n "$READELF_TOOL" ]; then
 			! "$READELF_TOOL" -l "$TMPD/nolibc_static_pie" | grep -q "INTERP"
 			! "$READELF_TOOL" -d "$TMPD/nolibc_static_pie" | grep -q "NEEDED"
@@ -1391,8 +1410,8 @@ EOF
 		cat > "$TMPD/bundled_pt.c" <<'EOF'
 int bundled_pt_marker(void) { return 882; }
 EOF
-		"$PREFIX/bin/lovelibc-clang" -O2 -shared -fPIC -Wl,-soname,libdl.so "$TMPD/bundled_dl.c" -o "$TMPD/bundled_dir/libdl.so"
-		"$PREFIX/bin/lovelibc-clang" -O2 -shared -fPIC -Wl,-soname,libpthread.so "$TMPD/bundled_pt.c" -o "$TMPD/bundled_dir/libpthread.so"
+		lovelibc_cc -O2 -shared -fPIC -Wl,-soname,libdl.so "$TMPD/bundled_dl.c" -o "$TMPD/bundled_dir/libdl.so"
+		lovelibc_cc -O2 -shared -fPIC -Wl,-soname,libpthread.so "$TMPD/bundled_pt.c" -o "$TMPD/bundled_dir/libpthread.so"
 		cat > "$TMPD/bundled_app.c" <<'EOF'
 #include <assert.h>
 #include <dlfcn.h>
@@ -1412,7 +1431,7 @@ int main(void) {
 	return 0;
 }
 EOF
-		"$PREFIX/bin/lovelibc-clang" -std=c11 -O2 -Wall -Werror -I/usr/include -I /usr/include \
+		lovelibc_cc -std=c11 -O2 -Wall -Werror -I/usr/include -I /usr/include \
 			"$TMPD/bundled_app.c" \
 			-L"$TMPD/bundled_dir" -L/usr/lib \
 			-Wl,--disable-new-dtags,-rpath,'$ORIGIN/bundled_dir' \
@@ -1423,28 +1442,29 @@ EOF
 			"$READELF_TOOL" -d "$TMPD/bundled_app" | grep -q "\[libc\.so\]"
 			! "$READELF_TOOL" -d "$TMPD/bundled_app" | grep -q "libc\.so\.6"
 		fi
-		"$PREFIX/bin/lovelibc-run" "$TMPD/bundled_app" | grep -qx "BUNDLED_CORE_RPATH_OK"
+		expect_line "BUNDLED_CORE_RPATH_OK" "$PREFIX/bin/lovelibc-run" "$TMPD/bundled_app"
 
-		"$PREFIX/bin/lovelibc-clang" -nostdlib -static -Wl,-no-pie,-Ttext-segment=0x700000,-e,_start "$TMPD/nolibc_static_pie.c" -o "$TMPD/ttext_static"
+		lovelibc_cc -nostdlib -static -Wl,-no-pie,-Ttext-segment=0x700000,-e,_start "$TMPD/nolibc_static_pie.c" -o "$TMPD/ttext_static"
 		if [ -n "$READELF_TOOL" ]; then
 			"$READELF_TOOL" -l "$TMPD/ttext_static" | grep -qE "0x0+700000"
 		fi
 		"$TMPD/ttext_static"
 
-		"$PREFIX/bin/lovelibc-clang" -O2 -Wall -Werror "$TMPD/coexist_app.c" -lgcc_s -o "$TMPD/coexist_gcc_s"
+		lovelibc_cc -O2 -Wall -Werror "$TMPD/coexist_app.c" -lgcc_s -o "$TMPD/coexist_gcc_s"
 		"$PREFIX/bin/lovelibc-run" "$TMPD/coexist_gcc_s" >/dev/null
 	fi
 
+	# 5.8 DSO SONAME Aliasing, Signal Restorer, & dlclose(__cxa_finalize) Order
 	mkdir -p "$TMPD/soname_sub" "$TMPD/soname_user"
 	cat > "$TMPD/soname_dep.c" <<'EOF'
 int soname_dep_val(void) { return 314; }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC -Wl,-soname,libsoname_dep_test.so "$TMPD/soname_dep.c" -o "$TMPD/soname_sub/libdep.so"
+	musl_cc -O2 -shared -fPIC -Wl,-soname,libsoname_dep_test.so "$TMPD/soname_dep.c" -o "$TMPD/soname_sub/libdep.so"
 	cat > "$TMPD/soname_user.c" <<'EOF'
 extern int soname_dep_val(void);
 int soname_user_val(void) { return soname_dep_val() + 1; }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/soname_user.c" -L"$TMPD/soname_sub" -l:libdep.so -o "$TMPD/soname_user/libuser.so"
+	musl_cc -O2 -shared -fPIC "$TMPD/soname_user.c" -L"$TMPD/soname_sub" -l:libdep.so -o "$TMPD/soname_user/libuser.so"
 	cat > "$TMPD/dl_soname_sig.c" <<'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
@@ -1524,8 +1544,8 @@ int main(int argc, char **argv) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/dl_soname_sig.c" -o "$TMPD/dl_soname_sig" -ldl
-	"$LIBC" "$TMPD/dl_soname_sig" "$TMPD/soname_sub/libdep.so" "$TMPD/soname_user/libuser.so" | grep -qx "DL_SONAME_SIG_RESTORER_OK"
+	musl_cc -O2 -Wall -Werror "$TMPD/dl_soname_sig.c" -o "$TMPD/dl_soname_sig" -ldl
+	expect_line "DL_SONAME_SIG_RESTORER_OK" run_dyn "$TMPD/dl_soname_sig" "$TMPD/soname_sub/libdep.so" "$TMPD/soname_user/libuser.so"
 
 	cat > "$TMPD/atexit_dso.c" <<'EOF'
 #include <stdlib.h>
@@ -1538,7 +1558,7 @@ void register_dso_atexit(int *flag) {
 	atexit(dso_cleanup);
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -shared -fPIC "$TMPD/atexit_dso.c" -o "$TMPD/libatexit_dso.so"
+	musl_cc -O2 -shared -fPIC "$TMPD/atexit_dso.c" -o "$TMPD/libatexit_dso.so"
 	cat > "$TMPD/atexit_main.c" <<'EOF'
 #include <assert.h>
 #include <dlfcn.h>
@@ -1558,8 +1578,8 @@ int main(int argc, char **argv) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/atexit_main.c" -o "$TMPD/atexit_main" -ldl
-	"$LIBC" "$TMPD/atexit_main" "$TMPD/libatexit_dso.so" | grep -qx "ATEXIT_DLCLOSE_OK"
+	musl_cc -O2 -Wall -Werror "$TMPD/atexit_main.c" -o "$TMPD/atexit_main" -ldl
+	expect_line "ATEXIT_DLCLOSE_OK" run_dyn "$TMPD/atexit_main" "$TMPD/libatexit_dso.so"
 
 	cat > "$TMPD/cdefs_onexit_test.c" <<'EOF'
 #define _GNU_SOURCE
@@ -1593,13 +1613,14 @@ int main(void) {
 	exit(42);
 }
 EOF
-	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/cdefs_onexit_test.c" -o "$TMPD/cdefs_onexit_test"
+	musl_cc -std=c11 -O2 -Wall -Werror "$TMPD/cdefs_onexit_test.c" -o "$TMPD/cdefs_onexit_test"
 	rc=0
-	"$LIBC" "$TMPD/cdefs_onexit_test" > "$TMPD/cdefs_onexit.out" || rc=$?
+	run_dyn "$TMPD/cdefs_onexit_test" > "$TMPD/cdefs_onexit.out" || rc=$?
 	test "$rc" = 42
 	printf "CDEFS_SIGSETJMP_OK\nON_EXIT:second:42\nATEXIT_CB\nON_EXIT:first:42\n" > "$TMPD/cdefs_onexit.exp"
 	cmp "$TMPD/cdefs_onexit.out" "$TMPD/cdefs_onexit.exp"
 
+	# 5.9 Regression Suite (ptrace/sysconf cache, M6 compat, multiarch skip, review regressions)
 	cat > "$TMPD/sys_ptrace_cache_test.c" <<'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
@@ -1633,8 +1654,8 @@ int main(void) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/sys_ptrace_cache_test.c" -o "$TMPD/sys_ptrace_cache_test"
-	"$LIBC" "$TMPD/sys_ptrace_cache_test" | grep -qx "SYS_PTRACE_CACHE_OK"
+	musl_cc -std=c11 -O2 -Wall -Werror "$TMPD/sys_ptrace_cache_test.c" -o "$TMPD/sys_ptrace_cache_test"
+	expect_line "SYS_PTRACE_CACHE_OK" run_dyn "$TMPD/sys_ptrace_cache_test"
 
 	cat > "$TMPD/m6_compat_reg_test.c" <<'EOF'
 #define _GNU_SOURCE
@@ -1829,15 +1850,15 @@ int main(int argc, char **argv) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -std=c11 -O2 -fno-builtin -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_test"
+	musl_cc -std=c11 -O2 -fno-builtin -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_test"
 	mkdir -p "$TMPD/m6_dir"
-	"$LIBC" "$TMPD/m6_compat_reg_test" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
-	"$PREFIX/bin/musl-clang" -static -std=c11 -O2 -fno-builtin -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_test_stat"
-	"$TMPD/m6_compat_reg_test_stat" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
+	expect_line "M6_COMPAT_REG_OK" run_dyn "$TMPD/m6_compat_reg_test" "$TMPD/m6_dir"
+	musl_cc -static -std=c11 -O2 -fno-builtin -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_test_stat"
+	expect_line "M6_COMPAT_REG_OK" "$TMPD/m6_compat_reg_test_stat" "$TMPD/m6_dir"
 	if [ -x "$PREFIX/bin/lovelibc-clang" ] && [ -n "$READELF_TOOL" ]; then
-		"$PREFIX/bin/lovelibc-clang" -O2 -fno-builtin -fuse-ld=lld -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_lc"
+		lovelibc_cc -O2 -fno-builtin -fuse-ld=lld -Wall -Werror "$TMPD/m6_compat_reg_test.c" -o "$TMPD/m6_compat_reg_lc"
 		"$READELF_TOOL" -l "$TMPD/m6_compat_reg_lc" | grep -q "ld-lovelibc-"
-		"$TMPD/m6_compat_reg_lc" "$TMPD/m6_dir" | grep -qx "M6_COMPAT_REG_OK"
+		expect_line "M6_COMPAT_REG_OK" "$TMPD/m6_compat_reg_lc" "$TMPD/m6_dir"
 	fi
 
 	# ldso path_open() must skip mismatched-architecture ELFs in mixed LD_LIBRARY_PATH
@@ -1845,7 +1866,7 @@ EOF
 	cat > "$TMPD/multi_good.c" <<'EOF'
 int multi_skip_val(void) { return 42; }
 EOF
-	"$PREFIX/bin/musl-clang" -shared -fPIC -O2 "$TMPD/multi_good.c" -o "$TMPD/good_arch/libmulti_skip.so"
+	musl_cc -shared -fPIC -O2 "$TMPD/multi_good.c" -o "$TMPD/good_arch/libmulti_skip.so"
 	if [ "$ARCH" = "i386" ]; then
 		BAD_EI_CLASS=2; BAD_EMACH=62
 	else
@@ -1870,8 +1891,8 @@ int main(void) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -O2 -Wall -Werror "$TMPD/multi_host.c" -o "$TMPD/multi_host" -ldl
-	LD_LIBRARY_PATH="$TMPD/bad_arch:$TMPD/good_arch" "$LIBC" "$TMPD/multi_host" | grep -qx "MULTI_SKIP_OK"
+	musl_cc -O2 -Wall -Werror "$TMPD/multi_host.c" -o "$TMPD/multi_host" -ldl
+	expect_line "MULTI_SKIP_OK" env LD_LIBRARY_PATH="$TMPD/bad_arch:$TMPD/good_arch" "$LIBC" "$TMPD/multi_host"
 
 	cat > "$TMPD/empty_xopen_test.c" <<'EOF'
 #define _XOPEN_SOURCE
@@ -1879,8 +1900,8 @@ EOF
 #include <spawn.h>
 int main(void) { return 0; }
 EOF
-	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Werror "$TMPD/empty_xopen_test.c" -o "$TMPD/empty_xopen_test"
-	"$LIBC" "$TMPD/empty_xopen_test"
+	musl_cc -std=c11 -O2 -Wall -Werror "$TMPD/empty_xopen_test.c" -o "$TMPD/empty_xopen_test"
+	run_dyn "$TMPD/empty_xopen_test"
 
 	cat > "$TMPD/review_reg_test.c" <<'EOF'
 #define _GNU_SOURCE
@@ -2198,13 +2219,16 @@ int main(void) {
 	return 0;
 }
 EOF
-	"$PREFIX/bin/musl-clang" -std=c11 -O2 -Wall -Wextra -Werror "$TMPD/review_reg_test.c" -o "$TMPD/review_reg_test" -lpthread -ldl -lm
-	"$LIBC" "$TMPD/review_reg_test" | grep -qx "REVIEW_REG_OK"
-	"$PREFIX/bin/musl-clang" -static -DSTATIC_BUILD -std=c11 -O2 -Wall -Wextra -Werror "$TMPD/review_reg_test.c" -o "$TMPD/review_reg_test_stat" -lpthread -lm
-	"$TMPD/review_reg_test_stat" | grep -qx "REVIEW_REG_OK"
+	musl_cc -std=c11 -O2 -Wall -Wextra -Werror "$TMPD/review_reg_test.c" -o "$TMPD/review_reg_test" -lpthread -ldl -lm
+	expect_line "REVIEW_REG_OK" run_dyn "$TMPD/review_reg_test"
+	musl_cc -static -DSTATIC_BUILD -std=c11 -O2 -Wall -Wextra -Werror "$TMPD/review_reg_test.c" -o "$TMPD/review_reg_test_stat" -lpthread -lm
+	expect_line "REVIEW_REG_OK" "$TMPD/review_reg_test_stat"
 
 	printf "verify-compat: PASS (%s: symbols + dyn/static smoke)\n" "$ARCH"
 else
+	# ------------------------------------------------------------------------
+	# Section 6: Cross / QEMU i386 64-bit time_t & Legacy 32-bit Stat ABI Suite
+	# ------------------------------------------------------------------------
 	if [ "$ARCH" = "i386" ] && [ -x "$PREFIX/bin/musl-clang" ]; then
 		I386_RUN=""
 		if [ "$HOST_ARCH" = "i386" ] || [ "$HOST_ARCH" = "i686" ]; then
@@ -2213,8 +2237,8 @@ else
 			I386_RUN="qemu-i386"
 		fi
 		if [ -n "$I386_RUN" ]; then
-			I386_TMPD="$(mktemp -d)"
-			trap 'rm -rf "$I386_TMPD"' EXIT
+			I386_TMPD="$WORK_TMP/i386"
+			mkdir -p "$I386_TMPD"
 			cat > "$I386_TMPD/time64_i386.c" <<'EOF'
 #define _GNU_SOURCE
 #include <assert.h>
@@ -2472,10 +2496,8 @@ EOF
 			if [ -n "$READELF_TOOL" ]; then
 				! "$READELF_TOOL" -r "$LIBC" | grep -q "TLS_DTPMOD"
 			fi
-			"$PREFIX/bin/musl-clang" -O2 -Wall -Werror -Wl,--image-base=0x08048000 "$I386_TMPD/time64_i386.c" -o "$I386_TMPD/time64_i386"
-			$I386_RUN "$LIBC" "$I386_TMPD/time64_i386" "$I386_TMPD" | grep -qx "I386_TIME64_OK"
-			rm -rf "$I386_TMPD"
-			trap - EXIT
+			musl_cc -O2 -Wall -Werror -Wl,--image-base=0x08048000 "$I386_TMPD/time64_i386.c" -o "$I386_TMPD/time64_i386"
+			expect_line "I386_TIME64_OK" $I386_RUN "$LIBC" "$I386_TMPD/time64_i386" "$I386_TMPD"
 		fi
 	fi
 	printf "verify-compat: PASS (%s: symbols verified)\n" "$ARCH"

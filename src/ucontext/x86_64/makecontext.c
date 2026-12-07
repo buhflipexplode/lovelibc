@@ -7,6 +7,8 @@
 #include <syscall.h>
 #include <ucontext.h>
 
+/* Static layout assertions keep the C setup in sync with hardcoded struct
+ * offsets and syscall constants in src/ucontext/x86_64/*.s. */
 #define ASSERT_OFF(cond, tag) typedef char assert_##tag[(cond) ? 1 : -1]
 
 ASSERT_OFF(offsetof(ucontext_t, uc_link) == 8, uc_link);
@@ -36,6 +38,9 @@ void makecontext(ucontext_t *ucp, void (*func)(void), int argc, ...)
 	if (!ucp)
 		return;
 
+	/* SysV AMD64 requires (RSP + 8) % 16 == 0 on function entry; sp[0] holds
+	 * the return address (__start_context) followed by stack arguments 7..argc,
+	 * and RBX (callee-saved) carries ucp into __start_context on return. */
 	n_stack = argc > 6 ? argc - 6 : 0;
 	top = ((uintptr_t)ucp->uc_stack.ss_sp + ucp->uc_stack.ss_size) & ~(uintptr_t)15;
 	if (n_stack & 1)

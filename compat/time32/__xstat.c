@@ -8,6 +8,9 @@
 
 #ifdef __i386__
 
+/* Non-LFS 32-bit x86 struct stat ABI (88 bytes, 32-bit st_ino/st_size/time_t).
+ * Used by both unversioned 32-bit stat/fstat compatibility aliases (__abi32_*)
+ * and versioned __*xstat(3, ...) calls; files >= 2 GiB report EOVERFLOW. */
 struct __abi_stat32 {
 	uint64_t st_dev;
 	uint16_t __pad1;

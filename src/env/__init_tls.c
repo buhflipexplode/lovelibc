@@ -23,6 +23,8 @@ int __init_tp(void *p)
 	td->detach_state = DT_JOINABLE;
 	td->tid = __syscall(SYS_set_tid_address, &__thread_list_lock);
 	td->locale = &libc.global_locale;
+	/* Register the empty robust list eagerly at thread startup so callers
+	 * inspecting SYS_get_robust_list observe a valid head and offset. */
 	td->robust_list_prev = &td->robust_list.head;
 	td->robust_list.head = &td->robust_list.head;
 	td->robust_list.off = __ROBUST_LIST_OFF;

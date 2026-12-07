@@ -63,6 +63,10 @@ static void apply_irel_rela(const Rela *start, const Rela *end, size_t base, int
 	}
 }
 
+/* Resolve STT_GNU_IFUNC / R_*_IRELATIVE relocations in static and static-PIE
+ * binaries before TLS or SSP setup. Static-PIE links emit IRELATIVE entries in
+ * DT_REL{,A}/DT_JMPREL, whereas non-PIE static links expose __rel{,a}_iplt_*;
+ * range overlap checks ensure neither table is applied twice. */
 static void static_init_iplt(size_t *aux)
 {
 	size_t base = 0;

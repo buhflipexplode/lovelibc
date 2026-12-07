@@ -1,4 +1,6 @@
 #!/bin/sh
+# Install ABI-compatibility SONAME and PT_INTERP loader symlinks into a
+# sysroot (default) or side-by-side host coexistence layout (--coexist).
 set -eu
 
 usage() {
@@ -188,6 +190,8 @@ else
 	dst_loader_dir="$norm_loader_dir"
 fi
 
+# Resolve physical directories (cd -P) before computing relative loader targets
+# so /usr-merged layouts (e.g. /lib64 -> usr/lib) produce valid relative links.
 link_loader() {
 	_ll_name="$1"
 	mkdir -p "$dst_loader_dir"
@@ -205,19 +209,24 @@ link_loader() {
 	fi
 }
 
+COMPAT_SONAMES="
+	libc.so.6
+	libm.so.6
+	libpthread.so.0
+	libdl.so.2
+	librt.so.1
+	libresolv.so.2
+	libmvec.so.1
+	libanl.so.1
+"
+
 mkdir -p "$dst_libdir"
 
 if [ "$coexist" -eq 1 ]; then
-	for lib in \
-		libc.so.6 \
-		libm.so.6 \
-		libpthread.so.0 \
-		libdl.so.2 \
-		librt.so.1 \
-		libresolv.so.2 \
-		libmvec.so.1 \
-		libanl.so.1
-	do
+	# Coexistence mode: populate private LIBDIR with compatibility SONAMEs,
+	# expose a distinct ld-lovelibc-<arch>.so.1 loader in SYSLIBDIR, and write
+	# a default library search-path file placing LIBDIR ahead of host libdirs.
+	for lib in $COMPAT_SONAMES; do
 		ln -sf libc.so "$dst_libdir/$lib"
 	done
 
@@ -236,17 +245,9 @@ if [ "$coexist" -eq 1 ]; then
 	exit 0
 fi
 
-for lib in \
-	libc.so.6 \
-	libm.so.6 \
-	libpthread.so.0 \
-	libdl.so.2 \
-	librt.so.1 \
-	libresolv.so.2 \
-	libmvec.so.1 \
-	libanl.so.1 \
-	"$loader"
-do
+# Standalone/sysroot mode: link all compatibility SONAMEs plus both standard
+# PT_INTERP names (arch ABI loader and ld-musl-<arch>.so.1) to libc.so.
+for lib in $COMPAT_SONAMES "$loader"; do
 	ln -sf libc.so "$dst_libdir/$lib"
 done
 

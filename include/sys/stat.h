@@ -116,6 +116,8 @@ int lchmod(const char *, mode_t);
 #endif
 
 #if defined(_GNU_SOURCE)
+/* Coexist with <linux/stat.h>: skip redefining struct statx when UAPI was
+ * included first, while backfilling newer STATX_* flags on older UAPI trees. */
 #if !defined(_LINUX_STAT_H) && !defined(_UAPI_LINUX_STAT_H)
 #define STATX_TYPE 1U
 #define STATX_MODE 2U

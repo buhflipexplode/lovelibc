@@ -68,6 +68,9 @@ static int child(void *args_vp)
 		__libc_sigaction(i, &sa, 0);
 	}
 
+	/* Apply scheduling policy/priority before dropping privileges with
+	 * POSIX_SPAWN_RESETIDS so elevated scheduling classes still work when
+	 * invoked by a privileged parent. */
 	if ((attr->__flags & (POSIX_SPAWN_SETSCHEDPARAM | POSIX_SPAWN_SETSCHEDULER))
 	    == POSIX_SPAWN_SETSCHEDPARAM) {
 		struct sched_param sp = { .sched_priority = attr->__prio };

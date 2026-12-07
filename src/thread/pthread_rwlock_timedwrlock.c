@@ -15,7 +15,7 @@ static int rwlock_clockwrlock_impl(pthread_rwlock_t *restrict rw, clockid_t clk,
 		return EDEADLK;
 
 	int queued_wr = 0;
-	if ((rw->_rw_kind & 0xff) == 2) {
+	if (__rwlock_prefers_writer(rw)) {
 		a_inc(&rw->_rw_wr_waiters);
 		queued_wr = 1;
 	}
@@ -44,8 +44,6 @@ int __pthread_rwlock_timedwrlock(pthread_rwlock_t *restrict rw, const struct tim
 
 int pthread_rwlock_clockwrlock(pthread_rwlock_t *restrict rw, clockid_t clk, const struct timespec *restrict at)
 {
-	if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC)
-		return EINVAL;
 	if (!at || (unsigned long)at->tv_nsec >= 1000000000UL)
 		return EINVAL;
 	return rwlock_clockwrlock_impl(rw, clk, at);

@@ -22,7 +22,7 @@ int __pthread_mutex_unlock(pthread_mutex_t *m)
 		_M_SET_OWNER(m, 0);
 		if ((type&4) && (old&0x40000000))
 			new = 0x7fffffff;
-		if (type & 12) {
+		if (type & MUTEX_ROBUST_OR_PI) {
 			if (!priv) {
 				self->robust_list.pending = &m->_m_next;
 				__vm_lock();
@@ -44,7 +44,7 @@ int __pthread_mutex_unlock(pthread_mutex_t *m)
 	} else {
 		cont = a_swap(&m->_m_lock, new);
 	}
-	if ((type & 12) && !priv) {
+	if ((type & MUTEX_ROBUST_OR_PI) && !priv) {
 		self->robust_list.pending = 0;
 		__vm_unlock();
 	}

@@ -17,8 +17,9 @@
 #define pthread __pthread
 
 struct pthread {
-	/* Part 1 -- these fields may be external or
-	 * internal (accessed via asm) ABI. Do not change. */
+	/* Part 1 -- ABI-fixed TCB header fields accessed directly off the
+	 * thread pointer (e.g. %fs:0x00 self, %fs:0x10 self_alias for foreign
+	 * tcbhead_t callers, %fs:0x28 stack protector canary on x86_64). */
 	struct pthread *self;
 #ifndef TLS_ABOVE_TP
 	uintptr_t *dtv;
@@ -33,7 +34,10 @@ struct pthread {
 	uintptr_t canary;
 #endif
 
-	/* Part 2 -- implementation details, non-ABI. */
+	/* Part 2 -- internal runtime state, plus fixed-offset x86_64 ABI slots.
+	 * Note: robust_list_prev must immediately precede robust_list.head so
+	 * list unlink writes to ((char *)next - sizeof(void *)) remain valid
+	 * when next == &robust_list.head. */
 	struct pthread *prev, *next;
 	int tid;
 	int errno_val;
@@ -68,6 +72,10 @@ struct pthread {
 	int nss_depth;
 	int eh_frame_depth;
 #if defined(__x86_64__)
+	/* Fixed x86_64 TCB offsets:
+	 *   0x100: malloc_tls fast-path allocator cache (%fs:0x100)
+	 *   0x690..0x6a0: stackblock/size/guardsize probed directly off %fs
+	 *                 by sanitizers, Wine, and runtime stack unwinders. */
 	int __abi_stack_pad0;
 	void *malloc_tls;
 	unsigned char __abi_stack_pad[0x690 - 0x108];
@@ -85,6 +93,16 @@ struct pthread {
 	uintptr_t *dtv;
 #endif
 };
+
+#if defined(__x86_64__) && !defined(__ILP32__)
+typedef char __tcb_chk_self[offsetof(struct pthread, self) == 0x00 ? 1 : -1];
+typedef char __tcb_chk_self_alias[offsetof(struct pthread, self_alias) == 0x10 ? 1 : -1];
+typedef char __tcb_chk_canary[offsetof(struct pthread, canary) == 0x28 ? 1 : -1];
+typedef char __tcb_chk_malloc_tls[offsetof(struct pthread, malloc_tls) == 0x100 ? 1 : -1];
+typedef char __tcb_chk_stackblock[offsetof(struct pthread, abi_stackblock) == 0x690 ? 1 : -1];
+typedef char __tcb_chk_stackblock_sz[offsetof(struct pthread, abi_stackblock_size) == 0x698 ? 1 : -1];
+typedef char __tcb_chk_guardsize[offsetof(struct pthread, abi_guardsize) == 0x6a0 ? 1 : -1];
+#endif
 
 enum {
 	DT_EXITED = 0,
@@ -109,6 +127,9 @@ struct __attr_cpuset {
 	size_t size;
 	unsigned char data[];
 };
+/* Mutex layout matches foreign static initializers (e.g. _m_type at byte 16
+ * on LP64 / byte 12 on ILP32 for PTHREAD_*_MUTEX_INITIALIZER_NP, _m_owner at
+ * byte 8 on LP64). __ROBUST_LIST_OFF is offsetof(_m_lock) - offsetof(_m_next). */
 #define _m_lock __u.__vi[0]
 #define _m_count __u.__i[1]
 #ifdef __LP64__
@@ -127,7 +148,9 @@ struct __attr_cpuset {
 #define _m_next __u.__p[5]
 #define _M_SET_OWNER(m, v) ((void)0)
 #endif
+#define MUTEX_ROBUST_OR_PI 12 /* bit 2 (robust = 4) | bit 3 (PI = 8) */
 #define __ROBUST_LIST_OFF ((long)(-(ptrdiff_t)(sizeof(void *) == 8 ? 32 : 20)))
+
 #define _c_shared __u.__p[0]
 #define _c_seq __u.__vi[2]
 #define _c_waiters __u.__vi[3]
@@ -135,12 +158,21 @@ struct __attr_cpuset {
 #define _c_lock __u.__vi[8]
 #define _c_head __u.__p[1]
 #define _c_tail __u.__p[5]
+
+/* _rw_kind sits at byte 48 on LP64 / byte 24 on ILP32 to match
+ * PTHREAD_RWLOCK_WRITER_NONRECURSIVE_INITIALIZER_NP (kind == 2). */
 #define _rw_lock __u.__vi[0]
 #define _rw_waiters __u.__vi[1]
 #define _rw_shared __u.__i[2]
 #define _rw_owner __u.__vi[3]
 #define _rw_kind __u.__i[sizeof(long)==8 ? 12 : 6]
 #define _rw_wr_waiters __u.__vi[5]
+#define RWLOCK_PREFER_WRITER_NONRECURSIVE 2
+
+static inline int __rwlock_prefers_writer(const pthread_rwlock_t *rw)
+{
+	return (rw->_rw_kind & 0xff) == RWLOCK_PREFER_WRITER_NONRECURSIVE;
+}
 #define _b_lock __u.__vi[0]
 #define _b_waiters __u.__vi[1]
 #define _b_limit __u.__i[2]
@@ -270,6 +302,8 @@ static inline void __clear_internal_sigs(unsigned long *bits)
 
 #define __ATTRP_C11_THREAD ((void*)(uintptr_t)-1)
 
+/* Atomically normalize PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP (kind == 3)
+ * to PTHREAD_MUTEX_NORMAL on first use. */
 static inline void __pthread_mutex_promote(pthread_mutex_t *m)
 {
 	if (__builtin_expect(__atomic_load_n(&m->_m_type_vi, __ATOMIC_ACQUIRE) == 3, 0))

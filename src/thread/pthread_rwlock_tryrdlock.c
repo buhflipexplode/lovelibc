@@ -4,7 +4,7 @@ int __pthread_rwlock_tryrdlock(pthread_rwlock_t *rw)
 {
 	int val, cnt;
 	do {
-		if ((rw->_rw_kind & 0xff) == 2 && rw->_rw_wr_waiters > 0)
+		if (__rwlock_prefers_writer(rw) && rw->_rw_wr_waiters > 0)
 			return EBUSY;
 		val = rw->_rw_lock;
 		cnt = val & 0x7fffffff;

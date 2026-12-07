@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Legacy versioned __*xstat64 ABI bridges:
+ * - x86_64 (LP64): 144-byte struct stat64, _STAT_VER_KERNEL (0) or _STAT_VER_LINUX (1).
+ * - i386: 96-byte LFS struct stat64 with 32-bit time_t and trailing 64-bit st_ino,
+ *   _STAT_VER_LINUX (3); also backs the unversioned 32-bit stat64/fstat64 aliases.
+ * - Other 64-bit Linux ABIs (aarch64, riscv64, loongarch64): 128-byte asm-generic
+ *   struct stat64, _STAT_VER_LINUX (0). */
 #if defined(__x86_64__) && !defined(__ILP32__)
 
 struct __abi_stat64 {
@@ -197,6 +203,8 @@ int __fxstatat64(int ver, int dirfd, const char *path, struct __abi_stat64 *buf,
 }
 
 #ifdef __i386__
+/* Unversioned 32-bit LFS time32 entry points (stat64/lstat64/fstat64/fstatat64)
+ * share the 96-byte struct __abi_stat64 layout without a version parameter. */
 int __t32_stat64(const char *path, struct __abi_stat64 *buf)
 {
 	struct stat st;

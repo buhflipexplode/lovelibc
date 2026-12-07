@@ -16,11 +16,11 @@ static int rwlock_clockrdlock_impl(pthread_rwlock_t *restrict rw, clockid_t clk,
 	
 	int spins = 100;
 	while (spins-- && rw->_rw_lock && !rw->_rw_waiters
-	    && !((rw->_rw_kind & 0xff) == 2 && rw->_rw_wr_waiters > 0)) a_spin();
+	    && !(__rwlock_prefers_writer(rw) && rw->_rw_wr_waiters > 0)) a_spin();
 
 	while ((r=__pthread_rwlock_tryrdlock(rw))==EBUSY) {
 		int w;
-		if ((rw->_rw_kind & 0xff) == 2 && (w = rw->_rw_wr_waiters) > 0) {
+		if (__rwlock_prefers_writer(rw) && (w = rw->_rw_wr_waiters) > 0) {
 			r = __timedwait(&rw->_rw_wr_waiters, w, clk, at, rw->_rw_shared^128);
 			if (r && r != EINTR) return r;
 			continue;
@@ -43,8 +43,6 @@ int __pthread_rwlock_timedrdlock(pthread_rwlock_t *restrict rw, const struct tim
 
 int pthread_rwlock_clockrdlock(pthread_rwlock_t *restrict rw, clockid_t clk, const struct timespec *restrict at)
 {
-	if (clk != CLOCK_REALTIME && clk != CLOCK_MONOTONIC)
-		return EINVAL;
 	if (!at || (unsigned long)at->tv_nsec >= 1000000000UL)
 		return EINVAL;
 	return rwlock_clockrdlock_impl(rw, clk, at);

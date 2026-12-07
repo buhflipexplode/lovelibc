@@ -1,4 +1,6 @@
 #!/bin/sh
+# C++ compiler wrapper pairing lovelibc with libc++/libunwind (when installed
+# under LOVELIBC_CXX_PREFIX or @PREFIX@) and routing linking via ld.lovelibc-clang.
 raw_cc="@CC@"
 libc="@PREFIX@"
 libc_inc="@INCDIR@"

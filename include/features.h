@@ -86,6 +86,11 @@
 #define __bos0(p) __builtin_object_size((p), 0)
 #endif
 
+/* Fortify inline dispatch:
+ * - Clang lacks __builtin_va_arg_pack() and cannot evaluate __builtin_object_size
+ *   on inline parameters after inlining unless annotated with __pass_object_size__
+ *   (which requires __overloadable__ in C).
+ * - GCC uses extern __gnu_inline__ wrappers with __builtin_va_arg_pack(). */
 #ifdef __clang__
 #define __fortify_inline static __inline__ __attribute__((__always_inline__, __unused__, __overloadable__))
 #define __fortify_gnu_inline extern __inline__ __attribute__((__always_inline__, __gnu_inline__))

@@ -13,6 +13,13 @@
 #define AT_RSEQ_ALIGN 28
 #endif
 
+#define RSEQ_CPU_ID_UNINITIALIZED       ((uint32_t)-1)
+#define RSEQ_CPU_ID_REGISTRATION_FAILED ((uint32_t)-2)
+#define RSEQ_FLAG_UNREGISTER            1U
+
+/* Kernel rseq per-thread ABI area placed at a constant offset (__rseq_offset)
+ * from the thread pointer so user-space critical sections and per-CPU caches
+ * can read cpu_id / mm_cid in a single TP-relative load. */
 struct rseq_abi {
 	uint32_t cpu_id_start;
 	uint32_t cpu_id;
@@ -58,10 +65,12 @@ void __rseq_init_layout(size_t *aux)
 	rseq_feat_size = (unsigned int)feat;
 
 #ifdef TLS_ABOVE_TP
+	/* TP sits above struct pthread (+ TP_OFFSET); place rseq below struct pthread. */
 	size_t tot = (sizeof(struct pthread) + TP_OFFSET + resv + al - 1) & ~(al - 1);
 	__rseq_tail = tot - sizeof(struct pthread) - TP_OFFSET;
 	__rseq_offset = -(ptrdiff_t)tot;
 #else
+	/* TP points to struct pthread; place rseq immediately above struct pthread. */
 	size_t off = (sizeof(struct pthread) + al - 1) & ~(al - 1);
 	__rseq_tail = off - sizeof(struct pthread) + resv;
 	__rseq_offset = (ptrdiff_t)off;
@@ -74,7 +83,7 @@ void __rseq_register_main(void)
 	if (!__rseq_tls_reserve || !rseq_reg_len) return;
 	r = (struct rseq_abi *)(__get_tp() + __rseq_offset);
 	memset(r, 0, __rseq_tls_reserve);
-	r->cpu_id = (uint32_t)-1;
+	r->cpu_id = RSEQ_CPU_ID_UNINITIALIZED;
 #ifdef SYS_rseq
 	if (__syscall(SYS_rseq, r, rseq_reg_len, 0, RSEQ_SIG) == 0) {
 		__rseq_size = rseq_feat_size;
@@ -84,7 +93,7 @@ void __rseq_register_main(void)
 #endif
 	__rseq_size = 0;
 	__rseq_flags = 0;
-	r->cpu_id = (uint32_t)-2;
+	r->cpu_id = RSEQ_CPU_ID_REGISTRATION_FAILED;
 }
 
 void __rseq_register_thread(void)
@@ -93,17 +102,17 @@ void __rseq_register_thread(void)
 	if (!__rseq_tls_reserve) return;
 	r = (struct rseq_abi *)(__get_tp() + __rseq_offset);
 	if (!__rseq_size) {
-		r->cpu_id = (uint32_t)-2;
+		r->cpu_id = RSEQ_CPU_ID_REGISTRATION_FAILED;
 		return;
 	}
 	r->rseq_cs = 0;
 	r->flags = 0;
-	r->cpu_id = (uint32_t)-1;
+	r->cpu_id = RSEQ_CPU_ID_UNINITIALIZED;
 #ifdef SYS_rseq
 	if (__syscall(SYS_rseq, r, rseq_reg_len, 0, RSEQ_SIG) == 0)
 		return;
 #endif
-	r->cpu_id = (uint32_t)-2;
+	r->cpu_id = RSEQ_CPU_ID_REGISTRATION_FAILED;
 }
 
 void __rseq_unregister_thread(void)
@@ -113,9 +122,9 @@ void __rseq_unregister_thread(void)
 	r = (struct rseq_abi *)(__get_tp() + __rseq_offset);
 	if ((int32_t)r->cpu_id < 0) return;
 #ifdef SYS_rseq
-	__syscall(SYS_rseq, r, rseq_reg_len, 1, RSEQ_SIG);
+	__syscall(SYS_rseq, r, rseq_reg_len, RSEQ_FLAG_UNREGISTER, RSEQ_SIG);
 #endif
-	r->cpu_id = (uint32_t)-1;
+	r->cpu_id = RSEQ_CPU_ID_UNINITIALIZED;
 }
 
 void __rseq_fork_child(void)
@@ -125,15 +134,15 @@ void __rseq_fork_child(void)
 	if (!__rseq_tls_reserve) return;
 	r = (struct rseq_abi *)(__get_tp() + __rseq_offset);
 	if (!__rseq_size) {
-		r->cpu_id = (uint32_t)-2;
+		r->cpu_id = RSEQ_CPU_ID_REGISTRATION_FAILED;
 		return;
 	}
 #ifdef SYS_rseq
 	/* Do not clobber r->cpu_id while rseq may already be registered
-	 * (Linux >= 5.11 preserves rseq registration across fork). */
+	 * (Linux >= 5.11 inherits rseq across fork and returns -EBUSY). */
 	ret = __syscall(SYS_rseq, r, rseq_reg_len, 0, RSEQ_SIG);
 	if (ret == 0 || ret == -EBUSY)
 		return;
 #endif
-	r->cpu_id = (uint32_t)-2;
+	r->cpu_id = RSEQ_CPU_ID_REGISTRATION_FAILED;
 }

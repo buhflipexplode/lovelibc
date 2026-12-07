@@ -3,23 +3,7 @@
 #include <sys/ioctl.h>
 #include <string.h>
 #include <errno.h>
-
-hidden speed_t __termios_code_to_baud(tcflag_t, speed_t);
-
-#if !defined(__powerpc__) && !defined(__mips__) && !defined(__sh__)
-#define HAVE_K_TERMIOS2 1
-struct k_termios2 {
-	tcflag_t c_iflag;
-	tcflag_t c_oflag;
-	tcflag_t c_cflag;
-	tcflag_t c_lflag;
-	cc_t c_line;
-	cc_t c_cc[19];
-	speed_t c_ispeed;
-	speed_t c_ospeed;
-};
-#define K_TCGETS2 ((int)_IOR('T', 0x2A, struct k_termios2))
-#endif
+#include "termios_impl.h"
 
 int tcgetattr(int fd, struct termios *tio)
 {

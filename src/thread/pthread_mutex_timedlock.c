@@ -18,6 +18,30 @@ static int __futex4(volatile void *addr, int op, int val, const struct timespec 
 	return __syscall(SYS_futex, addr, op, val, to);
 }
 
+/* Convert a CLOCK_MONOTONIC deadline to CLOCK_REALTIME on pre-5.14 kernels
+ * where FUTEX_LOCK_PI2 returns -ENOSYS. */
+static int mono_to_realtime_deadline(const struct timespec *at, struct timespec *rt)
+{
+	struct timespec nm, nr;
+	__clock_gettime(CLOCK_MONOTONIC, &nm);
+	__clock_gettime(CLOCK_REALTIME, &nr);
+	time_t ds = at->tv_sec - nm.tv_sec;
+	long dns = at->tv_nsec - nm.tv_nsec;
+	if (dns < 0) {
+		ds--;
+		dns += 1000000000;
+	}
+	if (ds < 0)
+		return ETIMEDOUT;
+	rt->tv_sec = nr.tv_sec + ds;
+	rt->tv_nsec = nr.tv_nsec + dns;
+	if (rt->tv_nsec >= 1000000000) {
+		rt->tv_sec++;
+		rt->tv_nsec -= 1000000000;
+	}
+	return 0;
+}
+
 static int mutex_clocklock_pi(pthread_mutex_t *restrict m, clockid_t clk, const struct timespec *restrict at)
 {
 	int type = m->_m_type;
@@ -35,23 +59,11 @@ static int mutex_clocklock_pi(pthread_mutex_t *restrict m, clockid_t clk, const 
 			e = -__futex4(&m->_m_lock, FUTEX_LOCK_PI2|priv, 0, at);
 			if (e == ENOSYS) {
 				struct timespec rt;
-				const struct timespec *rtp = at;
+				const struct timespec *rtp = 0;
 				if (at) {
-					struct timespec nm, nr;
-					__clock_gettime(CLOCK_MONOTONIC, &nm);
-					__clock_gettime(CLOCK_REALTIME, &nr);
-					time_t ds = at->tv_sec - nm.tv_sec;
-					long dns = at->tv_nsec - nm.tv_nsec;
-					if (dns < 0) { ds--; dns += 1000000000; }
-					if (ds < 0) {
+					if (mono_to_realtime_deadline(at, &rt) == ETIMEDOUT) {
 						self->robust_list.pending = 0;
 						return ETIMEDOUT;
-					}
-					rt.tv_sec = nr.tv_sec + ds;
-					rt.tv_nsec = nr.tv_nsec + dns;
-					if (rt.tv_nsec >= 1000000000) {
-						rt.tv_sec++;
-						rt.tv_nsec -= 1000000000;
 					}
 					rtp = &rt;
 				}

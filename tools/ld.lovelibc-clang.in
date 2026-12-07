@@ -1,4 +1,8 @@
 #!/bin/sh
+# Linker wrapper invoked by lovelibc-clang{,++} via -B<bindir> -fuse-ld=lovelibc-clang.
+# Sentinel flags (-L-user-start/-L-user-end and -l-user-start/-l-user-end) let us
+# drop host driver -L/-l defaults, keep lovelibc's LIBDIR ahead of deferred host
+# library dirs (/usr/lib, /usr/local/lib), and inject PT_INTERP (@LDSO@).
 cc="@CC@"
 libc_lib="@LIBDIR@"
 ldso="@LDSO@"

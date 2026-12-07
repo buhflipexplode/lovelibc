@@ -22,6 +22,8 @@ struct sigaltstack;
 typedef struct sigaltstack stack_t;
 #endif
 
+/* Pull only mcontext_t/ucontext_t from <bits/signal.h> without polluting the
+ * caller's namespace with signal numbers or struct sigaction. */
 #define __NEED_ucontext_t
 #define __ONLY_NEED_UCONTEXT_T
 #include <bits/signal.h>

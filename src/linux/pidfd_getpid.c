@@ -54,6 +54,10 @@ static int parse_pid_line(const char *line, size_t len, pid_t *out)
 	return 1;
 }
 
+/* Translate /proc/self/fdinfo/<fd> Pid: values to pidfd_getpid(2) semantics:
+ * Pid: 0 means the target process is outside the caller's PID namespace
+ * (EREMOTE), and Pid: -1 means the target process has already been reaped
+ * (ESRCH). Missing Pid: lines indicate fd is not a pidfd (EBADF). */
 static pid_t finish_pid_result(long infofd, int pr, pid_t pid)
 {
 	__syscall(SYS_close, infofd);
@@ -159,6 +163,8 @@ pid_t pidfd_getpid(int fd)
 		return -1;
 	}
 
+	/* Prefer PIDFD_GET_INFO ioctl (Linux >= 6.13); fall back to parsing
+	 * /proc/self/fdinfo/<fd> on older kernels where ioctl returns ENOTTY/EINVAL. */
 	struct pidfd_info info = { .mask = PIDFD_INFO_PID };
 	long r = __syscall(SYS_ioctl, fd, PIDFD_GET_INFO, &info);
 	if (r == 0)

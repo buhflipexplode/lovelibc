@@ -3,6 +3,9 @@
 #include "pthread_impl.h"
 #include <setjmp.h>
 
+/* Compatibility support for binaries compiled against setjmp-based
+ * pthread_cleanup_push/pop macros (__pthread_register_cancel et al.).
+ * On i386, the foreign ABI passes the unwind buffer in %eax (regparm(1)). */
 #ifdef __i386__
 #define CANCEL_ABI __attribute__((__regparm__(1)))
 #else

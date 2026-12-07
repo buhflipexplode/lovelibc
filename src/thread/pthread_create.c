@@ -77,12 +77,16 @@ _Noreturn void __pthread_exit(void *result)
 	if (self->cancel_unwind_buf)
 		__pthread_unwind_chain(self);
 
+	/* Run C++11/C23 thread_local dtors before and after POSIX TSD dtors in
+	 * case a TSD destructor touches a lazy thread_local object. */
 	__cxa_thread_run_dtors();
 	__pthread_tsd_run_dtors();
 	__cxa_thread_run_dtors();
 
 	__block_app_sigs(&set);
 
+	/* Reclaim allocator per-thread caches while TLS is still live and
+	 * before transitioning detach_state on multi-threaded exit. */
 	if (libc.threads_minus_1)
 		__malloc_thread_cleanup();
 
@@ -209,6 +213,13 @@ struct start_args {
 	unsigned long sig_mask[_NSIG/8/sizeof(long)];
 };
 
+static void init_child_thread_state(const struct start_args *args)
+{
+	__rseq_register_thread();
+	__syscall(SYS_set_robust_list, &__pthread_self()->robust_list, 3*sizeof(long));
+	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
+}
+
 static int start(void *p)
 {
 	struct start_args *args = p;
@@ -221,9 +232,7 @@ static int start(void *p)
 			for (;;) __syscall(SYS_exit, 0);
 		}
 	}
-	__rseq_register_thread();
-	__syscall(SYS_set_robust_list, &__pthread_self()->robust_list, 3*sizeof(long));
-	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
+	init_child_thread_state(args);
 	__pthread_exit(args->start_func(args->start_arg));
 	return 0;
 }
@@ -232,9 +241,7 @@ static int start_c11(void *p)
 {
 	struct start_args *args = p;
 	int (*start)(void*) = (int(*)(void*)) args->start_func;
-	__rseq_register_thread();
-	__syscall(SYS_set_robust_list, &__pthread_self()->robust_list, 3*sizeof(long));
-	__syscall(SYS_rt_sigprocmask, SIG_SETMASK, &args->sig_mask, 0, _NSIG/8);
+	init_child_thread_state(args);
 	__pthread_exit((void *)(uintptr_t)start(args->start_arg));
 	return 0;
 }
@@ -342,9 +349,7 @@ int __pthread_create(pthread_t *restrict res, const pthread_attr_t *restrict att
 	new->stack_size = stack - stack_limit;
 	new->guard_size = guard;
 #if defined(__x86_64__)
-	typedef char __check_abi_stackblock[offsetof(struct pthread, abi_stackblock) == 0x690 ? 1 : -1];
-	typedef char __check_abi_stackblock_size[offsetof(struct pthread, abi_stackblock_size) == 0x698 ? 1 : -1];
-	typedef char __check_abi_guardsize[offsetof(struct pthread, abi_guardsize) == 0x6a0 ? 1 : -1];
+	/* Populate NPTL-compatible TCB stack bounds (offsets checked in pthread_impl.h). */
 	if (attr._a_stackaddr) {
 		new->abi_stackblock = stack_limit;
 		new->abi_stackblock_size = (size_t)((unsigned char *)stack - stack_limit);

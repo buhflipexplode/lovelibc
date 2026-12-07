@@ -7,6 +7,8 @@
 #include <syscall.h>
 #include <ucontext.h>
 
+/* Static layout assertions keep the C setup in sync with hardcoded struct
+ * offsets and syscall constants in src/ucontext/aarch64/*.s. */
 #define ASSERT_OFF(cond, tag) typedef char assert_##tag[(cond) ? 1 : -1]
 
 ASSERT_OFF(offsetof(ucontext_t, uc_link) == 8, uc_link);
@@ -38,6 +40,8 @@ void makecontext(ucontext_t *ucp, void (*func)(void), int argc, ...)
 	if (!ucp)
 		return;
 
+	/* AAPCS64 requires 16-byte SP alignment at entry; x30 (LR) returns directly
+	 * to __start_context with ucp preserved in callee-saved x19. */
 	n_stack = argc > 8 ? argc - 8 : 0;
 	top = ((uintptr_t)ucp->uc_stack.ss_sp + ucp->uc_stack.ss_size) & ~(uintptr_t)15;
 	stack_bytes = ((size_t)n_stack * sizeof(unsigned long) + 15) & ~(size_t)15;

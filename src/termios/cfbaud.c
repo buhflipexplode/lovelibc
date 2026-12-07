@@ -1,7 +1,10 @@
 #define _GNU_SOURCE
 #include <termios.h>
 #include <stddef.h>
+#include "termios_impl.h"
 
+/* Non-standard integer baud rates use BOTHER (CBAUDEX on most Linux ABIs,
+ * or 0000037 on architectures where CBAUDEX aliases B57600). */
 #if CBAUDEX != B57600
 #define TERMIOS_BOTHER CBAUDEX
 #else

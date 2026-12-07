@@ -12,6 +12,11 @@
 /* Ensure that at least 32 atexit handlers can be registered without malloc */
 #define COUNT 32
 
+enum {
+	EXIT_FUNC_CXA = 0,
+	EXIT_FUNC_ON_EXIT = 1,
+};
+
 static struct fl
 {
 	struct fl *next;
@@ -28,7 +33,7 @@ volatile int *const __atexit_lockptr = lock;
 
 static void invoke_exit_func(void (*func)(void *), void *arg, unsigned char kind, int code)
 {
-	if (kind)
+	if (kind == EXIT_FUNC_ON_EXIT)
 		((void (*)(int, void *))(uintptr_t)func)(code, arg);
 	else
 		func(arg);
@@ -74,6 +79,14 @@ weak_alias(dummy_unregister_range, __unregister_at_quick_exit_range);
 
 static void call(void *p);
 
+static inline int addr_in_range(const void *p, size_t start, size_t len)
+{
+	return (size_t)(uintptr_t)p - start < len;
+}
+
+/* Finalize callbacks matching either an exact __dso_handle (__cxa_finalize)
+ * or an unmapped DSO segment range (__cxa_finalize_range during dlclose, which
+ * also catches plain atexit/on_exit functions registered without a dso tag). */
 static void cxa_finalize_match(void *dso, size_t start, size_t len)
 {
 	struct fl *fl;
@@ -86,9 +99,9 @@ restart:
 			if (!func) continue;
 			int match = dso
 				? (fl->dso[idx] == dso)
-				: (((size_t)(uintptr_t)fl->dso[idx] - start < len)
-				   || ((size_t)(uintptr_t)func - start < len)
-				   || (func == call && (size_t)(uintptr_t)fl->a[idx] - start < len));
+				: (addr_in_range(fl->dso[idx], start, len)
+				   || addr_in_range((const void *)(uintptr_t)func, start, len)
+				   || (func == call && addr_in_range(fl->a[idx], start, len)));
 			if (!match) continue;
 			void *arg = fl->a[idx];
 			unsigned char kind = fl->kind[idx];
@@ -161,7 +174,7 @@ static int register_exit_func(void (*func)(void *), void *arg, void *dso, unsign
 
 int __cxa_atexit(void (*func)(void *), void *arg, void *dso)
 {
-	return register_exit_func(func, arg, dso, 0);
+	return register_exit_func(func, arg, dso, EXIT_FUNC_CXA);
 }
 
 static void call(void *p)
@@ -171,11 +184,11 @@ static void call(void *p)
 
 int atexit(void (*func)(void))
 {
-	return register_exit_func(call, (void *)(uintptr_t)func, 0, 0);
+	return register_exit_func(call, (void *)(uintptr_t)func, 0, EXIT_FUNC_CXA);
 }
 
 int on_exit(void (*func)(int, void *), void *arg)
 {
 	if (!func) return -1;
-	return register_exit_func((void (*)(void *))(uintptr_t)func, arg, 0, 1);
+	return register_exit_func((void (*)(void *))(uintptr_t)func, arg, 0, EXIT_FUNC_ON_EXIT);
 }

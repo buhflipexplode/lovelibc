@@ -11,15 +11,19 @@ if [ ! -f "$CONFIG" ]; then
 	exit 1
 fi
 
-get_var() {
-	awk -v k="$1" '
+get_var_from() {
+	awk -v k="$2" '
 		$0 ~ "^" k "[ \t]*=" {
 			v = $0
 			sub("^" k "[ \t]*=[ \t]*", "", v)
 			val = v
 		}
 		END { print val }
-	' "$CONFIG"
+	' "$1"
+}
+
+get_var() {
+	get_var_from "$CONFIG" "$1"
 }
 
 srcdir=$(get_var srcdir)
@@ -38,14 +42,7 @@ fi
 
 COMPAT_SRC_DIRS=""
 if [ -f "$srcdir/arch/$ARCH/arch.mak" ]; then
-	COMPAT_SRC_DIRS=$(awk '
-		$0 ~ "^COMPAT_SRC_DIRS[ \t]*=" {
-			v = $0
-			sub("^COMPAT_SRC_DIRS[ \t]*=[ \t]*", "", v)
-			val = v
-		}
-		END { print val }
-	' "$srcdir/arch/$ARCH/arch.mak")
+	COMPAT_SRC_DIRS=$(get_var_from "$srcdir/arch/$ARCH/arch.mak" COMPAT_SRC_DIRS)
 fi
 
 # Collect source directories (matching original SRC_DIRS)
@@ -72,10 +69,11 @@ if [ -n "$OPTIMIZE_GLOBS" ]; then
 fi
 
 # Collect base and arch sources as newline-separated records:
-#   A <rel_src>   (arch-specific source)
-#   B <rel_src>   (base source)
-# Plus headers:
-#   H <dst_rel> <src_expr>
+#   A  <rel_src>          (arch-specific source)
+#   B  <rel_src>          (base source)
+#   LH <sub_dir> <rel_h>  (subsystem-local internal header)
+# Plus public headers:
+#   H* <dst_rel> <src_expr>
 collect_inputs() {
 	for d in $src_dirs; do
 		for f in "$srcdir/$d"/*.c; do
@@ -353,7 +351,7 @@ END {
 	print "\tprintf \x27#define VERSION \"%s\"\\n\x27 \"$$(cd $(srcdir); sh tools/version.sh)\" > $@"
 	print ""
 
-	# Extra dependencies from original Makefile
+	# Extra dependencies not covered by $(IMPH) or directory-local headers
 	extra_dep["obj/src/internal/version.o"] = " obj/src/internal/version.h"
 	extra_dep["obj/src/internal/version.lo"] = " obj/src/internal/version.h"
 	extra_dep["obj/src/unistd/closefrom.o"] = " $(srcdir)/src/internal/closefrom_impl.h"

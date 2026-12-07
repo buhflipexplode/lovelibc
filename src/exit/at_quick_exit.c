@@ -28,6 +28,11 @@ static void call(void *p)
 	((void (*)(void))(uintptr_t)p)();
 }
 
+static inline int addr_in_range(const void *p, size_t start, size_t len)
+{
+	return (size_t)(uintptr_t)p - start < len;
+}
+
 static void cancel_quick_match(void *dso, size_t start, size_t len)
 {
 	struct qfl *fl;
@@ -40,9 +45,9 @@ static void cancel_quick_match(void *dso, size_t start, size_t len)
 			if (!func) continue;
 			int match = dso
 				? (fl->dso[idx] == dso)
-				: (((size_t)(uintptr_t)fl->dso[idx] - start < len)
-				   || ((size_t)(uintptr_t)func - start < len)
-				   || (func == call && (size_t)(uintptr_t)fl->a[idx] - start < len));
+				: (addr_in_range(fl->dso[idx], start, len)
+				   || addr_in_range((const void *)(uintptr_t)func, start, len)
+				   || (func == call && addr_in_range(fl->a[idx], start, len)));
 			if (!match) continue;
 			fl->f[idx] = 0;
 			fl->a[idx] = 0;

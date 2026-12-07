@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include <string.h>
 
+/* 32-bit x86 64-bit-time stat ABI (__*stat64_time64): 108 bytes total because
+ * i386 aligns int64_t/uint64_t fields to 4 bytes rather than 8 bytes, placing
+ * st_blocks at offset 52 and three 16-byte padded timestamps starting at 60. */
 struct __abi_stat64_time64 {
 	uint64_t st_dev;
 	uint64_t st_ino;
@@ -39,8 +42,10 @@ typedef char __abi_s64t64_chk_atim[offsetof(struct __abi_stat64_time64, st_atim)
 typedef char __abi_s64t64_chk_mtim[offsetof(struct __abi_stat64_time64, st_mtim) == 76 ? 1 : -1];
 typedef char __abi_s64t64_chk_ctim[offsetof(struct __abi_stat64_time64, st_ctim) == 92 ? 1 : -1];
 
-static int write_stat64_time64(struct __abi_stat64_time64 *buf, const struct stat *st)
+static int write_stat64_time64(int r, struct __abi_stat64_time64 *buf, const struct stat *st)
 {
+	if (r < 0)
+		return -1;
 	memset(buf, 0, sizeof *buf);
 	buf->st_dev = (uint64_t)st->st_dev;
 	buf->st_ino = (uint64_t)st->st_ino;
@@ -68,9 +73,7 @@ int __stat64_time64(const char *restrict path, struct __abi_stat64_time64 *restr
 		errno = EFAULT;
 		return -1;
 	}
-	if (stat(path, &st) < 0)
-		return -1;
-	return write_stat64_time64(buf, &st);
+	return write_stat64_time64(stat(path, &st), buf, &st);
 }
 
 int __fstat64_time64(int fd, struct __abi_stat64_time64 *buf)
@@ -80,9 +83,7 @@ int __fstat64_time64(int fd, struct __abi_stat64_time64 *buf)
 		errno = EFAULT;
 		return -1;
 	}
-	if (fstat(fd, &st) < 0)
-		return -1;
-	return write_stat64_time64(buf, &st);
+	return write_stat64_time64(fstat(fd, &st), buf, &st);
 }
 
 int __lstat64_time64(const char *restrict path, struct __abi_stat64_time64 *restrict buf)
@@ -92,9 +93,7 @@ int __lstat64_time64(const char *restrict path, struct __abi_stat64_time64 *rest
 		errno = EFAULT;
 		return -1;
 	}
-	if (lstat(path, &st) < 0)
-		return -1;
-	return write_stat64_time64(buf, &st);
+	return write_stat64_time64(lstat(path, &st), buf, &st);
 }
 
 int __fstatat64_time64(int dirfd, const char *restrict path, struct __abi_stat64_time64 *restrict buf, int flags)
@@ -104,9 +103,7 @@ int __fstatat64_time64(int dirfd, const char *restrict path, struct __abi_stat64
 		errno = EFAULT;
 		return -1;
 	}
-	if (fstatat(dirfd, path, &st, flags) < 0)
-		return -1;
-	return write_stat64_time64(buf, &st);
+	return write_stat64_time64(fstatat(dirfd, path, &st, flags), buf, &st);
 }
 
 #endif

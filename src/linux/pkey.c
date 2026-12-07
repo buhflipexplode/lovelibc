@@ -31,6 +31,9 @@ int pkey_mprotect(void *addr, size_t len, int prot, int pkey)
 }
 
 #ifdef __x86_64__
+/* Check CPUID.07H:ECX.OSPKE [bit 4] to confirm the OS enabled CR4.PKE before
+ * executing unprivileged RDPKRU (0f 01 ee) / WRPKRU (0f 01 ef) instructions,
+ * which otherwise raise #UD. Each protection key 0..15 occupies 2 bits in PKRU. */
 static int has_ospke(void)
 {
 	unsigned int eax, ebx, ecx, edx;

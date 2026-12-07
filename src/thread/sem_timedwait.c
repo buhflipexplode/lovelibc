@@ -33,6 +33,9 @@ static int sem_futex4_cp(volatile void *addr, int op, int val, const struct time
 	return __syscall_cp(SYS_futex, addr, op & ~FUTEX_PRIVATE, val, to);
 }
 
+/* Unlike __timedwait_cp, sem_clockwait guards signed time_t subtraction
+ * against INT64_MIN deadlines and preserves raw EINTR without consulting
+ * __eintr_valid_flag. */
 static int sem_futex_wait_cp(volatile int *addr, int val,
 	clockid_t clk, const struct timespec *at, int priv)
 {

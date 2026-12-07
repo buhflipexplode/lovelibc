@@ -32,6 +32,8 @@ __attribute__((__noinline__))
 void __init_libc(char **envp, char *pn)
 {
 	size_t i, *auxv, aux[AUX_CNT];
+	/* Volatile loop prevents lowering to memset before __init_iplt resolves
+	 * IFUNC relocations in static / static-PIE executables. */
 	for (i=0; i<AUX_CNT; i++) ((volatile size_t *)aux)[i] = 0;
 	__environ = envp;
 	for (i=0; envp[i]; i++);
@@ -74,6 +76,7 @@ static void libc_start_init(void)
 {
 	if (start_init_done) return;
 	start_init_done = 1;
+	/* ELF preinit_array and init_array entries receive (argc, argv, envp). */
 	uintptr_t p = (uintptr_t)&__preinit_array_start;
 	for (; p<(uintptr_t)&__preinit_array_end; p+=sizeof(void(*)()))
 		((void (*)(int, char **, char **))(*(void (**)(void))p))(start_argc, start_argv, __environ);
@@ -121,6 +124,12 @@ int __libc_start_main(int (*main)(int,char **,char **), int argc, char **argv,
 static int libc_start_main_stage2(int (*main)(int,char **,char **), int argc, char **argv,
 	int (*init)(int,char **,char **), void (*fini)(void), void (*rtld_fini)(void))
 {
+	/* Distinguish three crt1 startup conventions:
+	 *   1. Modern crt1 passes init == NULL: libc runs DT_INIT + DT_INIT_ARRAY.
+	 *   2. Upstream musl crt1 passes _init (== app_dt_init): _init only runs
+	 *      DT_INIT, so libc_start_init must still run DT_INIT_ARRAY.
+	 *   3. Legacy foreign crt1 passes __libc_csu_init (csu_init == 1), which
+	 *      walks DT_INIT + DT_INIT_ARRAY itself when called below. */
 	int csu_init = init && (void *)init != libc.app_dt_init && (void *)init != (void *)_init;
 	int csu_fini = fini && (void *)fini != libc.app_dt_fini;
 

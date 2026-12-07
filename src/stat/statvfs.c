@@ -72,6 +72,8 @@ weak_alias(fstatvfs, fstatvfs64);
 
 #ifdef __i386__
 
+/* Non-LFS 32-bit x86 statfs (64 bytes) and statvfs (72 bytes) ABIs with
+ * 32-bit block/inode counters; 64-bit kernel counts saturate to UINT32_MAX. */
 struct __abi_statfs32 {
 	int32_t f_type;
 	int32_t f_bsize;

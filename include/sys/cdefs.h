@@ -1,6 +1,9 @@
 #ifndef _SYS_CDEFS_H
 #define _SYS_CDEFS_H
 
+/* Legacy BSD/SysV source-compatibility macros. Attribute macros are guarded
+ * individually with #ifndef so <linux/compiler*.h> can be included before or
+ * after <sys/cdefs.h> without macro-redefinition warnings. */
 #ifdef __cplusplus
 #define __BEGIN_DECLS extern "C" {
 #define __END_DECLS }

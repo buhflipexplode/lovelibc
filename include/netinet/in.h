@@ -105,6 +105,8 @@ uint16_t ntohs(uint16_t);
 
 #define IPPORT_RESERVED 1024
 
+/* Coordinate IPPROTO_* constants with <linux/in.h>, <linux/in6.h>, and
+ * <linux/libc-compat.h> regardless of whether UAPI or libc headers come first. */
 #if (!defined(_LINUX_IN_H) && !defined(_UAPI_LINUX_IN_H)) || (defined(__UAPI_DEF_IN_IPPROTO) && !__UAPI_DEF_IN_IPPROTO)
 #define IPPROTO_IP       0
 #define IPPROTO_ICMP     1

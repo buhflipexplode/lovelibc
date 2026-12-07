@@ -48,13 +48,7 @@ struct r_debug {
 	ElfW(Addr) r_ldbase;
 };
 
-#ifdef __cplusplus
-extern "C" {
-#endif
 extern struct r_debug _r_debug;
-#ifdef __cplusplus
-}
-#endif
 
 int dl_iterate_phdr(int (*)(struct dl_phdr_info *, size_t, void *), void *);
 

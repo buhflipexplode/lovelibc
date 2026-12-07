@@ -69,6 +69,9 @@ extern "C" {
 #define MNT_EXPIRE      4
 #define UMOUNT_NOFOLLOW 8
 
+/* Pull in kernel mount UAPI definitions when available; keep __has_include on
+ * its own #if line so preprocessors without __has_include do not fail parsing.
+ * Fallback #ifndef blocks backfill constants missing on older UAPI headers. */
 #if defined(__has_include)
 #if __has_include(<linux/mount.h>)
 #include <linux/mount.h>
@@ -113,6 +116,8 @@ enum fsconfig_command {
 };
 #endif
 
+/* Expose FSCONFIG_* enumerators to #ifdef checks even when enum fsconfig_command
+ * came from <linux/mount.h> without accompanying preprocessor macros. */
 #ifndef FSCONFIG_SET_FLAG
 #define FSCONFIG_SET_FLAG FSCONFIG_SET_FLAG
 #define FSCONFIG_SET_STRING FSCONFIG_SET_STRING

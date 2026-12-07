@@ -40,6 +40,29 @@ static int parse_maps_range(const char *line, uintptr_t *start, uintptr_t *end)
 	return 1;
 }
 
+static int match_maps_line(const char *line, uintptr_t target, uintptr_t *prev_end,
+	uintptr_t *top_out, size_t *mapped_out, size_t *avail_out)
+{
+	uintptr_t s = 0, e = 0;
+	if (!parse_maps_range(line, &s, &e))
+		return 0;
+	if (s <= target && target < e) {
+		*top_out = e;
+		*mapped_out = (size_t)(e - s);
+		*avail_out = (e > *prev_end + PAGE_SIZE)
+			? (size_t)(e - *prev_end - PAGE_SIZE)
+			: (size_t)(e - s);
+		return 1;
+	}
+	if (e <= target)
+		*prev_end = e;
+	return 0;
+}
+
+/* Locate the main thread's stack VMA in /proc/self/maps and compute how far
+ * it can grow downward toward the preceding VMA (leaving a 1-page guard gap).
+ * Unlike mremap probing, this reports the full growable stack span expected by
+ * language runtimes and sanitizers before stack pages are faulted in. */
 static int query_proc_stack(uintptr_t probe, uintptr_t *top_out, size_t *mapped_out, size_t *avail_out)
 {
 	int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
@@ -65,39 +88,14 @@ static int query_proc_stack(uintptr_t probe, uintptr_t *top_out, size_t *mapped_
 		for (;;) {
 			char *nl = memchr(cur, '\n', (size_t)(buf + fill - cur));
 			if (!nl) {
-				if (n == 0 && *cur && !skip_eol) {
-					uintptr_t s = 0, e = 0;
-					if (parse_maps_range(cur, &s, &e)) {
-						if (s <= target && target < e) {
-							*top_out = e;
-							*mapped_out = (size_t)(e - s);
-							*avail_out = (e > prev_end + PAGE_SIZE)
-								? (size_t)(e - prev_end - PAGE_SIZE)
-								: (size_t)(e - s);
-							found = 1;
-						} else if (e <= target) {
-							prev_end = e;
-						}
-					}
-				}
+				if (n == 0 && *cur && !skip_eol)
+					found = match_maps_line(cur, target, &prev_end, top_out, mapped_out, avail_out);
 				break;
 			}
 			*nl = 0;
-			if (!skip_eol) {
-				uintptr_t s = 0, e = 0;
-				if (parse_maps_range(cur, &s, &e)) {
-					if (s <= target && target < e) {
-						*top_out = e;
-						*mapped_out = (size_t)(e - s);
-						*avail_out = (e > prev_end + PAGE_SIZE)
-							? (size_t)(e - prev_end - PAGE_SIZE)
-							: (size_t)(e - s);
-						found = 1;
-						break;
-					}
-					if (e <= target)
-						prev_end = e;
-				}
+			if (!skip_eol && match_maps_line(cur, target, &prev_end, top_out, mapped_out, avail_out)) {
+				found = 1;
+				break;
 			}
 			skip_eol = 0;
 			cur = nl + 1;

@@ -2,6 +2,9 @@
 #include "syscall.h"
 #include <signal.h>
 
+/* Keep SIGSYS unblocked in internal signal masks so SECCOMP_RET_TRAP
+ * sandboxes can deliver synchronous SIGSYS traps for syscalls issued inside
+ * libc critical sections instead of force-killing the thread. */
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 
 static const unsigned long all_mask[] = {

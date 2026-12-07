@@ -10,6 +10,8 @@ extern "C" {
 #define __NEED_size_t
 #include <bits/alltypes.h>
 
+/* Coordinate with external RPC headers (e.g. libtirpc <rpc/rpcent.h>) that
+ * guard struct rpcent via _RPC_RPCENT_H or autoconf's HAVE_STRUCT_RPCENT. */
 #if !defined(_RPC_RPCENT_H) || defined(HAVE_STRUCT_RPCENT)
 #ifndef _RPC_RPCENT_H
 #define _RPC_RPCENT_H

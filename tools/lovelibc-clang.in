@@ -1,4 +1,6 @@
 #!/bin/sh
+# C compiler wrapper targeting lovelibc headers, CRT objects, and dynamic loader
+# while stripping host /usr/include flags and routing linking via ld.lovelibc-clang.
 raw_cc="@CC@"
 libc="@PREFIX@"
 libc_inc="@INCDIR@"
@@ -10,6 +12,9 @@ if [ -L "$self" ] && command -v readlink >/dev/null 2>&1; then
 fi
 thisdir="$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)"
 
+# Strip linker-selection flags baked into @CC@ so compile-only (-c -Werror)
+# invocations never trip -Wunused-command-line-argument and link invocations
+# always route through -fuse-ld=lovelibc-clang.
 cc=
 set -f
 for tok in $raw_cc; do

@@ -1,6 +1,8 @@
 #ifndef FEATURES_H
 #define FEATURES_H
 
+/* Suppress user-space _FORTIFY_SOURCE wrappers while building libc itself so
+ * internal translation units never emit recursive or PLT-bound __*_chk calls. */
 #undef _FORTIFY_SOURCE
 #include "../../include/features.h"
 

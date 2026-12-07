@@ -66,6 +66,9 @@ static long parse_cache_val(const char *s, int is_size)
 	return v;
 }
 
+/* Query CPU cache geometry via /sys/devices/system/cpu/cpu0/cache/index0..7
+ * for _SC_LEVEL1_ICACHE_SIZE (185) .. _SC_LEVEL4_CACHE_LINESIZE (199).
+ * Each group of 3 consecutive _SC_* IDs queries (size, ways, line_size). */
 static long query_cache_sysconf(int name)
 {
 	static const char *const attrs[3] = {
@@ -264,38 +267,42 @@ long sysconf(int name)
 		errno = EINVAL;
 		return -1;
 	} else if (!values[name]) {
+		/* Constants that exceed signed short range or have legacy gaps
+		 * in values[]; unknown in-range IDs return -1 without EINVAL. */
 		switch (name) {
-		case 45:  return CHARCLASS_NAME_MAX;
-		case 96:  return _POSIX2_VERSION;
-		case 101: return CHAR_BIT;
-		case 102: return CHAR_MAX;
-		case 103: return CHAR_MIN;
-		case 104: return INT_MAX;
-		case 105: return INT_MIN;
-		case 106: return LONG_BIT;
-		case 107: return WORD_BIT;
-		case 108: return MB_LEN_MAX;
-		case 110: return _POSIX_SSIZE_MAX;
-		case 111: return SCHAR_MAX;
-		case 112: return SCHAR_MIN;
-		case 113: return SHRT_MAX;
-		case 114: return SHRT_MIN;
-		case 115: return UCHAR_MAX;
-		case 116: return (long)UINT_MAX;
-		case 117: return (long)ULONG_MAX;
-		case 118: return USHRT_MAX;
-		case 119: return NL_ARGMAX;
-		case 120: return NL_LANGMAX;
-		case 121: return NL_MSGMAX;
-		case 122:
+		case 45: /* _SC_CHARCLASS_NAME_MAX */
+			return CHARCLASS_NAME_MAX;
+		case 96: /* _SC_2_C_VERSION */
+			return _POSIX2_VERSION;
+		case _SC_CHAR_BIT:   return CHAR_BIT;
+		case _SC_CHAR_MAX:   return CHAR_MAX;
+		case _SC_CHAR_MIN:   return CHAR_MIN;
+		case _SC_INT_MAX:    return INT_MAX;
+		case _SC_INT_MIN:    return INT_MIN;
+		case _SC_LONG_BIT:   return LONG_BIT;
+		case _SC_WORD_BIT:   return WORD_BIT;
+		case _SC_MB_LEN_MAX: return MB_LEN_MAX;
+		case _SC_SSIZE_MAX:  return _POSIX_SSIZE_MAX;
+		case _SC_SCHAR_MAX:  return SCHAR_MAX;
+		case _SC_SCHAR_MIN:  return SCHAR_MIN;
+		case _SC_SHRT_MAX:   return SHRT_MAX;
+		case _SC_SHRT_MIN:   return SHRT_MIN;
+		case _SC_UCHAR_MAX:  return UCHAR_MAX;
+		case _SC_UINT_MAX:   return (long)UINT_MAX;
+		case _SC_ULONG_MAX:  return (long)ULONG_MAX;
+		case _SC_USHRT_MAX:  return USHRT_MAX;
+		case _SC_NL_ARGMAX:  return NL_ARGMAX;
+		case _SC_NL_LANGMAX: return NL_LANGMAX;
+		case _SC_NL_MSGMAX:  return NL_MSGMAX;
+		case _SC_NL_NMAX:
 #ifdef NL_NMAX
 			return NL_NMAX;
 #else
 			return 16;
 #endif
-		case 123: return NL_SETMAX;
-		case 124: return NL_TEXTMAX;
-		default:  return -1;
+		case _SC_NL_SETMAX:  return NL_SETMAX;
+		case _SC_NL_TEXTMAX: return NL_TEXTMAX;
+		default:             return -1;
 		}
 	} else if (values[name] >= -1) {
 		return values[name];

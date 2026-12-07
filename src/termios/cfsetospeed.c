@@ -1,9 +1,7 @@
 #define _BSD_SOURCE
 #include <termios.h>
-#include <sys/ioctl.h>
 #include <errno.h>
-
-hidden speed_t __termios_code_to_baud(tcflag_t, speed_t);
+#include "termios_impl.h"
 
 int cfsetospeed(struct termios *tio, speed_t speed)
 {

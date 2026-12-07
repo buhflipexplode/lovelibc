@@ -483,38 +483,7 @@ long double pow10l(long double);
 	|| (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #if defined(__FLOAT128__) || defined(__FLT128_MANT_DIG__) \
 	|| (defined(__LDBL_MANT_DIG__) && __LDBL_MANT_DIG__ == 113)
-#if defined(__clang__)
-# ifdef __is_identifier
-#  if __is_identifier(_Float128)
-#   define __NEED_TYPEDEF_Float128 1
-#  endif
-# else
-#  define __NEED_TYPEDEF_Float128 1
-# endif
-#elif defined(__GNUC__)
-# ifdef __cplusplus
-#  if __GNUC__ < 13
-#   define __NEED_TYPEDEF_Float128 1
-#  endif
-# else
-#  if __GNUC__ < 7
-#   define __NEED_TYPEDEF_Float128 1
-#  endif
-# endif
-#else
-# define __NEED_TYPEDEF_Float128 1
-#endif
-#ifdef __NEED_TYPEDEF_Float128
-# undef __NEED_TYPEDEF_Float128
-# ifndef __DEFINED__Float128
-#  define __DEFINED__Float128
-#  if defined(__FLOAT128__) || defined(__SIZEOF_FLOAT128__)
-__extension__ typedef __float128 _Float128;
-#  else
-typedef long double _Float128;
-#  endif
-# endif
-#endif
+#include <bits/float128.h>
 
 _Float128   acosf128(_Float128);
 _Float128   acoshf128(_Float128);

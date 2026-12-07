@@ -26,6 +26,10 @@ void if_freenameindex (struct if_nameindex *);
 
 #include <sys/socket.h>
 
+/* Coordinate with <linux/if.h> and <linux/libc-compat.h> in either inclusion
+ * order: define each type/flag group unless UAPI already supplied it, then set
+ * the corresponding __UAPI_DEF_IF_* macro to 0 so subsequent <linux/if.h>
+ * inclusions suppress duplicate definitions. */
 #if !defined(_UAPI_LINUX_IF_H) && !(defined(_LINUX_IF_H) && (defined(IFALIASZ) || defined(__UAPI_DEF_IF_NET_DEVICE_FLAGS)))
 #define __LOVELIBC_NEED_IF_DEFS 1
 #endif
