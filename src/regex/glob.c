@@ -6,6 +6,7 @@
 #include <limits.h>
 #include <string.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <errno.h>
 #include <stddef.h>
 #include <unistd.h>
@@ -175,7 +176,7 @@ static int do_glob(char *buf, size_t pos, int type, char *pat, int flags, int (*
 	if (p2) *p2 = saved_sep;
 	if (flags & GLOB_ALTDIRFUNC) g->gl_closedir(dir);
 	else closedir(dir);
-	if (readerr && (errfunc(buf, errno) || (flags & GLOB_ERR)))
+	if (readerr && (errfunc(buf, readerr) || (flags & GLOB_ERR)))
 		return GLOB_ABORTED;
 	errno = old_errno;
 	return 0;
@@ -409,6 +410,10 @@ int glob(const char *restrict pat, int flags, int (*errfunc)(const char *path, i
 	}
 
 	if (flags & GLOB_APPEND) {
+		if (cnt > SIZE_MAX / sizeof(char *) - offs - g->gl_pathc - 1) {
+			freelist(&head);
+			return GLOB_NOSPACE;
+		}
 		char **pathv = realloc(g->gl_pathv, (offs + g->gl_pathc + cnt + 1) * sizeof(char *));
 		if (!pathv) {
 			freelist(&head);
@@ -417,6 +422,10 @@ int glob(const char *restrict pat, int flags, int (*errfunc)(const char *path, i
 		g->gl_pathv = pathv;
 		offs += g->gl_pathc;
 	} else {
+		if (cnt > SIZE_MAX / sizeof(char *) - offs - 1) {
+			freelist(&head);
+			return GLOB_NOSPACE;
+		}
 		g->gl_pathv = malloc((offs + cnt + 1) * sizeof(char *));
 		if (!g->gl_pathv) {
 			freelist(&head);

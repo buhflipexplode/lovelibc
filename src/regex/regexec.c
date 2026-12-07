@@ -1140,7 +1140,9 @@ regexec(const regex_t *restrict preg, const char *restrict string,
         }
       else
         {
-          gp = malloc(need * sizeof *gp);
+          if (need > SIZE_MAX / sizeof(*gp))
+            return REG_ESPACE;
+          gp = malloc(need * sizeof(*gp));
           if (!gp)
             return REG_ESPACE;
         }
