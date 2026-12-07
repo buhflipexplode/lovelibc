@@ -27,8 +27,15 @@ static volatile int reg_lock[1];
 static struct spec_entry specs[256];
 static struct mod_entry mods[MAX_MODIFIERS];
 static size_t nmods;
+static size_t active_specs;
+static int custom_active;
 static printf_va_arg_function *type_funcs[MAX_CUSTOM_TYPES];
 static int ntypes;
+
+hidden int __printf_custom_enabled(void)
+{
+	return __atomic_load_n(&custom_active, __ATOMIC_ACQUIRE);
+}
 
 int register_printf_specifier(int spec, printf_function *func,
                               printf_arginfo_size_function *arginfo)
@@ -38,10 +45,15 @@ int register_printf_specifier(int spec, printf_function *func,
 		return -1;
 	}
 	LOCK(reg_lock);
+	if (!specs[spec].func && func)
+		active_specs++;
+	else if (specs[spec].func && !func)
+		active_specs--;
 	specs[spec].func = func;
 	specs[spec].arginfo_size = arginfo;
 	specs[spec].arginfo_legacy = NULL;
 	specs[spec].is_size = (func != NULL);
+	__atomic_store_n(&custom_active, (active_specs > 0 || nmods > 0), __ATOMIC_RELEASE);
 	UNLOCK(reg_lock);
 	return 0;
 }
@@ -54,10 +66,15 @@ int register_printf_function(int spec, printf_function *func,
 		return -1;
 	}
 	LOCK(reg_lock);
+	if (!specs[spec].func && func)
+		active_specs++;
+	else if (specs[spec].func && !func)
+		active_specs--;
 	specs[spec].func = func;
 	specs[spec].arginfo_size = NULL;
 	specs[spec].arginfo_legacy = arginfo;
 	specs[spec].is_size = 0;
+	__atomic_store_n(&custom_active, (active_specs > 0 || nmods > 0), __ATOMIC_RELEASE);
 	UNLOCK(reg_lock);
 	return 0;
 }
@@ -100,6 +117,7 @@ int register_printf_modifier(const wchar_t *str)
 	mods[nmods].bit = bit;
 	mods[nmods].is_ascii = is_ascii;
 	nmods++;
+	__atomic_store_n(&custom_active, 1, __ATOMIC_RELEASE);
 	UNLOCK(reg_lock);
 	return (int)bit;
 }
@@ -128,6 +146,11 @@ hidden size_t __printf_match_mod_mb(const char *s, unsigned short *mask)
 {
 	size_t i, best_wlen = 0, best_bytelen = 0;
 	unsigned short best_bit = 0;
+
+	if (!__printf_custom_enabled()) {
+		*mask = 0;
+		return 0;
+	}
 
 	LOCK(reg_lock);
 	for (i = 0; i < nmods; i++) {
@@ -174,6 +197,11 @@ hidden size_t __printf_match_mod_wc(const wchar_t *s, unsigned short *mask)
 	size_t i, best_wlen = 0;
 	unsigned short best_bit = 0;
 
+	if (!__printf_custom_enabled()) {
+		*mask = 0;
+		return 0;
+	}
+
 	LOCK(reg_lock);
 	for (i = 0; i < nmods; i++) {
 		size_t wlen = mods[i].wlen;
@@ -200,7 +228,7 @@ hidden int __printf_spec_query(int spec, const struct printf_info *info,
 	int is_sz;
 	int r;
 
-	if (spec <= 0 || spec > 0xff)
+	if (spec <= 0 || spec > 0xff || !__printf_custom_enabled())
 		return -1;
 
 	LOCK(reg_lock);

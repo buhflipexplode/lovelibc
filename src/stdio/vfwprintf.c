@@ -12,6 +12,11 @@
 #include <inttypes.h>
 #include <printf.h>
 
+weak hidden int __printf_custom_enabled(void)
+{
+	return 0;
+}
+
 __attribute__((__weak__))
 size_t __printf_match_mod_wc(const wchar_t *, unsigned short *);
 
@@ -396,6 +401,7 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 	unsigned st, ps;
 	int cnt=0, l=0;
 	int ro=-1;
+	int custom_on = __printf_custom_enabled();
 	int i;
 	int t;
 	char *bs;
@@ -480,7 +486,7 @@ static int wprintf_core(FILE *f, const wchar_t *fmt, va_list *ap, union arg *nl_
 			xp = 0;
 		}
 
-		if (__printf_match_mod_wc || __printf_spec_query) {
+		if (custom_on && (__printf_match_mod_wc || __printf_spec_query)) {
 			wchar_t *mod_start = s;
 			struct printf_info info = {0};
 			int qtypes_buf[16], qsizes_buf[16];

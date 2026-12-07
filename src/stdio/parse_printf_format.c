@@ -4,6 +4,12 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "libc.h"
+
+weak hidden int __printf_custom_enabled(void)
+{
+	return 0;
+}
 
 __attribute__((__weak__))
 size_t __printf_match_mod_mb(const char *, unsigned short *);
@@ -53,6 +59,7 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 	const char *p = fmt;
 	size_t seq_idx = 0;
 	size_t max_arg = 0;
+	int custom_on = __printf_custom_enabled();
 
 	while (*p) {
 		size_t pos_arg;
@@ -145,13 +152,14 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 			MOD_LD, MOD_Q, MOD_J, MOD_Z, MOD_T
 		};
 		for (;;) {
-			unsigned short umask = 0;
-			size_t mlen = __printf_match_mod_mb
-				? __printf_match_mod_mb(p, &umask) : 0;
-			if (mlen > 0) {
-				info.user |= umask;
-				p += mlen;
-				continue;
+			if (custom_on && __printf_match_mod_mb) {
+				unsigned short umask = 0;
+				size_t mlen = __printf_match_mod_mb(p, &umask);
+				if (mlen > 0) {
+					info.user |= umask;
+					p += mlen;
+					continue;
+				}
 			}
 			if (*p == 'h') {
 				p++;
@@ -185,7 +193,7 @@ size_t parse_printf_format(const char *restrict fmt, size_t n, int *restrict arg
 		if (!*p)
 			break;
 
-		if (__printf_spec_query) {
+		if (custom_on && __printf_spec_query) {
 			int tmp_types[32];
 			int tmp_sizes[32];
 			int *qtypes = tmp_types;
