@@ -8,6 +8,9 @@ Linux programs unmodified.
 Features:
 
 - ISO C99/C11/C23 and POSIX.1-2024 interfaces
+- mi-nano page-sharded per-thread default memory allocator with
+  out-of-band metadata and cross-thread double-free checks (mallocng
+  remains selectable via --with-malloc=mallocng)
 - Static and dynamic linking; the dynamic linker installs under the
   standard loader paths and resolves versioned symbol references
 - _FORTIFY_SOURCE support with runtime buffer checks
