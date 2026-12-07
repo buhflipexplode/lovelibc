@@ -2717,3 +2717,77 @@ build:
   builds with toolchains that enable it by default
 - CI adds an x86_64 GCC build with _FORTIFY_SOURCE=2 that checks no
   internal object calls *_chk functions
+
+
+
+
+2.0.2 release notes:
+
+allocator:
+- new mi-nano page-sharded multithreaded allocator enabled by default
+  (mallocng remains selectable via --with-malloc=mallocng)
+- 2 MiB aligned segments split into 32 x 64 KiB slices with a PROT_NONE
+  guard page in slice 0, 80 size classes (16 B..64 KiB, 8 steps per
+  power of two), cached 2..31-slice large spans (64 KiB..1,984 KiB)
+  with in-place realloc shrink/grow, and direct mmap/mremap huge
+  allocations (>= 2 MiB)
+- two-level 56-bit virtual address radix map and 17-bit segment-relative
+  freelist encoding supporting 48/52-bit aarch64 and 57-bit x86_64
+  address spaces alongside 32-bit targets
+- constant-time full-page retirement with MPSC delayed remote-free
+  queues and per-heap free-slice bins (avail_bins[1..31])
+- out-of-band bitmaps with multiplicative-inverse interior-pointer
+  verification and SEQ_CST cross-thread double-free trapping
+- 32 MiB global warm empty-segment cap, cross-heap malloc_trim(0)
+  purging, and zero-page-preserving calloc fallback in calloc.c for
+  mallocng and static binaries without free
+
+compatibility fixes:
+- dynamic linker self-matches libcrypt.so and libcrypt.so.1 to libc.so
+  (leaving libcrypt.so.2 unmatched for external libxcrypt), and
+  install-compat-links.sh creates libcrypt.so.1
+- export legacy sys_siglist and _sys_siglist signal description arrays
+  for prebuilt binaries
+- drop stray fini debug trace emitted during constructor registration
+  in ldso
+
+stdio:
+- skip custom printf hook locking when no custom specifiers or modifiers
+  are registered
+- parse_printf_format recognizes C23 %wN and %wfN width modifiers
+- __obstack_printf_chk and __obstack_vprintf_chk forward the fortify
+  flag to enforce read-only %n format strings
+
+math, complex, and stdlib:
+- align f128_abi_t with built-in _Float128 across targets (fixing
+  aarch64 GCC function-pointer typing in fromfpl) and perform binary128
+  integer rounding via pure bit operations independent of fegetround()
+- fix lgammaf128/tgammaf128 negative half-integer reflection accuracy,
+  clogf128 unit-circle cancellation, and atan2f128 large-ratio pre-fold
+- quiet signaling NaNs with FE_INVALID across binary128 real/complex
+  entry points and raise FE_INVALID/EDOM on fmodf128 domain errors
+- share __strfrom_parse validation in strfromf128 and fix strtof128
+  overflow rounding and carry
+
+regex, runtime, misc, and passwd:
+- glob preserves readdir errno across closedir and checks gl_pathv
+  allocation overflow; unversioned regexec checks regmatch_t overflow
+- closefrom() and posix_spawn FDOP_CLOSEFROM share a getdents64
+  implementation with descriptor-table exhaustion recovery and an
+  explicit CLOSEFROM_FAIL_ON_ERR flag
+- fix wordexp pipe fd leak on /dev/null open failure and null-fd guards,
+  getttyent buffer bounds, error_at_line %u line formatting, 64-bit XDR
+  XDR_DECODE/XDR_FREE uninitialized reads, obstack unsigned alignment
+  arithmetic, and sgetspent ENOMEM reporting
+
+codebase structure, headers, and build:
+- modularize src/malloc/mi-nano/ and ldso/ into focused translation
+  units while keeping early ldso bootstrap relocation-free, hot malloc
+  paths inline, and single-TU helpers static
+- share public _Float128 fallback typedef in <bits/float128.h> across
+  <math.h>, <stdlib.h>, and <complex.h>, and share internal helpers in
+  re_abi.h, printf_ext.h, netdb_ent.h, pwf.h, and termios_impl.h
+- tools/genmake.sh tracks directory-local internal headers for
+  incremental builds; lovelibc-clang wrappers strip baked-in linker
+  flags on -c invocations; CI runs pull_request checks on stacked PRs
+
