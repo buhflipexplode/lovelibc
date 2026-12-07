@@ -2,6 +2,10 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+/*
+ * Return a uniformly distributed integer in [0, upper_bound) without modulo
+ * bias by rejecting draws below (2^32 mod upper_bound).
+ */
 uint32_t arc4random_uniform(uint32_t upper_bound)
 {
 	uint32_t r, min;

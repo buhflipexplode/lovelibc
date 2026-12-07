@@ -9,6 +9,27 @@
 #include <sys/types.h>
 #include "lock.h"
 
+/*
+ * /etc/gshadow parser and serializer (name:passwd:admins:members).
+ *
+ * Caller-supplied scratch buffers are laid out as:
+ *   [pointer-aligned sg_adm[] + NULL | sg_mem[] + NULL | NUL-split line copy]
+ * On ERANGE, fgetsgent_r() rewinds seekable streams to the start of the entry
+ * so the caller can grow its buffer and retry without losing the record.
+ */
+
+enum {
+	SG_INIT_STATIC_CAP = 1024,
+	SG_MAX_STATIC_CAP  = 1U << 20
+};
+
+enum sg_call_kind {
+	SG_CALL_GETENT  = 0,
+	SG_CALL_FGETENT = 1,
+	SG_CALL_SGETENT = 2,
+	SG_CALL_GETNAM  = 3
+};
+
 static volatile int sg_lock[1];
 static FILE *sg_fp;
 static char *sg_static_buf;
@@ -49,46 +70,38 @@ static void split_csv(char *p, char *end, char **out)
 static int parse_sgrp_line(const char *src, struct sgrp *sg, char *buf,
                            size_t buflen, struct sgrp **res)
 {
-	size_t len;
-	const char *end, *c1, *c2, *c3;
-	size_t nadm, nmem, align, ptr_bytes, need;
-	char **ptrs;
-	char *dst;
-
 	if (!res)
 		return errno = EINVAL;
 	*res = 0;
 	if (!src || !sg || (!buf && buflen))
 		return errno = EINVAL;
 
-	len = strlen(src);
+	size_t len = strlen(src);
 	while (len > 0 && src[len - 1] == '\n')
 		len--;
-	end = src + len;
+	const char *end = src + len;
 
-	c1 = memchr(src, ':', len);
+	const char *c1 = memchr(src, ':', len);
 	if (!c1 || c1 == src)
 		return errno = EINVAL;
-	c2 = memchr(c1 + 1, ':', (size_t)(end - (c1 + 1)));
+	const char *c2 = memchr(c1 + 1, ':', (size_t)(end - (c1 + 1)));
 	if (!c2)
 		return errno = EINVAL;
-	c3 = memchr(c2 + 1, ':', (size_t)(end - (c2 + 1)));
-	if (!c3)
-		return errno = EINVAL;
-	if (memchr(c3 + 1, ':', (size_t)(end - (c3 + 1))))
+	const char *c3 = memchr(c2 + 1, ':', (size_t)(end - (c2 + 1)));
+	if (!c3 || memchr(c3 + 1, ':', (size_t)(end - (c3 + 1))))
 		return errno = EINVAL;
 
-	nadm = count_csv(c2 + 1, c3);
-	nmem = count_csv(c3 + 1, end);
+	size_t nadm = count_csv(c2 + 1, c3);
+	size_t nmem = count_csv(c3 + 1, end);
 	size_t nptrs = (nadm + 1) + (nmem + 1);
 
-	align = (-(uintptr_t)buf) & (sizeof(char *) - 1);
+	size_t align = (-(uintptr_t)buf) & (sizeof(char *) - 1);
 	if (buflen < align || nptrs > (buflen - align) / sizeof(char *) ||
 	    buflen - align - nptrs * sizeof(char *) < len + 1)
 		return errno = ERANGE;
 
-	ptrs = (char **)(buf + align);
-	dst = (char *)(ptrs + nptrs);
+	char **ptrs = (char **)(buf + align);
+	char *dst = (char *)(ptrs + nptrs);
 	memcpy(dst, src, len);
 	dst[len] = '\0';
 
@@ -118,7 +131,6 @@ int fgetsgent_r(FILE *f, struct sgrp *sg, char *buf, size_t buflen,
 {
 	char *line = 0;
 	size_t cap = 0;
-	ssize_t nread;
 	int cs, rv = ENOENT;
 
 	if (!res)
@@ -133,18 +145,21 @@ int fgetsgent_r(FILE *f, struct sgrp *sg, char *buf, size_t buflen,
 	for (;;) {
 		int saved_errno = errno;
 		off_t pos = ftello(f);
-		size_t i = 0;
 		if (pos < 0)
 			errno = saved_errno;
-		nread = getline(&line, &cap, f);
+
+		ssize_t nread = getline(&line, &cap, f);
 		if (nread < 0) {
 			rv = ferror(f) ? EIO : ENOENT;
 			break;
 		}
+
+		size_t i = 0;
 		while (i < (size_t)nread && (line[i] == ' ' || line[i] == '\t' || line[i] == '\n'))
 			i++;
 		if (i == (size_t)nread || line[i] == '#')
 			continue;
+
 		rv = parse_sgrp_line(line, sg, buf, buflen, res);
 		if (rv == ERANGE && pos >= 0)
 			fseeko(f, pos, SEEK_SET);
@@ -205,9 +220,8 @@ int getsgent_r(struct sgrp *sg, char *buf, size_t buflen, struct sgrp **res)
 int getsgnam_r(const char *name, struct sgrp *sg, char *buf, size_t buflen,
                struct sgrp **res)
 {
-	FILE *f;
 	char *line = 0;
-	size_t cap = 0, nlen;
+	size_t cap = 0;
 	ssize_t nread;
 	int cs, rv = ENOENT;
 
@@ -217,8 +231,8 @@ int getsgnam_r(const char *name, struct sgrp *sg, char *buf, size_t buflen,
 	if (!name || !*name || strchr(name, '/') || strchr(name, ':') || !sg || (!buf && buflen))
 		return errno = EINVAL;
 
-	nlen = strlen(name);
-	f = fopen(_PATH_GSHADOW, "rbe");
+	size_t nlen = strlen(name);
+	FILE *f = fopen(_PATH_GSHADOW, "rbe");
 	if (!f) {
 		int e = errno ? errno : ENOENT;
 		return errno = e;
@@ -249,35 +263,40 @@ static int ensure_static_buf(size_t new_cap)
 	return 0;
 }
 
-static struct sgrp *call_with_static_buf(int kind, const void *arg)
+static struct sgrp *call_with_static_buf(enum sg_call_kind kind, const void *arg)
 {
 	struct sgrp *res = 0;
-	size_t cap;
 	int rv;
 
 	LOCK(sg_lock);
-	if (sg_static_cap == 0 && ensure_static_buf(1024) < 0) {
+	if (sg_static_cap == 0 && ensure_static_buf(SG_INIT_STATIC_CAP) < 0) {
 		UNLOCK(sg_lock);
 		errno = ENOMEM;
 		return 0;
 	}
 	for (;;) {
-		cap = sg_static_cap;
-		if (kind == 0) {
+		size_t cap = sg_static_cap;
+		switch (kind) {
+		case SG_CALL_GETENT:
 			if (!sg_fp)
 				sg_fp = fopen(_PATH_GSHADOW, "rbe");
 			rv = sg_fp ? fgetsgent_r(sg_fp, &sg_static_ent, sg_static_buf, cap, &res)
 			           : (errno ? errno : ENOENT);
-		} else if (kind == 1) {
+			break;
+		case SG_CALL_FGETENT:
 			rv = fgetsgent_r((FILE *)arg, &sg_static_ent, sg_static_buf, cap, &res);
-		} else if (kind == 2) {
+			break;
+		case SG_CALL_SGETENT:
 			rv = sgetsgent_r((const char *)arg, &sg_static_ent, sg_static_buf, cap, &res);
-		} else {
+			break;
+		case SG_CALL_GETNAM:
+		default:
 			rv = getsgnam_r((const char *)arg, &sg_static_ent, sg_static_buf, cap, &res);
+			break;
 		}
 		if (rv != ERANGE)
 			break;
-		if (cap >= (1U << 20) || ensure_static_buf(cap * 2) < 0) {
+		if (cap >= SG_MAX_STATIC_CAP || ensure_static_buf(cap * 2) < 0) {
 			res = 0;
 			rv = ENOMEM;
 			break;
@@ -291,22 +310,22 @@ static struct sgrp *call_with_static_buf(int kind, const void *arg)
 
 struct sgrp *getsgent(void)
 {
-	return call_with_static_buf(0, 0);
+	return call_with_static_buf(SG_CALL_GETENT, 0);
 }
 
 struct sgrp *fgetsgent(FILE *f)
 {
-	return call_with_static_buf(1, f);
+	return call_with_static_buf(SG_CALL_FGETENT, f);
 }
 
 struct sgrp *sgetsgent(const char *s)
 {
-	return call_with_static_buf(2, s);
+	return call_with_static_buf(SG_CALL_SGETENT, s);
 }
 
 struct sgrp *getsgnam(const char *name)
 {
-	return call_with_static_buf(3, name);
+	return call_with_static_buf(SG_CALL_GETNAM, name);
 }
 
 static int valid_sg_field(const char *s, int check_comma)
@@ -320,44 +339,49 @@ static int valid_sg_field(const char *s, int check_comma)
 	return 1;
 }
 
+static int valid_sg_list(char *const *list)
+{
+	if (!list)
+		return 1;
+	for (size_t i = 0; list[i]; i++) {
+		if (!valid_sg_field(list[i], 1))
+			return 0;
+	}
+	return 1;
+}
+
+static int write_sg_list(FILE *f, char *const *list)
+{
+	if (!list)
+		return 0;
+	for (size_t i = 0; list[i]; i++) {
+		if (fprintf(f, "%s%s", i ? "," : "", list[i]) < 0)
+			return -1;
+	}
+	return 0;
+}
+
 int putsgent(const struct sgrp *sg, FILE *f)
 {
-	size_t i;
 	int r;
 
-	if (!sg || !f || !sg->sg_namp || !*sg->sg_namp || !valid_sg_field(sg->sg_namp, 1))
-		return errno = EINVAL, -1;
-	if (sg->sg_passwd && !valid_sg_field(sg->sg_passwd, 0))
-		return errno = EINVAL, -1;
-	if (sg->sg_adm) {
-		for (i = 0; sg->sg_adm[i]; i++)
-			if (!valid_sg_field(sg->sg_adm[i], 1))
-				return errno = EINVAL, -1;
-	}
-	if (sg->sg_mem) {
-		for (i = 0; sg->sg_mem[i]; i++)
-			if (!valid_sg_field(sg->sg_mem[i], 1))
-				return errno = EINVAL, -1;
+	if (!sg || !f || !sg->sg_namp || !*sg->sg_namp || !valid_sg_field(sg->sg_namp, 1) ||
+	    (sg->sg_passwd && !valid_sg_field(sg->sg_passwd, 0)) ||
+	    !valid_sg_list(sg->sg_adm) || !valid_sg_list(sg->sg_mem)) {
+		errno = EINVAL;
+		return -1;
 	}
 
 	flockfile(f);
 	r = fprintf(f, "%s:%s:", sg->sg_namp, sg->sg_passwd ? sg->sg_passwd : "");
-	if (r < 0)
-		goto done;
-	if (sg->sg_adm) {
-		for (i = 0; sg->sg_adm[i]; i++)
-			if ((r = fprintf(f, "%s%s", i ? "," : "", sg->sg_adm[i])) < 0)
-				goto done;
-	}
-	if ((r = fputc(':', f)) < 0)
-		goto done;
-	if (sg->sg_mem) {
-		for (i = 0; sg->sg_mem[i]; i++)
-			if ((r = fprintf(f, "%s%s", i ? "," : "", sg->sg_mem[i])) < 0)
-				goto done;
-	}
-	r = fputc('\n', f);
-done:
+	if (r >= 0)
+		r = write_sg_list(f, sg->sg_adm);
+	if (r >= 0)
+		r = fputc(':', f);
+	if (r >= 0)
+		r = write_sg_list(f, sg->sg_mem);
+	if (r >= 0)
+		r = fputc('\n', f);
 	funlockfile(f);
 	return r < 0 ? -1 : 0;
 }

@@ -8,12 +8,33 @@
 #include <unistd.h>
 #include "lock.h"
 
+/*
+ * File-backed user accounting database (utmpx / utmp):
+ *
+ * - Reader calls open ut_path read-only (falling back to /var/run/utmp when
+ *   UTMPX_FILE does not exist and no custom path was configured via utmpxname).
+ * - pututxline() transparently upgrades a read-only descriptor to O_RDWR|O_CREAT
+ *   while preserving the logical file offset, then overwrites an existing
+ *   matching record in place (or reuses the first EMPTY slot before appending).
+ */
+
+#define LEGACY_UTMP_FALLBACK "/var/run/utmp"
+
 static volatile int ut_lock[1];
 static int ut_fd = -1;
 static int ut_writable;
 static int ut_custom;
 static char ut_path[PATH_MAX] = UTMPX_FILE;
 static struct utmpx ut_res;
+
+static void close_ut_locked(void)
+{
+	if (ut_fd >= 0) {
+		close(ut_fd);
+		ut_fd = -1;
+		ut_writable = 0;
+	}
+}
 
 static int read_full(int fd, void *buf, size_t n)
 {
@@ -22,10 +43,12 @@ static int read_full(int fd, void *buf, size_t n)
 	while (got < n) {
 		ssize_t r = read(fd, p + got, n - got);
 		if (r < 0) {
-			if (errno == EINTR) continue;
+			if (errno == EINTR)
+				continue;
 			return -1;
 		}
-		if (r == 0) return 0;
+		if (r == 0)
+			return 0;
 		got += (size_t)r;
 	}
 	return 1;
@@ -38,7 +61,8 @@ static int write_full(int fd, const void *buf, size_t n)
 	while (put < n) {
 		ssize_t w = write(fd, p + put, n - put);
 		if (w < 0) {
-			if (errno == EINTR) continue;
+			if (errno == EINTR)
+				continue;
 			return -1;
 		}
 		put += (size_t)w;
@@ -54,17 +78,15 @@ static int ensure_open_locked(int writable)
 	off_t cur_off = 0;
 	if (ut_fd >= 0) {
 		cur_off = lseek(ut_fd, 0, SEEK_CUR);
-		if (cur_off < 0) cur_off = 0;
-		close(ut_fd);
-		ut_fd = -1;
-		ut_writable = 0;
+		if (cur_off < 0)
+			cur_off = 0;
+		close_ut_locked();
 	}
 
 	int flags = (writable ? (O_RDWR | O_CREAT) : O_RDONLY) | O_CLOEXEC;
 	int fd = open(ut_path, flags, 0644);
-	if (fd < 0 && !ut_custom && errno == ENOENT) {
-		fd = open("/var/run/utmp", flags, 0644);
-	}
+	if (fd < 0 && !ut_custom && errno == ENOENT)
+		fd = open(LEGACY_UTMP_FALLBACK, flags, 0644);
 	if (fd < 0)
 		return -1;
 
@@ -97,11 +119,7 @@ static int id_matches(const struct utmpx *cur, const struct utmpx *id)
 void endutxent(void)
 {
 	LOCK(ut_lock);
-	if (ut_fd >= 0) {
-		close(ut_fd);
-		ut_fd = -1;
-		ut_writable = 0;
-	}
+	close_ut_locked();
 	UNLOCK(ut_lock);
 }
 
@@ -117,10 +135,8 @@ struct utmpx *getutxent(void)
 {
 	struct utmpx *ret = NULL;
 	LOCK(ut_lock);
-	if (ensure_open_locked(0) == 0) {
-		if (read_full(ut_fd, &ut_res, sizeof ut_res) == 1)
-			ret = &ut_res;
-	}
+	if (ensure_open_locked(0) == 0 && read_full(ut_fd, &ut_res, sizeof ut_res) == 1)
+		ret = &ut_res;
 	UNLOCK(ut_lock);
 	return ret;
 }
@@ -133,10 +149,8 @@ int getutent_r(struct utmpx *buffer, struct utmpx **result)
 	}
 	*result = NULL;
 	LOCK(ut_lock);
-	if (ensure_open_locked(0) == 0) {
-		if (read_full(ut_fd, buffer, sizeof *buffer) == 1)
-			*result = buffer;
-	}
+	if (ensure_open_locked(0) == 0 && read_full(ut_fd, buffer, sizeof *buffer) == 1)
+		*result = buffer;
 	UNLOCK(ut_lock);
 	if (!*result) {
 		errno = ESRCH;
@@ -217,53 +231,43 @@ struct utmpx *pututxline(const struct utmpx *ut)
 			}
 		}
 
-		off_t target_off = match_off >= 0 ? match_off : (empty_off >= 0 ? empty_off : -1);
-		if (target_off >= 0) {
-			if (lseek(ut_fd, target_off, SEEK_SET) < 0)
-				goto out;
-		} else {
-			if (lseek(ut_fd, 0, SEEK_END) < 0)
-				goto out;
-		}
-
-		if (write_full(ut_fd, ut, sizeof *ut) == 0) {
+		off_t target_off = match_off >= 0 ? match_off : empty_off;
+		int seek_rc = target_off >= 0
+			? (lseek(ut_fd, target_off, SEEK_SET) < 0)
+			: (lseek(ut_fd, 0, SEEK_END) < 0);
+		if (!seek_rc && write_full(ut_fd, ut, sizeof *ut) == 0) {
 			ut_res = *ut;
 			ret = &ut_res;
 		}
 	}
-out:
 	UNLOCK(ut_lock);
 	return ret;
 }
 
 void updwtmpx(const char *f, const struct utmpx *u)
 {
-	int fd;
-	if (!f || !u) return;
-	fd = open(f, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-	if (fd < 0) return;
+	if (!f || !u)
+		return;
+	int fd = open(f, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return;
 	write_full(fd, u, sizeof *u);
 	close(fd);
 }
 
 static int __utmpxname(const char *f)
 {
-	size_t len;
 	if (!f || !*f) {
 		errno = EINVAL;
 		return -1;
 	}
-	len = strlen(f);
+	size_t len = strlen(f);
 	if (len >= sizeof ut_path) {
 		errno = ENAMETOOLONG;
 		return -1;
 	}
 	LOCK(ut_lock);
-	if (ut_fd >= 0) {
-		close(ut_fd);
-		ut_fd = -1;
-		ut_writable = 0;
-	}
+	close_ut_locked();
 	memcpy(ut_path, f, len + 1);
 	ut_custom = 1;
 	UNLOCK(ut_lock);

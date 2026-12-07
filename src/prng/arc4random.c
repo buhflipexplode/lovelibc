@@ -13,11 +13,43 @@
 #include "lock.h"
 #include "syscall.h"
 
-#define KEYSZ 32
-#define IVSZ 8
-#define BLOCKSZ 64
-#define RSBUFSZ (16 * BLOCKSZ)
-#define REKEY_BASE (1600000)
+/*
+ * Fast-key-erasure ChaCha20 CSPRNG (arc4random / arc4random_buf):
+ *
+ * 1. Forward secrecy: rs_rekey() generates 16 ChaCha20 blocks (1024 bytes),
+ *    immediately promotes the first 40 bytes (32-byte key + 8-byte nonce) to
+ *    become the next state, and wipes those 40 bytes from st->buf. As callers
+ *    consume the remaining 984 keystream bytes, each slice is wiped via
+ *    explicit_zero() so past outputs cannot be recovered from process memory.
+ *
+ * 2. Fork & reseed safety:
+ *    - State lives on an anonymous page marked MADV_WIPEONFORK so a forked
+ *      child immediately observes st->initialized == 0 and reseeds from the
+ *      kernel before emitting a single byte.
+ *    - As defense-in-depth (older kernels lacking MADV_WIPEONFORK or mmap
+ *      fallback to BSS), rs_stir_if_needed() also compares st->pid against a
+ *      direct SYS_getpid syscall on every call, plus forces a fresh kernel
+ *      reseed at least once every REKEY_BASE (1.6 MB) bytes.
+ *
+ * 3. Fail-closed entropy acquisition: tries SYS_getrandom first; if ENOSYS,
+ *    blocks once on /dev/random POLLIN until the kernel CRNG is initialized
+ *    and reads from /dev/urandom, crashing rather than outputting weak bytes
+ *    if kernel entropy is unavailable.
+ */
+
+enum {
+	KEYSZ      = 32,
+	IVSZ       = 8,
+	BLOCKSZ    = 64,
+	RSBUFSZ    = 16 * BLOCKSZ,
+	REKEY_BASE = 1600000
+};
+
+/* ChaCha20 "expand 32-byte k" little-endian state constants. */
+#define CHACHA_CONST_0 0x61707865U
+#define CHACHA_CONST_1 0x3320646eU
+#define CHACHA_CONST_2 0x79622d32U
+#define CHACHA_CONST_3 0x6b206574U
 
 struct arc4_state {
 	volatile int lock[1];
@@ -73,23 +105,22 @@ static void chacha20_block(const uint32_t key[8], uint64_t ctr,
 	const uint32_t iv[2], unsigned char out[BLOCKSZ])
 {
 	uint32_t x[16], s[16];
-	int i;
 
-	s[0]  = 0x61707865U;
-	s[1]  = 0x3320646eU;
-	s[2]  = 0x79622d32U;
-	s[3]  = 0x6b206574U;
-	for (i = 0; i < 8; i++)
+	s[0]  = CHACHA_CONST_0;
+	s[1]  = CHACHA_CONST_1;
+	s[2]  = CHACHA_CONST_2;
+	s[3]  = CHACHA_CONST_3;
+	for (int i = 0; i < 8; i++)
 		s[4 + i] = key[i];
 	s[12] = (uint32_t)ctr;
 	s[13] = (uint32_t)(ctr >> 32);
 	s[14] = iv[0];
 	s[15] = iv[1];
 
-	for (i = 0; i < 16; i++)
+	for (int i = 0; i < 16; i++)
 		x[i] = s[i];
 
-	for (i = 0; i < 10; i++) {
+	for (int i = 0; i < 10; i++) {
 		QR(x[0], x[4], x[8],  x[12]);
 		QR(x[1], x[5], x[9],  x[13]);
 		QR(x[2], x[6], x[10], x[14]);
@@ -100,7 +131,7 @@ static void chacha20_block(const uint32_t key[8], uint64_t ctr,
 		QR(x[3], x[4], x[9],  x[14]);
 	}
 
-	for (i = 0; i < 16; i++)
+	for (int i = 0; i < 16; i++)
 		store32_le(out + i * 4, x[i] + s[i]);
 
 	explicit_zero(x, sizeof x);
@@ -194,24 +225,26 @@ static int get_entropy(unsigned char *buf, size_t len)
 	return 0;
 }
 
+static void load_key_iv(struct arc4_state *st, const unsigned char src[KEYSZ + IVSZ])
+{
+	for (size_t i = 0; i < 8; i++)
+		st->key[i] = load32_le(src + i * 4);
+	for (size_t i = 0; i < 2; i++)
+		st->iv[i] = load32_le(src + KEYSZ + i * 4);
+}
+
 static void rs_rekey(struct arc4_state *st, const unsigned char *dat, size_t datlen)
 {
-	size_t i;
-
-	for (i = 0; i < RSBUFSZ / BLOCKSZ; i++)
+	for (size_t i = 0; i < RSBUFSZ / BLOCKSZ; i++)
 		chacha20_block(st->key, (uint64_t)i, st->iv, st->buf + i * BLOCKSZ);
 
 	if (dat) {
 		size_t n = datlen < KEYSZ + IVSZ ? datlen : KEYSZ + IVSZ;
-		for (i = 0; i < n; i++)
+		for (size_t i = 0; i < n; i++)
 			st->buf[i] ^= dat[i];
 	}
 
-	for (i = 0; i < 8; i++)
-		st->key[i] = load32_le(st->buf + i * 4);
-	for (i = 0; i < 2; i++)
-		st->iv[i] = load32_le(st->buf + KEYSZ + i * 4);
-
+	load_key_iv(st, st->buf);
 	explicit_zero(st->buf, KEYSZ + IVSZ);
 	st->have = RSBUFSZ - KEYSZ - IVSZ;
 }
@@ -219,7 +252,6 @@ static void rs_rekey(struct arc4_state *st, const unsigned char *dat, size_t dat
 static void rs_stir(struct arc4_state *st, pid_t cur_pid)
 {
 	unsigned char seed[KEYSZ + IVSZ];
-	size_t i;
 
 	if (get_entropy(seed, sizeof seed) < 0)
 		a_crash();
@@ -229,10 +261,7 @@ static void rs_stir(struct arc4_state *st, pid_t cur_pid)
 		explicit_zero(st->iv, sizeof st->iv);
 		explicit_zero(st->buf, sizeof st->buf);
 		st->have = 0;
-		for (i = 0; i < 8; i++)
-			st->key[i] = load32_le(seed + i * 4);
-		for (i = 0; i < 2; i++)
-			st->iv[i] = load32_le(seed + KEYSZ + i * 4);
+		load_key_iv(st, seed);
 		rs_rekey(st, 0, 0);
 	} else {
 		rs_rekey(st, seed, sizeof seed);
@@ -251,23 +280,18 @@ static void rs_stir_if_needed(struct arc4_state *st, size_t len)
 	if (!st->initialized || st->pid != cur_pid || st->count <= len)
 		rs_stir(st, cur_pid);
 
-	if (st->count <= len)
-		st->count = 0;
-	else
-		st->count -= len;
+	st->count = (st->count <= len) ? 0 : (st->count - len);
 }
 
 void arc4random_buf(void *buf, size_t n)
 {
 	unsigned char *out = (unsigned char *)buf;
-	int saved_errno;
-	struct arc4_state *st;
 
 	if (!n)
 		return;
 
-	saved_errno = errno;
-	st = get_state();
+	int saved_errno = errno;
+	struct arc4_state *st = get_state();
 	LOCK(st->lock);
 	rs_stir_if_needed(st, n);
 

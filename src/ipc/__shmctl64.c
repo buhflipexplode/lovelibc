@@ -7,6 +7,12 @@
 #include <string.h>
 #include "../ipc/ipc.h"
 
+/*
+ * 32-bit x86 64-bit-time_t System V shared-memory control ABI bridge
+ * (__shmctl64): translates between our native shmid_ds and the 84-byte
+ * packed-alignment i386 time64 ABI struct (where int64_t timestamps align to
+ * 4 bytes rather than 8).
+ */
 struct __abi_shmid_ds64 {
 	struct ipc_perm shm_perm;
 	uint32_t shm_segsz;
@@ -40,12 +46,11 @@ int __shmctl64(int id, int cmd, void *buf)
 	case SHM_STAT & ~IPC_64:
 	case SHM_STAT_ANY & ~IPC_64: {
 		struct __abi_shmid_ds64 *abi = buf;
-		int r;
 		if (!abi) {
 			errno = EFAULT;
 			return -1;
 		}
-		r = shmctl(id, raw | IPC_TIME64, &tmp);
+		int r = shmctl(id, raw | IPC_TIME64, &tmp);
 		if (r < 0)
 			return r;
 		memset(abi, 0, sizeof *abi);
