@@ -1,6 +1,8 @@
 #include <dlfcn.h>
 #include "dynlink.h"
 
+/* Static-executable weak stubs (overridden by strong symbols in ldso/dl_inspect.c
+ * when linking dynamically against libc.so). */
 static void *stub_dlsym(void *restrict p, const char *restrict s, void *restrict ra)
 {
 	__dl_seterr("Symbol not found: %s", s);

@@ -18,6 +18,40 @@
 	*(fp) = static_func_ptr; } while(0)
 #endif
 
+#if defined(__x86_64__) && !defined(CRT)
+/* Resolve x86_64 IFUNC relocations inside libc.so before entering Stage 2.
+ * Stage 2 (__dls2) only runs Pass 1 relocations on ldso and relies on string
+ * and memory primitives (memcpy/memset/memchr) whose x86_64 implementations
+ * use STT_GNU_IFUNC dispatch. Static-PIE startup (rcrt1.o, -DCRT) skips this
+ * and resolves IFUNCs later via __init_iplt once auxv/hwcap are initialized. */
+static inline __attribute__((__always_inline__)) void
+resolve_early_x86_64_ifuncs(size_t base, size_t *rel, size_t rel_size, const Sym *syms, int is_jmprel)
+{
+	for (; rel_size; rel += 3, rel_size -= 3 * sizeof(size_t)) {
+		int type = R_TYPE(rel[1]);
+		size_t *rel_addr = (void *)(base + rel[0]);
+		if (type == R_X86_64_IRELATIVE) {
+			void *(*resolver)(void) = (void *)(base + rel[2]);
+			*rel_addr = (size_t)resolver();
+		} else if (syms && (is_jmprel
+		           ? (type == R_X86_64_JUMP_SLOT)
+		           : (type == R_X86_64_GLOB_DAT || type == R_X86_64_64))) {
+			const Sym *sym = &syms[R_SYM(rel[1])];
+			if ((sym->st_info & 0xf) == STT_GNU_IFUNC && sym->st_shndx != SHN_UNDEF) {
+				void *(*resolver)(void) = (void *)(base + sym->st_value);
+				*rel_addr = (size_t)resolver() + (type == R_X86_64_64 ? rel[2] : 0);
+			}
+		}
+	}
+}
+#endif
+
+/* Stage 1 bootstrap entry point (invoked directly from _dlstart assembly).
+ *
+ * No relocations have been applied yet: extern calls, GOT loads, and relocated
+ * pointer tables are forbidden here. Stage 1 computes ldso's load base,
+ * applies relative relocations to ldso itself, and transfers control to
+ * Stage 2 (__dls2) via PC-relative GETFUNCSYM. */
 hidden void _dlstart_c(size_t *sp, size_t *dynv)
 {
 	size_t i, aux[AUX_CNT], dyn[DYN_CNT];
@@ -160,42 +194,12 @@ hidden void _dlstart_c(size_t *sp, size_t *dynv)
 	stage2_func dls2;
 #if defined(__x86_64__) && !defined(CRT)
 	const Sym *syms = dyn[DT_SYMTAB] ? (void *)(base + dyn[DT_SYMTAB]) : 0;
-	if (dyn[DT_RELA] && dyn[DT_RELASZ]) {
-		rel = (void *)(base + dyn[DT_RELA]);
-		rel_size = dyn[DT_RELASZ];
-		for (; rel_size; rel+=3, rel_size-=3*sizeof(size_t)) {
-			int t = R_TYPE(rel[1]);
-			size_t *rel_addr = (void *)(base + rel[0]);
-			if (t == R_X86_64_IRELATIVE) {
-				void *(*resolver)(void) = (void *)(base + rel[2]);
-				*rel_addr = (size_t)resolver();
-			} else if ((t == R_X86_64_GLOB_DAT || t == R_X86_64_64) && syms) {
-				const Sym *sym = &syms[R_SYM(rel[1])];
-				if ((sym->st_info & 0xf) == STT_GNU_IFUNC && sym->st_shndx != SHN_UNDEF) {
-					void *(*resolver)(void) = (void *)(base + sym->st_value);
-					*rel_addr = (size_t)resolver() + (t == R_X86_64_64 ? rel[2] : 0);
-				}
-			}
-		}
-	}
-	if (dyn[DT_JMPREL] && dyn[DT_PLTRELSZ] && dyn[DT_PLTREL] == DT_RELA) {
-		rel = (void *)(base + dyn[DT_JMPREL]);
-		rel_size = dyn[DT_PLTRELSZ];
-		for (; rel_size; rel+=3, rel_size-=3*sizeof(size_t)) {
-			int t = R_TYPE(rel[1]);
-			size_t *rel_addr = (void *)(base + rel[0]);
-			if (t == R_X86_64_IRELATIVE) {
-				void *(*resolver)(void) = (void *)(base + rel[2]);
-				*rel_addr = (size_t)resolver();
-			} else if (t == R_X86_64_JUMP_SLOT && syms) {
-				const Sym *sym = &syms[R_SYM(rel[1])];
-				if ((sym->st_info & 0xf) == STT_GNU_IFUNC && sym->st_shndx != SHN_UNDEF) {
-					void *(*resolver)(void) = (void *)(base + sym->st_value);
-					*rel_addr = (size_t)resolver();
-				}
-			}
-		}
-	}
+	if (dyn[DT_RELA] && dyn[DT_RELASZ])
+		resolve_early_x86_64_ifuncs(base, (void *)(base + dyn[DT_RELA]),
+			dyn[DT_RELASZ], syms, 0);
+	if (dyn[DT_JMPREL] && dyn[DT_PLTRELSZ] && dyn[DT_PLTREL] == DT_RELA)
+		resolve_early_x86_64_ifuncs(base, (void *)(base + dyn[DT_JMPREL]),
+			dyn[DT_PLTRELSZ], syms, 1);
 #endif
 	GETFUNCSYM(&dls2, __dls2, base+dyn[DT_PLTGOT]);
 	dls2((void *)base, sp);

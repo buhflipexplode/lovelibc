@@ -1,3 +1,10 @@
+/* Dynamic NSS host-resolution module bridge (libnss_<svc>.so.2) for libc.so.
+ *
+ * Placed under ldso/ so tools/genmake.sh links it exclusively into libc.so,
+ * overriding the weak stub in src/network/lookup_name.c while keeping static
+ * libc.a builds free of dynamic loader dependencies. */
+
+#undef _FORTIFY_SOURCE
 #define _GNU_SOURCE
 #include <nss.h>
 #include <dlfcn.h>
@@ -12,10 +19,14 @@
 #include "lock.h"
 #include "pthread_impl.h"
 
+#define NSS_HOST_INIT_BUFSZ 1024U
+#define NSS_HOST_MAX_BUFSZ  (1U << 20)
+#define NSS_CANON_MAX       256U
+
 enum {
-	NSS_PRIV_SUCCESS = 0,
+	NSS_PRIV_SUCCESS  = 0,
 	NSS_PRIV_NOTFOUND = 1,
-	NSS_PRIV_UNAVAIL = 2,
+	NSS_PRIV_UNAVAIL  = 2,
 	NSS_PRIV_TRYAGAIN = 3
 };
 
@@ -32,14 +43,25 @@ struct nss_mod {
 static volatile int mod_lock[1];
 static struct nss_mod *mod_list;
 
+static void *lookup_host_sym(void *h, const char *svc, size_t len, const char *suffix)
+{
+	char sym[96];
+	size_t slen = strlen(suffix) + 1;
+	if (5 + len + slen > sizeof sym)
+		return 0;
+	memcpy(sym, "_nss_", 5);
+	memcpy(sym + 5, svc, len);
+	memcpy(sym + 5 + len, suffix, slen);
+	return dlsym(h, sym);
+}
+
 static int get_nss_module(const char *svc, size_t len,
                           nss_gethostbyname4_r **fn4_out,
                           nss_gethostbyname3_r **fn3_out,
                           nss_gethostbyname2_r **fn2_out)
 {
 	struct nss_mod *m;
-	size_t i;
-	char soname[80], sym[96];
+	char soname[80];
 	void *h;
 	nss_gethostbyname4_r *fn4 = 0;
 	nss_gethostbyname3_r *fn3 = 0;
@@ -48,7 +70,7 @@ static int get_nss_module(const char *svc, size_t len,
 
 	if (!svc || len == 0 || len >= sizeof(m->name))
 		return -1;
-	for (i = 0; i < len; i++) {
+	for (size_t i = 0; i < len; i++) {
 		if (svc[i] == '/' || svc[i] == '\0')
 			return -1;
 	}
@@ -69,7 +91,6 @@ static int get_nss_module(const char *svc, size_t len,
 	}
 	UNLOCK(mod_lock);
 
-	/* "libnss_<svc>.so.2" */
 	memcpy(soname, "libnss_", 7);
 	memcpy(soname + 7, svc, len);
 	memcpy(soname + 7 + len, ".so.2", 6);
@@ -79,25 +100,14 @@ static int get_nss_module(const char *svc, size_t len,
 		dlerror();
 		unavail = 1;
 	} else {
-		/* "_nss_<svc>_gethostbynameX_r" */
-		memcpy(sym, "_nss_", 5);
-		memcpy(sym + 5, svc, len);
-		memcpy(sym + 5 + len, "_gethostbyname4_r", 18);
-		fn4 = (nss_gethostbyname4_r *)dlsym(h, sym);
-
-		sym[5 + len + 14] = '3';
-		fn3 = (nss_gethostbyname3_r *)dlsym(h, sym);
-
-		sym[5 + len + 14] = '2';
-		fn2 = (nss_gethostbyname2_r *)dlsym(h, sym);
-
+		fn4 = (nss_gethostbyname4_r *)lookup_host_sym(h, svc, len, "_gethostbyname4_r");
+		fn3 = (nss_gethostbyname3_r *)lookup_host_sym(h, svc, len, "_gethostbyname3_r");
+		fn2 = (nss_gethostbyname2_r *)lookup_host_sym(h, svc, len, "_gethostbyname2_r");
+		dlerror();
 		if (!fn4 && !fn3 && !fn2) {
-			dlerror();
 			dlclose(h);
 			h = 0;
 			unavail = 1;
-		} else {
-			dlerror();
 		}
 	}
 
@@ -140,23 +150,56 @@ static int get_nss_module(const char *svc, size_t len,
 	return 0;
 }
 
-static void set_canon_if_empty(char canon[static 256], const char *src, int *have_canon)
+static void set_canon_if_empty(char canon[static NSS_CANON_MAX], const char *src, int *have_canon)
 {
-	size_t l;
 	if (*have_canon || !src || !*src)
 		return;
-	l = strnlen(src, 256);
-	if (l < 256) {
+	size_t l = strnlen(src, NSS_CANON_MAX);
+	if (l < NSS_CANON_MAX) {
 		memcpy(canon, src, l + 1);
 		*have_canon = 1;
 	}
 }
 
+/* Double the caller-owned NSS scratch buffer on ERANGE up to NSS_HOST_MAX_BUFSZ.
+ * Returns 0 on success; on failure frees *scratch and returns NSS_PRIV_* code. */
+static int grow_host_scratch(char **scratch, size_t *buflen, int *out_err)
+{
+	if (*buflen >= NSS_HOST_MAX_BUFSZ) {
+		free(*scratch);
+		*out_err = EAI_AGAIN;
+		return NSS_PRIV_TRYAGAIN;
+	}
+	char *nbuf = realloc(*scratch, *buflen * 2);
+	if (!nbuf) {
+		free(*scratch);
+		*out_err = EAI_MEMORY;
+		return NSS_PRIV_UNAVAIL;
+	}
+	*scratch = nbuf;
+	*buflen *= 2;
+	return 0;
+}
+
+static int map_host_nss_status(enum nss_status st, int herr, int *out_err)
+{
+	if (st == NSS_STATUS_TRYAGAIN) {
+		*out_err = EAI_AGAIN;
+		return NSS_PRIV_TRYAGAIN;
+	}
+	if (st == NSS_STATUS_NOTFOUND) {
+		*out_err = (herr == NO_DATA) ? EAI_NODATA : EAI_NONAME;
+		return NSS_PRIV_NOTFOUND;
+	}
+	*out_err = EAI_FAIL;
+	return NSS_PRIV_UNAVAIL;
+}
+
 static int probe_v4(nss_gethostbyname4_r *fn4, const char *name, int filter_af,
-                    struct address *buf, int cap, char canon[static 256],
+                    struct address *buf, int cap, char canon[static NSS_CANON_MAX],
                     int *have_canon, int *out_cnt, int *out_err)
 {
-	size_t buflen = 1024;
+	size_t buflen = NSS_HOST_INIT_BUFSZ;
 	char *scratch = malloc(buflen);
 	enum nss_status st;
 	int err = 0, herr = 0;
@@ -173,26 +216,13 @@ static int probe_v4(nss_gethostbyname4_r *fn4, const char *name, int filter_af,
 		herr = 0;
 		st = fn4(name, &pat, scratch, buflen, &err, &herr, &ttl);
 		if (st == NSS_STATUS_TRYAGAIN && err == ERANGE) {
-			char *nbuf;
-			if (buflen >= (1U << 20)) {
-				free(scratch);
-				*out_err = EAI_AGAIN;
-				return NSS_PRIV_TRYAGAIN;
-			}
-			nbuf = realloc(scratch, buflen * 2);
-			if (!nbuf) {
-				free(scratch);
-				*out_err = EAI_MEMORY;
-				return NSS_PRIV_UNAVAIL;
-			}
-			scratch = nbuf;
-			buflen *= 2;
+			int gr = grow_host_scratch(&scratch, &buflen, out_err);
+			if (gr != 0) return gr;
 			continue;
 		}
 		if (st == NSS_STATUS_SUCCESS || st == NSS_STATUS_RETURN) {
-			struct gaih_addrtuple *t;
 			int cnt = 0, saw_other = 0;
-			for (t = pat; t && cnt < cap; t = t->next) {
+			for (struct gaih_addrtuple *t = pat; t && cnt < cap; t = t->next) {
 				if (t->family != AF_INET && t->family != AF_INET6)
 					continue;
 				if (filter_af != AF_UNSPEC && t->family != filter_af) {
@@ -202,8 +232,7 @@ static int probe_v4(nss_gethostbyname4_r *fn4, const char *name, int filter_af,
 				buf[cnt].family = t->family;
 				buf[cnt].scopeid = (t->family == AF_INET6) ? t->scopeid : 0;
 				buf[cnt].sortkey = 0;
-				memcpy(buf[cnt].addr, t->addr,
-				       t->family == AF_INET ? 4 : 16);
+				memcpy(buf[cnt].addr, t->addr, t->family == AF_INET ? 4 : 16);
 				cnt++;
 				set_canon_if_empty(canon, t->name, have_canon);
 			}
@@ -219,24 +248,15 @@ static int probe_v4(nss_gethostbyname4_r *fn4, const char *name, int filter_af,
 	}
 
 	free(scratch);
-	if (st == NSS_STATUS_TRYAGAIN) {
-		*out_err = EAI_AGAIN;
-		return NSS_PRIV_TRYAGAIN;
-	}
-	if (st == NSS_STATUS_NOTFOUND) {
-		*out_err = (herr == NO_DATA) ? EAI_NODATA : EAI_NONAME;
-		return NSS_PRIV_NOTFOUND;
-	}
-	*out_err = EAI_FAIL;
-	return NSS_PRIV_UNAVAIL;
+	return map_host_nss_status(st, herr, out_err);
 }
 
 static int probe_v2_v3(nss_gethostbyname3_r *fn3, nss_gethostbyname2_r *fn2,
                        const char *name, int af, struct address *buf, int cap,
-                       char canon[static 256], int *have_canon,
+                       char canon[static NSS_CANON_MAX], int *have_canon,
                        int *out_cnt, int *out_err)
 {
-	size_t buflen = 1024;
+	size_t buflen = NSS_HOST_INIT_BUFSZ;
 	char *scratch = malloc(buflen);
 	enum nss_status st;
 	int err = 0, herr = 0;
@@ -260,27 +280,15 @@ static int probe_v2_v3(nss_gethostbyname3_r *fn3, nss_gethostbyname2_r *fn2,
 			st = fn2(name, af, &he, scratch, buflen, &err, &herr);
 
 		if (st == NSS_STATUS_TRYAGAIN && err == ERANGE) {
-			char *nbuf;
-			if (buflen >= (1U << 20)) {
-				free(scratch);
-				*out_err = EAI_AGAIN;
-				return NSS_PRIV_TRYAGAIN;
-			}
-			nbuf = realloc(scratch, buflen * 2);
-			if (!nbuf) {
-				free(scratch);
-				*out_err = EAI_MEMORY;
-				return NSS_PRIV_UNAVAIL;
-			}
-			scratch = nbuf;
-			buflen *= 2;
+			int gr = grow_host_scratch(&scratch, &buflen, out_err);
+			if (gr != 0) return gr;
 			continue;
 		}
 		if (st == NSS_STATUS_SUCCESS || st == NSS_STATUS_RETURN) {
-			int i, cnt = 0;
+			int cnt = 0;
 			int expected_len = (af == AF_INET6) ? 16 : 4;
 			if (he.h_addrtype == af && he.h_length == expected_len && he.h_addr_list) {
-				for (i = 0; he.h_addr_list[i] && cnt < cap; i++) {
+				for (int i = 0; he.h_addr_list[i] && cnt < cap; i++) {
 					buf[cnt].family = af;
 					buf[cnt].scopeid = 0;
 					buf[cnt].sortkey = 0;
@@ -304,20 +312,15 @@ static int probe_v2_v3(nss_gethostbyname3_r *fn3, nss_gethostbyname2_r *fn2,
 	}
 
 	free(scratch);
-	if (st == NSS_STATUS_TRYAGAIN) {
-		*out_err = EAI_AGAIN;
-		return NSS_PRIV_TRYAGAIN;
-	}
-	if (st == NSS_STATUS_NOTFOUND) {
-		*out_err = (herr == NO_DATA) ? EAI_NODATA : EAI_NONAME;
-		return NSS_PRIV_NOTFOUND;
-	}
-	*out_err = EAI_FAIL;
-	return NSS_PRIV_UNAVAIL;
+	return map_host_nss_status(st, herr, out_err);
 }
 
+/* Query a dynamic NSS host service (e.g. mdns4_minimal, myhostname, resolve).
+ * AF_UNSPEC prefers gethostbyname4_r for single-pass dual-stack resolution and
+ * falls back to sequential AF_INET6 + AF_INET v3/v2 probes; single-family
+ * queries prefer v3/v2 directly to avoid unnecessary dual-stack traffic. */
 hidden int __nss_hosts_probe(const char *svc, size_t len, struct address *buf,
-                             int cap, char canon[static 256], const char *name,
+                             int cap, char canon[static NSS_CANON_MAX], const char *name,
                              int family, int *out_cnt, int *out_err)
 {
 	pthread_t self;

@@ -1,3 +1,4 @@
+#undef _FORTIFY_SOURCE
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -66,7 +67,7 @@ hidden void __dl_vseterr(const char *fmt, va_list ap)
 	if (buf) {
 		vsnprintf(buf, len+1, fmt, ap);
 	} else {
-		buf = (void *)-1;	
+		buf = (void *)-1;
 	}
 	self->dlerror_buf = buf;
 	self->dlerror_flag = 1;

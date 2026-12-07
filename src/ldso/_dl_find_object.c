@@ -5,6 +5,8 @@
 #include "dl_find_object.h"
 #include "libc.h"
 
+/* Static-executable fallback for _dl_find_object() via dl_iterate_phdr()
+ * (overridden in shared libc.so by ldso/dl_inspect.c). */
 struct find_ctx {
 	uintptr_t addr;
 	struct dl_find_object *out;

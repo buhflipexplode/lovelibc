@@ -1,3 +1,10 @@
+/* Dynamic NSS passwd/group/initgroups module bridge for shared libc.so.
+ *
+ * Placed under ldso/ so tools/genmake.sh links it exclusively into libc.so,
+ * overriding the no-op weak stubs in src/passwd/nss_pw_stub.c without pulling
+ * dlopen/dlsym into static libc.a binaries. */
+
+#undef _FORTIFY_SOURCE
 #define _GNU_SOURCE
 #include <ctype.h>
 #include <dlfcn.h>
@@ -10,8 +17,12 @@
 #include "nss_impl.h"
 #include "pthread_impl.h"
 
-#define NSS_MAX_MODS 16
-#define NSS_MAX_ACTIVE 32
+#define NSS_MAX_MODS       16
+#define NSS_MAX_ACTIVE     32
+#define NSS_SVC_MAX        40
+#define NSS_PW_INIT_BUFSZ  1024
+#define NSS_GR_INIT_BUFSZ  2048
+#define NSS_MAX_BUFSZ      (1024U * 1024U)
 
 struct nss_mod_entry {
 	char name[48];
@@ -38,9 +49,9 @@ typedef int (*nss_initgroups_fn)(const char *, gid_t, long *, long *, gid_t **, 
 
 static int is_safe_svc_name(const char *s, size_t len)
 {
-	size_t i;
-	if (!s || !len || len >= 40) return 0;
-	for (i = 0; i < len; i++) {
+	if (!s || !len || len >= NSS_SVC_MAX)
+		return 0;
+	for (size_t i = 0; i < len; i++) {
 		unsigned char c = (unsigned char)s[i];
 		if (!(isalnum(c) || c == '_' || c == '-'))
 			return 0;
@@ -101,6 +112,26 @@ static void *open_nss_mod(const char *svc, size_t len)
 	return h;
 }
 
+static void *open_nss_sym(const char *svc, size_t len, const char *suffix)
+{
+	char sym[128];
+	void *h = open_nss_mod(svc, len);
+	if (!h) return NULL;
+
+	size_t slen = strlen(suffix) + 1;
+	if (5 + len + slen > sizeof sym)
+		return NULL;
+	memcpy(sym, "_nss_", 5);
+	memcpy(sym + 5, svc, len);
+	memcpy(sym + 5 + len, suffix, slen);
+
+	void *fn = dlsym(h, sym);
+	dlerror();
+	return fn;
+}
+
+/* Per-(thread, database) reentrancy guard so NSS modules that internally call
+ * getpwnam/getgrnam cannot recurse infinitely back into themselves. */
 static int nss_enter(uintptr_t scope)
 {
 	pthread_t self = (pthread_t)__pthread_self();
@@ -127,9 +158,8 @@ static int nss_enter(uintptr_t scope)
 static void nss_leave(uintptr_t scope)
 {
 	pthread_t self = (pthread_t)__pthread_self();
-	int i;
 	LOCK(active_lock);
-	for (i = 0; i < NSS_MAX_ACTIVE; i++) {
+	for (int i = 0; i < NSS_MAX_ACTIVE; i++) {
 		if (active_slots[i].scope == scope && active_slots[i].tid == self) {
 			active_slots[i].scope = 0;
 			active_slots[i].tid = 0;
@@ -139,14 +169,51 @@ static void nss_leave(uintptr_t scope)
 	UNLOCK(active_lock);
 }
 
+static int ensure_scratch_buf(char **buf, size_t *size, size_t min_len)
+{
+	size_t blen = *size >= min_len ? *size : min_len;
+	char *sbuf = realloc(*buf, blen);
+	if (!sbuf) {
+		errno = ENOMEM;
+		return -1;
+	}
+	*buf = sbuf;
+	*size = blen;
+	return 0;
+}
+
+static int grow_scratch_buf(char **buf, size_t *size)
+{
+	size_t nlen = *size * 2;
+	char *nbuf = realloc(*buf, nlen);
+	if (!nbuf) {
+		errno = ENOMEM;
+		return -1;
+	}
+	*buf = nbuf;
+	*size = nlen;
+	return 0;
+}
+
+static int map_nss_status(int st, int err, int propagate_err)
+{
+	if (st == NSS_STATUS_SUCCESS) return NSS_DB_SUCCESS;
+	if (st == NSS_STATUS_NOTFOUND) return NSS_DB_NOTFOUND;
+	if (st == NSS_STATUS_TRYAGAIN) {
+		if (propagate_err && err) errno = err;
+		return NSS_DB_TRYAGAIN;
+	}
+	return NSS_DB_UNAVAIL;
+}
+
 static int pack_pw(struct passwd *pw, char **buf, size_t *size)
 {
 	const char *s[5] = {
-		pw->pw_name ? pw->pw_name : "",
+		pw->pw_name   ? pw->pw_name   : "",
 		pw->pw_passwd ? pw->pw_passwd : "",
-		pw->pw_gecos ? pw->pw_gecos : "",
-		pw->pw_dir ? pw->pw_dir : "",
-		pw->pw_shell ? pw->pw_shell : "",
+		pw->pw_gecos  ? pw->pw_gecos  : "",
+		pw->pw_dir    ? pw->pw_dir    : "",
+		pw->pw_shell  ? pw->pw_shell  : "",
 	};
 	size_t l[5], total = 0;
 	for (int i = 0; i < 5; i++) {
@@ -156,11 +223,11 @@ static int pack_pw(struct passwd *pw, char **buf, size_t *size)
 	char *packed = malloc(total);
 	if (!packed) return ENOMEM;
 	char *p = packed;
-	memcpy(p, s[0], l[0]); pw->pw_name = p; p += l[0];
+	memcpy(p, s[0], l[0]); pw->pw_name   = p; p += l[0];
 	memcpy(p, s[1], l[1]); pw->pw_passwd = p; p += l[1];
-	memcpy(p, s[2], l[2]); pw->pw_gecos = p; p += l[2];
-	memcpy(p, s[3], l[3]); pw->pw_dir = p; p += l[3];
-	memcpy(p, s[4], l[4]); pw->pw_shell = p;
+	memcpy(p, s[2], l[2]); pw->pw_gecos  = p; p += l[2];
+	memcpy(p, s[3], l[3]); pw->pw_dir    = p; p += l[3];
+	memcpy(p, s[4], l[4]); pw->pw_shell  = p;
 	free(*buf);
 	*buf = packed;
 	*size = total;
@@ -169,7 +236,7 @@ static int pack_pw(struct passwd *pw, char **buf, size_t *size)
 
 static int pack_gr(struct group *gr, char **buf, size_t *size, char ***mem, size_t *nmem)
 {
-	const char *nm = gr->gr_name ? gr->gr_name : "";
+	const char *nm = gr->gr_name   ? gr->gr_name   : "";
 	const char *pw = gr->gr_passwd ? gr->gr_passwd : "";
 	size_t nlen = strlen(nm) + 1;
 	size_t plen = strlen(pw) + 1;
@@ -191,7 +258,7 @@ static int pack_gr(struct group *gr, char **buf, size_t *size, char ***mem, size
 	}
 
 	char *p = packed;
-	memcpy(p, nm, nlen); gr->gr_name = p; p += nlen;
+	memcpy(p, nm, nlen); gr->gr_name   = p; p += nlen;
 	memcpy(p, pw, plen); gr->gr_passwd = p; p += plen;
 	for (size_t i = 0; i < cnt; i++) {
 		size_t ml = strlen(gr->gr_mem[i]) + 1;
@@ -211,59 +278,35 @@ static int pack_gr(struct group *gr, char **buf, size_t *size, char ***mem, size
 	return 0;
 }
 
-int __nss_getpw_lookup(const char *svc, size_t len, const char *name, uid_t uid,
-                       struct passwd *pw, char **buf, size_t *size, struct passwd **res)
+hidden int __nss_getpw_lookup(const char *svc, size_t len, const char *name, uid_t uid,
+                              struct passwd *pw, char **buf, size_t *size, struct passwd **res)
 {
-	char sym[128];
 	static int scope_pw;
 
 	*res = NULL;
-	if (!svc || !len || len >= 40)
-		return NSS_DB_UNAVAIL;
-	if (!nss_enter((uintptr_t)&scope_pw))
+	if (!is_safe_svc_name(svc, len) || !nss_enter((uintptr_t)&scope_pw))
 		return NSS_DB_UNAVAIL;
 
-	void *h = open_nss_mod(svc, len);
-	if (!h) {
-		nss_leave((uintptr_t)&scope_pw);
-		return NSS_DB_UNAVAIL;
-	}
-
-	memcpy(sym, "_nss_", 5);
-	memcpy(sym + 5, svc, len);
-	memcpy(sym + 5 + len, name ? "_getpwnam_r" : "_getpwuid_r", 12);
-	void *fn = dlsym(h, sym);
-	dlerror();
+	void *fn = open_nss_sym(svc, len, name ? "_getpwnam_r" : "_getpwuid_r");
 	if (!fn) {
 		nss_leave((uintptr_t)&scope_pw);
 		return NSS_DB_UNAVAIL;
 	}
-
-	size_t blen = *size >= 1024 ? *size : 1024;
-	char *sbuf = realloc(*buf, blen);
-	if (!sbuf) {
+	if (ensure_scratch_buf(buf, size, NSS_PW_INIT_BUFSZ) < 0) {
 		nss_leave((uintptr_t)&scope_pw);
-		errno = ENOMEM;
 		return NSS_DB_TRYAGAIN;
 	}
-	*buf = sbuf;
-	*size = blen;
 
 	for (;;) {
 		int err = 0;
 		memset(pw, 0, sizeof *pw);
 		int st = name ? ((nss_getpwnam_fn)fn)(name, pw, *buf, *size, &err)
 		              : ((nss_getpwuid_fn)fn)(uid, pw, *buf, *size, &err);
-		if (st == NSS_STATUS_TRYAGAIN && err == ERANGE && *size < 1048576) {
-			size_t nlen = *size * 2;
-			char *nbuf = realloc(*buf, nlen);
-			if (!nbuf) {
+		if (st == NSS_STATUS_TRYAGAIN && err == ERANGE && *size < NSS_MAX_BUFSZ) {
+			if (grow_scratch_buf(buf, size) < 0) {
 				nss_leave((uintptr_t)&scope_pw);
-				errno = ENOMEM;
 				return NSS_DB_TRYAGAIN;
 			}
-			*buf = nbuf;
-			*size = nlen;
 			continue;
 		}
 		nss_leave((uintptr_t)&scope_pw);
@@ -276,69 +319,40 @@ int __nss_getpw_lookup(const char *svc, size_t len, const char *name, uid_t uid,
 			*res = pw;
 			return NSS_DB_SUCCESS;
 		}
-		if (st == NSS_STATUS_NOTFOUND) return NSS_DB_NOTFOUND;
-		if (st == NSS_STATUS_TRYAGAIN) {
-			if (err) errno = err;
-			return NSS_DB_TRYAGAIN;
-		}
-		return NSS_DB_UNAVAIL;
+		return map_nss_status(st, err, 1);
 	}
 }
 
-int __nss_getgr_lookup(const char *svc, size_t len, const char *name, gid_t gid,
-                       struct group *gr, char **buf, size_t *size,
-                       char ***mem, size_t *nmem, struct group **res)
+hidden int __nss_getgr_lookup(const char *svc, size_t len, const char *name, gid_t gid,
+                              struct group *gr, char **buf, size_t *size,
+                              char ***mem, size_t *nmem, struct group **res)
 {
-	char sym[128];
 	static int scope_gr;
 
 	*res = NULL;
-	if (!svc || !len || len >= 40)
-		return NSS_DB_UNAVAIL;
-	if (!nss_enter((uintptr_t)&scope_gr))
+	if (!is_safe_svc_name(svc, len) || !nss_enter((uintptr_t)&scope_gr))
 		return NSS_DB_UNAVAIL;
 
-	void *h = open_nss_mod(svc, len);
-	if (!h) {
-		nss_leave((uintptr_t)&scope_gr);
-		return NSS_DB_UNAVAIL;
-	}
-
-	memcpy(sym, "_nss_", 5);
-	memcpy(sym + 5, svc, len);
-	memcpy(sym + 5 + len, name ? "_getgrnam_r" : "_getgrgid_r", 12);
-	void *fn = dlsym(h, sym);
-	dlerror();
+	void *fn = open_nss_sym(svc, len, name ? "_getgrnam_r" : "_getgrgid_r");
 	if (!fn) {
 		nss_leave((uintptr_t)&scope_gr);
 		return NSS_DB_UNAVAIL;
 	}
-
-	size_t blen = *size >= 2048 ? *size : 2048;
-	char *sbuf = realloc(*buf, blen);
-	if (!sbuf) {
+	if (ensure_scratch_buf(buf, size, NSS_GR_INIT_BUFSZ) < 0) {
 		nss_leave((uintptr_t)&scope_gr);
-		errno = ENOMEM;
 		return NSS_DB_TRYAGAIN;
 	}
-	*buf = sbuf;
-	*size = blen;
 
 	for (;;) {
 		int err = 0;
 		memset(gr, 0, sizeof *gr);
 		int st = name ? ((nss_getgrnam_fn)fn)(name, gr, *buf, *size, &err)
 		              : ((nss_getgrgid_fn)fn)(gid, gr, *buf, *size, &err);
-		if (st == NSS_STATUS_TRYAGAIN && err == ERANGE && *size < 1048576) {
-			size_t nlen = *size * 2;
-			char *nbuf = realloc(*buf, nlen);
-			if (!nbuf) {
+		if (st == NSS_STATUS_TRYAGAIN && err == ERANGE && *size < NSS_MAX_BUFSZ) {
+			if (grow_scratch_buf(buf, size) < 0) {
 				nss_leave((uintptr_t)&scope_gr);
-				errno = ENOMEM;
 				return NSS_DB_TRYAGAIN;
 			}
-			*buf = nbuf;
-			*size = nlen;
 			continue;
 		}
 		nss_leave((uintptr_t)&scope_gr);
@@ -351,37 +365,19 @@ int __nss_getgr_lookup(const char *svc, size_t len, const char *name, gid_t gid,
 			*res = gr;
 			return NSS_DB_SUCCESS;
 		}
-		if (st == NSS_STATUS_NOTFOUND) return NSS_DB_NOTFOUND;
-		if (st == NSS_STATUS_TRYAGAIN) {
-			if (err) errno = err;
-			return NSS_DB_TRYAGAIN;
-		}
-		return NSS_DB_UNAVAIL;
+		return map_nss_status(st, err, 1);
 	}
 }
 
-int __nss_initgroups_lookup(const char *svc, size_t len, const char *user, gid_t gid,
-                            gid_t **groups, long *ngroups, long *cap)
+hidden int __nss_initgroups_lookup(const char *svc, size_t len, const char *user, gid_t gid,
+                                   gid_t **groups, long *ngroups, long *cap)
 {
-	char sym[128];
 	static int scope_ig;
 
-	if (!svc || !len || len >= 40)
-		return NSS_DB_UNAVAIL;
-	if (!nss_enter((uintptr_t)&scope_ig))
+	if (!is_safe_svc_name(svc, len) || !nss_enter((uintptr_t)&scope_ig))
 		return NSS_DB_UNAVAIL;
 
-	void *h = open_nss_mod(svc, len);
-	if (!h) {
-		nss_leave((uintptr_t)&scope_ig);
-		return NSS_DB_UNAVAIL;
-	}
-
-	memcpy(sym, "_nss_", 5);
-	memcpy(sym + 5, svc, len);
-	memcpy(sym + 5 + len, "_initgroups_dyn", 16);
-	nss_initgroups_fn fn = (nss_initgroups_fn)dlsym(h, sym);
-	dlerror();
+	nss_initgroups_fn fn = (nss_initgroups_fn)open_nss_sym(svc, len, "_initgroups_dyn");
 	if (!fn) {
 		nss_leave((uintptr_t)&scope_ig);
 		return NSS_DB_UNAVAIL;
@@ -390,8 +386,5 @@ int __nss_initgroups_lookup(const char *svc, size_t len, const char *user, gid_t
 	int err = 0;
 	int st = fn(user, gid, ngroups, cap, groups, -1, &err);
 	nss_leave((uintptr_t)&scope_ig);
-	if (st == NSS_STATUS_SUCCESS) return NSS_DB_SUCCESS;
-	if (st == NSS_STATUS_NOTFOUND) return NSS_DB_NOTFOUND;
-	if (st == NSS_STATUS_TRYAGAIN) return NSS_DB_TRYAGAIN;
-	return NSS_DB_UNAVAIL;
+	return map_nss_status(st, err, 0);
 }
