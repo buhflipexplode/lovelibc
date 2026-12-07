@@ -218,6 +218,7 @@ COMPAT_SONAMES="
 	libresolv.so.2
 	libmvec.so.1
 	libanl.so.1
+	libcrypt.so.1
 "
 
 mkdir -p "$dst_libdir"

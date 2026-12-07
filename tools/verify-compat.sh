@@ -75,7 +75,7 @@ expect_line() {
 assert_compat_sonames() {
 	_dir="$1"
 	_kind="$2"
-	for _sl in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libmvec.so.1 libanl.so.1; do
+	for _sl in libc.so.6 libm.so.6 libpthread.so.0 libdl.so.2 librt.so.1 libresolv.so.2 libmvec.so.1 libanl.so.1 libcrypt.so.1; do
 		if [ ! -L "$_dir/$_sl" ] || [ ! -e "$_dir/$_sl" ]; then
 			die "broken $_kind link $_sl ($ARCH)"
 		fi

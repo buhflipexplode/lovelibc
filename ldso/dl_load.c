@@ -491,18 +491,21 @@ hidden int __dl_fixup_rpath(struct dso *p, char *buf, size_t buf_size)
  *   - 1..6:    standard POSIX sub-libraries (pthread, rt, m, dl, util, xnet);
  *              explicit pathnames containing '/' are NOT intercepted so direct
  *              dlopen("/custom/path/libdl.so") can load external copies.
- *   - 7..9:    compat core SONAMEs (resolv, anl, mvec); intercepted even with '/'.
- *   - 10..13:  platform ld-linux* interpreter SONAMEs.
- *   - 14:      ld-musl-*.so.1 interpreter SONAMEs.
- *   - 15:      active ldso pathname / shortname or ld-lovelibc-*.so.1. */
+ *   - 7..10:   compat core SONAMEs (resolv, anl, mvec, crypt/crypt.so.1);
+ *              intercepted even with '/'. libcrypt.so.2 (libxcrypt) is left
+ *              unmatched so external libxcrypt libraries still load normally.
+ *   - 11..14:  platform ld-linux* interpreter SONAMEs.
+ *   - 15:      ld-musl-*.so.1 interpreter SONAMEs.
+ *   - 16:      active ldso pathname / shortname or ld-lovelibc-*.so.1. */
 enum {
-	SELF_LIB_LIBC      = 0,
-	SELF_LIB_SUB_FIRST = 1,
-	SELF_LIB_SLASH_OK  = 7,
-	SELF_LIB_CORE_END  = 10,
-	SELF_LIB_LDLINUX   = 10,
-	SELF_LIB_LDMUSL    = 14,
-	SELF_LIB_LDLOVELIBC = 15
+	SELF_LIB_LIBC       = 0,
+	SELF_LIB_SUB_FIRST  = 1,
+	SELF_LIB_SLASH_OK   = 7,
+	SELF_LIB_CRYPT      = 10,
+	SELF_LIB_CORE_END   = 11,
+	SELF_LIB_LDLINUX    = 11,
+	SELF_LIB_LDMUSL     = 15,
+	SELF_LIB_LDLOVELIBC = 16
 };
 
 static int match_self_lib(const char *name)
@@ -537,6 +540,9 @@ static int match_self_lib(const char *name)
 					return (int)i;
 			}
 		}
+		if (strcmp(base + 3, "crypt.so") == 0 ||
+		    strcmp(base + 3, "crypt.so.1") == 0)
+			return SELF_LIB_CRYPT;
 	}
 
 	for (size_t i = 0; i < countof(ld_names); i++) {
@@ -882,7 +888,7 @@ hidden struct dso *__dl_load_library(const char *name, struct dso *needed_by, Lm
 			}
 		}
 		if (__dl_ldd_mode && self_id < SELF_LIB_LDLOVELIBC) {
-			static unsigned char ldd_reported[16];
+			static unsigned char ldd_reported[SELF_LIB_LDLOVELIBC];
 			if ((size_t)self_id < sizeof ldd_reported && !ldd_reported[self_id]) {
 				ldd_reported[self_id] = 1;
 				dprintf(1, "\t%s => %s (%p)\n",
