@@ -3589,8 +3589,6 @@ static void do_init_fini(struct dso **queue)
 		p->ctor_visitor = self;
 		
 		decode_vec(p->dynv, dyn, DYN_CNT);
-		if (ld_debug_mask & D_FILES)
-			ld_dbg(D_FILES, "calling fini: %s", p->name);
 		if (dyn[0] & ((1<<DT_FINI) | (1<<DT_FINI_ARRAY))) {
 			p->fini_next = fini_head;
 			fini_head = p;
