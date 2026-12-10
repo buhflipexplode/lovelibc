@@ -216,8 +216,16 @@ if [ "$ARCH" != "unknown" ] && [ -x "$SCRIPT_DIR/install-compat-links.sh" ]; the
 	LINKS_TMP="$WORK_TMP/links"
 	mkdir -p "$LINKS_TMP/lib"
 	ln -s "$ABS_LIBC" "$LINKS_TMP/lib/libc.so"
+	ln -s "/usr/lib/libc.so" "$LINKS_TMP/lib/ld-lovelibc-${ARCH}.so.1"
 	DESTDIR="$LINKS_TMP" ARCH="$ARCH" LIBDIR="/lib" LOADER_DIR="" sh "$SCRIPT_DIR/install-compat-links.sh"
 	assert_compat_sonames "$LINKS_TMP/lib" "compat"
+	test "$(readlink "$LINKS_TMP/lib/ld-lovelibc-${ARCH}.so.1")" = "libc.so"
+	if [ -L "$PREFIX/lib/ld-lovelibc-${ARCH}.so.1" ]; then
+		case "$(readlink "$PREFIX/lib/ld-lovelibc-${ARCH}.so.1")" in
+			/*) die "installed ld-lovelibc-${ARCH}.so.1 symlink is absolute" ;;
+		esac
+		test -e "$PREFIX/lib/ld-lovelibc-${ARCH}.so.1" || die "broken ld-lovelibc-${ARCH}.so.1 in $PREFIX/lib"
+	fi
 	case "$ARCH" in
 		x86_64)  test -L "$LINKS_TMP/lib64/ld-linux-x86-64.so.2" && test -e "$LINKS_TMP/lib64/ld-linux-x86-64.so.2" ;;
 		aarch64) test -L "$LINKS_TMP/lib/ld-linux-aarch64.so.1" && test -e "$LINKS_TMP/lib/ld-linux-aarch64.so.1" ;;

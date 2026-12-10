@@ -257,6 +257,19 @@ if [ ! -e "$dst_libdir/$musl_loader" ] && [ ! -L "$dst_libdir/$musl_loader" ]; t
 	ln -sf libc.so "$dst_libdir/$musl_loader"
 fi
 
+# Normalize any pre-existing absolute loader symlink (e.g. from older installs
+# or staged DESTDIR sysroots) back into a relative target.
+lovelibc_loader="${ldso_name}-${arch}.so.1"
+if [ -L "$dst_libdir/$lovelibc_loader" ]; then
+	case "$(readlink "$dst_libdir/$lovelibc_loader")" in
+		/*/libc.so) ln -sf libc.so "$dst_libdir/$lovelibc_loader" ;;
+	esac
+fi
 if [ "$norm_loader_dir" != "$norm_libdir" ]; then
 	link_loader "$loader"
+	if [ -L "$dst_loader_dir/$lovelibc_loader" ]; then
+		case "$(readlink "$dst_loader_dir/$lovelibc_loader")" in
+			/*/libc.so) link_loader "$lovelibc_loader" ;;
+		esac
+	fi
 fi
