@@ -273,6 +273,14 @@ link against lovelibc, pass CC=lovelibc-clang and CXX=lovelibc-clang++
 use --prefix so dependencies install under a separate prefix rather than
 the host system library directories.
 
+When building LLVM compiler-rt with a *-linux-musl target triple, CMake
+detects <rpc/xdr.h> (HAVE_RPC_XDR_H=1), whereas upstream
+sanitizer_platform_limits_posix.cpp only includes <rpc/xdr.h> when
+__GLIBC__ is defined (while leaving the XDR layout checks guarded only
+by HAVE_RPC_XDR_H). Pass -DHAVE_RPC_XDR_H=0 to CMake (or
+-DCOMPILER_RT_BUILD_SANITIZERS=OFF if sanitizers are not needed) when
+building compiler-rt against lovelibc.
+
 To verify exports, compatibility links, and run the self-contained
 compatibility smoke suite against an installed sysroot (also run in CI
 on x86_64, aarch64, and i386 with Clang, and on x86_64 with GCC and
