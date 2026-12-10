@@ -2261,6 +2261,36 @@ int main(void) {
 	assert(rc != (size_t)-1 && strcmp(out1, "ab") == 0);
 	iconv_close(cd);
 
+	/* 11. iconv CP932 extensions vs plain SHIFT_JIS */
+	cd = iconv_open("UTF-8", "CP932");
+	assert(cd != (iconv_t)-1);
+	char cp_in[] = "\x87\x40\xed\x40\xfa\x40\xfb\xfc\xf0\x40\x81\x60";
+	char cp_out[64];
+	ip = cp_in; il = sizeof(cp_in) - 1; op = cp_out; ol = sizeof(cp_out) - 1;
+	rc = iconv(cd, &ip, &il, &op, &ol);
+	*op = '\0';
+	assert(rc == 0 && il == 0 && strcmp(cp_out,
+		"\xe2\x91\xa0\xe7\xba\x8a\xe2\x85\xb0\xe9\xab\x99\xee\x80\x80\xef\xbd\x9e") == 0);
+	iconv_close(cd);
+
+	cd = iconv_open("CP932", "UTF-8");
+	assert(cd != (iconv_t)-1);
+	char cp_back[32];
+	ip = cp_out; il = strlen(cp_out); op = cp_back; ol = sizeof(cp_back);
+	rc = iconv(cd, &ip, &il, &op, &ol);
+	assert(rc == 0 && il == 0 && (size_t)(op - cp_back) == 12 &&
+		memcmp(cp_back, "\x87\x40\xfa\x5c\xfa\x40\xfb\xfc\xf0\x40\x81\x60", 12) == 0);
+	iconv_close(cd);
+
+	cd = iconv_open("UTF-8", "SHIFT_JIS");
+	assert(cd != (iconv_t)-1);
+	char sj_bad[] = "\x87\x40";
+	ip = sj_bad; il = 2; op = cp_out; ol = sizeof(cp_out);
+	errno = 0;
+	rc = iconv(cd, &ip, &il, &op, &ol);
+	assert(rc == (size_t)-1 && errno == EILSEQ);
+	iconv_close(cd);
+
 	puts("REVIEW_REG_OK");
 	return 0;
 }

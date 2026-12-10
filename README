@@ -28,6 +28,7 @@ Known differences:
 - Positional printf arguments are limited to 64 (NL_ARGMAX).
 - regcomp fails with REG_ESIZE when a pattern's compiled form exceeds
   a fixed size budget.
+- iconv does not support JOHAB (CP1361).
 
 See INSTALL for building, installation, coexistence, and verification
 (tools/verify-compat.sh), and WHATSNEW for changes by release.

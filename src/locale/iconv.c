@@ -22,6 +22,7 @@
 #define EUC_JP      0320
 #define SHIFT_JIS   0321
 #define ISO2022_JP  0322
+#define CP932       0323
 #define GB18030     0330
 #define GBK         0331
 #define GB2312      0332
@@ -49,7 +50,8 @@ static const unsigned char charmaps[] =
 "ucs4\0utf32\0\0\313"
 "ucs2\0\0\314"
 "eucjp\0\0\320"
-"shiftjis\0sjis\0cp932\0\0\321"
+"shiftjis\0sjis\0\0\321"
+"cp932\0ms932\0windows31j\0windows932\0cswindows31j\0\0\323"
 "iso2022jp\0\0\322"
 "gb18030\0\0\330"
 "gbk\0cp936\0windows936\0\0\331"
@@ -93,6 +95,8 @@ static const unsigned short ksc[93][94] = {
 static const unsigned short rev_jis[] = {
 #include "revjis.h"
 };
+
+#include "cp932.h"
 
 static int ascii_eq_ci(const char *a, const char *b, size_t n)
 {
@@ -362,6 +366,73 @@ static unsigned uni_to_jis(unsigned c)
 	}
 }
 
+static unsigned uni_to_cp932_ext(unsigned c)
+{
+	unsigned nel = sizeof rev_cp932 / sizeof *rev_cp932;
+	unsigned d, j, i, b = 0;
+	for (;;) {
+		i = nel/2;
+		j = rev_cp932[b+i];
+		d = cp932_ext[j];
+		if (d == c) {
+			if (j < 94) return (12U<<8) + j + 0x2121;
+			if (j < 470) return ((88U + (j-94)/94)<<8) + (j-94)%94 + 0x2121;
+			return ((114U + (j-470)/94)<<8) + (j-470)%94 + 0x2121;
+		}
+		if (nel == 1) return 0;
+		if (c < d)
+			nel /= 2;
+		else {
+			b += i;
+			nel -= nel/2;
+		}
+	}
+}
+
+static unsigned cp932_decode_ext(unsigned row, unsigned col)
+{
+	if (row == 0) {
+		switch (col) {
+		case 31: return 0xff3c;
+		case 32: return 0xff5e;
+		case 33: return 0x2225;
+		case 60: return 0xff0d;
+		case 80: return 0xffe0;
+		case 81: return 0xffe1;
+		}
+		return 0;
+	}
+	if (row == 1) return col == 43 ? 0xffe2 : 0;
+	if (row == 12) return cp932_ext[col];
+	if (row - 88U < 4U) return cp932_ext[94 + (row - 88U) * 94 + col];
+	if (row - 94U < 20U) return 0xe000U + (row - 94U) * 94 + col;
+	if (row - 114U < 5U) {
+		unsigned idx = (row - 114U) * 94 + col;
+		return idx < 388 ? cp932_ext[470 + idx] : 0;
+	}
+	return 0;
+}
+
+static unsigned uni_to_cp932(unsigned c)
+{
+	switch (c) {
+	case 0xff3c: return (0U<<8) + 31 + 0x2121;
+	case 0xff5e: return (0U<<8) + 32 + 0x2121;
+	case 0x2225: return (0U<<8) + 33 + 0x2121;
+	case 0xff0d: return (0U<<8) + 60 + 0x2121;
+	case 0xffe0: return (0U<<8) + 80 + 0x2121;
+	case 0xffe1: return (0U<<8) + 81 + 0x2121;
+	case 0xffe2: return (1U<<8) + 43 + 0x2121;
+	}
+	if (c - 0xe000U < 1880U) {
+		unsigned u = c - 0xe000U;
+		return ((94U + u / 94) << 8) + (u % 94) + 0x2121;
+	}
+	unsigned jc = uni_to_jis(c);
+	if (jc) return jc;
+	return uni_to_cp932_ext(c);
+}
+
 #define countof(a) (sizeof (a) / sizeof *(a))
 
 size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restrict out, size_t *restrict outb)
@@ -461,6 +532,7 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 			}
 			type = scd->state;
 			continue;
+		case CP932:
 		case SHIFT_JIS:
 			if (c < 128) break;
 			if (c-0xa1 <= 0xdf-0xa1) {
@@ -471,7 +543,7 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 			if (*inb < 2) goto starved;
 			d = *((unsigned char *)*in + 1);
 			if (c-129 <= 159-129) c -= 129;
-			else if (c-224 <= 239-224) c -= 193;
+			else if (c-224 <= (type==CP932 ? 252 : 239)-224) c -= 193;
 			else goto ilseq;
 			c *= 2;
 			if (d-64 <= 158-64) {
@@ -483,6 +555,13 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 				d -= 159;
 			} else {
 				goto ilseq;
+			}
+			if (type == CP932) {
+				unsigned ext = cp932_decode_ext(c, d);
+				if (ext) {
+					c = ext;
+					break;
+				}
 			}
 			if (c>=84) goto ilseq;
 			c = jis0208[c][d];
@@ -743,6 +822,7 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 				}
 			}
 			goto subst;
+		case CP932:
 		case SHIFT_JIS:
 			if (c < 128) goto revout;
 			if (c == 0xa5) {
@@ -759,7 +839,7 @@ size_t iconv(iconv_t cd, char **restrict in, size_t *restrict inb, char **restri
 				c += 0xa1 - 0xff61;
 				goto revout;
 			}
-			c = uni_to_jis(c);
+			c = (totype == CP932) ? uni_to_cp932(c) : uni_to_jis(c);
 			if (!c) goto subst;
 			if (*outb < 2) goto toobig;
 			d = c%256;
