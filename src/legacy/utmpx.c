@@ -111,8 +111,14 @@ static int id_matches(const struct utmpx *cur, const struct utmpx *id)
 {
 	if (is_run_type(id->ut_type))
 		return cur->ut_type == id->ut_type;
-	if (is_proc_type(id->ut_type))
-		return is_proc_type(cur->ut_type) && memcmp(cur->ut_id, id->ut_id, sizeof cur->ut_id) == 0;
+	if (is_proc_type(id->ut_type)) {
+		if (!is_proc_type(cur->ut_type))
+			return 0;
+		if (cur->ut_id[0] && id->ut_id[0])
+			return strncmp(cur->ut_id, id->ut_id, sizeof cur->ut_id) == 0;
+		if (id->ut_line[0])
+			return strncmp(cur->ut_line, id->ut_line, sizeof cur->ut_line) == 0;
+	}
 	return 0;
 }
 

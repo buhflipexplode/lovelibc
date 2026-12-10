@@ -1748,6 +1748,44 @@ int main(int argc, char **argv) {
 	assert(ftell(wf) == (long)sizeof(struct utmpx));
 	fclose(wf);
 
+	/* utmpx: zeroed ut_id falls back to non-empty ut_line instead of clobbering */
+	char ut2path[512];
+	snprintf(ut2path, sizeof ut2path, "%s/utmp2", dir);
+	unlink(ut2path);
+	assert(utmpxname(ut2path) == 0);
+	struct utmpx ua = {0}, ub = {0}, uc = {0}, udead = {0};
+	ua.ut_type = USER_PROCESS;
+	ua.ut_pid = 1001;
+	strcpy(ua.ut_line, "ttyS0");
+	strcpy(ua.ut_user, "alice");
+	ub.ut_type = USER_PROCESS;
+	ub.ut_pid = 1002;
+	strcpy(ub.ut_line, "tty1");
+	strcpy(ub.ut_user, "bob");
+	uc.ut_type = USER_PROCESS;
+	uc.ut_pid = 1003;
+	strcpy(uc.ut_user, "carol");
+	setutxent();
+	assert(pututxline(&ua) != NULL);
+	assert(pututxline(&ub) != NULL);
+	assert(pututxline(&uc) != NULL);
+	udead = ua;
+	udead.ut_type = DEAD_PROCESS;
+	assert(pututxline(&udead) != NULL);
+	setutxent();
+	int ut2_cnt = 0, seen_dead_s0 = 0, seen_tty1 = 0, seen_carol = 0;
+	while ((found = getutxent()) != NULL) {
+		ut2_cnt++;
+		if (strcmp(found->ut_line, "ttyS0") == 0 && found->ut_type == DEAD_PROCESS && found->ut_pid == 1001)
+			seen_dead_s0 = 1;
+		else if (strcmp(found->ut_line, "tty1") == 0 && found->ut_type == USER_PROCESS && found->ut_pid == 1002)
+			seen_tty1 = 1;
+		else if (found->ut_line[0] == '\0' && found->ut_type == USER_PROCESS && found->ut_pid == 1003)
+			seen_carol = 1;
+	}
+	assert(ut2_cnt == 3 && seen_dead_s0 && seen_tty1 && seen_carol);
+	endutxent();
+
 	/* strptime %s and %z formats */
 	setenv("TZ", "UTC0", 1);
 	tzset();
